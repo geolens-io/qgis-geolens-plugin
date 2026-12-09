@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import tempfile
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -103,6 +107,18 @@ def same_origin(first: str, second: str) -> bool:
     return key is not None and other is not None and key[:3] == other[:3]
 
 
+def server_identity(url: str) -> str:
+    """The server `url` names, as one string that is equal for equal servers.
+
+    Raises ValueError when `url` isn't an HTTP(S) server URL.
+    """
+    key = _server_key(with_default_scheme(url))
+    if key is None:
+        raise ValueError("GeoLens URL must be an HTTP(S) server URL")
+    scheme, host, port, path = key
+    return f"{scheme}://{host}{f':{port}' if port else ''}{path}"
+
+
 def with_default_scheme(url: str) -> str:
     """`url` stripped, with `https://` in front when it names no HTTP(S) scheme."""
     raw = url.strip()
@@ -160,6 +176,8 @@ class GeoLensClient:
         body: Any = None,
         raw: bool = False,
         timeout: float = 30,
+        data: Any = None,
+        content_type: str = "",
     ) -> Any:
         url = (
             path_or_url
@@ -168,8 +186,11 @@ class GeoLensClient:
         )
         headers = dict(self.headers)
         headers["User-Agent"] = USER_AGENT
-        data = None
-        if body is not None:
+        if data is not None:
+            headers["Content-Type"] = content_type
+            if hasattr(data, "fileno"):
+                headers["Content-Length"] = str(os.fstat(data.fileno()).st_size)
+        elif body is not None:
             data = json.dumps(body, separators=(",", ":")).encode("utf-8")
             headers["Content-Type"] = "application/json"
         request = Request(url, data=data, headers=headers, method=method)
@@ -211,15 +232,18 @@ class GeoLensClient:
             raise GeoLensError("GeoLens search returned no features")
         return [dataset for feature in features if (dataset := parse_dataset(feature))]
 
-    def capabilities(self) -> dict[str, Any]:
+    def capabilities(self, strict: bool = False) -> dict[str, Any]:
         """What the server supports, with the feature flags as a fallback.
 
         `document` is the full `/capabilities` response, or empty on servers
-        that predate it; `publish_contract` is None there.
+        that predate it; `publish_contract` is None there. With `strict`, a
+        refused or failed request raises instead of falling back.
         """
         try:
             body = self._request("/api/capabilities")
-        except (GeoLensError, ValueError):
+        except (GeoLensError, ValueError) as error:
+            if strict and not (isinstance(error, GeoLensError) and error.status == 404):
+                raise
             body = None
         if isinstance(body, dict):
             flags = body.get("flags")
@@ -239,6 +263,77 @@ class GeoLensClient:
             "publish_contract": None,
             "document": {},
         }
+
+    def apply_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        """Send a publish manifest; with `dry_run` set, the server writes nothing."""
+        body = self._request(
+            "/api/ingest/manifest/apply", "POST", manifest, timeout=120
+        )
+        if not isinstance(body, dict):
+            raise GeoLensError("GeoLens manifest response was malformed")
+        return body
+
+    def upload(self, path: Path, timeout: float = 600) -> str:
+        """Stage a file on GeoLens and return its upload job id.
+
+        The multipart body is written to a temporary file and sent from disk,
+        so a large layer is never held in memory.
+        """
+        path = Path(path)
+        boundary = uuid.uuid4().hex
+        name = path.name.replace('"', "_").replace("\r", "_").replace("\n", "_")
+        head = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("utf-8")
+        tail = f"\r\n--{boundary}--\r\n".encode("ascii")
+        handle, temporary = tempfile.mkstemp(prefix="geolens_upload_")
+        os.close(handle)
+        try:
+            # Opened by name, so the QGIS transport can open the same file.
+            with open(temporary, "w+b") as stream:
+                stream.write(head)
+                with path.open("rb") as source:
+                    shutil.copyfileobj(source, stream, 1024 * 1024)
+                stream.write(tail)
+                stream.flush()
+                stream.seek(0)
+                body = self._request(
+                    "/api/ingest/upload",
+                    "POST",
+                    data=stream,
+                    content_type=f"multipart/form-data; boundary={boundary}",
+                    timeout=timeout,
+                )
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        job_id = body.get("job_id") if isinstance(body, dict) else None
+        if not isinstance(job_id, str) or not job_id:
+            raise GeoLensError("GeoLens upload response was malformed")
+        return job_id
+
+    def cancel_job(self, job_id: str) -> None:
+        self._request(f"/api/jobs/{quote(job_id, safe='')}/cancel", "POST")
+
+    def collections(self) -> list[dict[str, Any]]:
+        """The collections the caller can see, as `{id, name}`, sorted by name."""
+        body = self._request("/api/catalog/collections/?limit=200")
+        rows = body.get("collections") if isinstance(body, dict) else None
+        found = [
+            {"id": row["id"], "name": row["name"]}
+            for row in rows or ()
+            if isinstance(row, dict)
+            and isinstance(row.get("id"), str)
+            and isinstance(row.get("name"), str)
+        ]
+        return sorted(found, key=lambda row: row["name"].casefold())
+
+    def map_detail(self, map_id: str) -> dict[str, Any]:
+        body = self._request(f"/api/maps/{quote(map_id, safe='')}")
+        if not isinstance(body, dict):
+            raise GeoLensError("GeoLens map response was malformed")
+        return body
 
     def dataset_detail(self, dataset_id: str) -> dict[str, Any]:
         body = self._request(f"/api/datasets/{quote(dataset_id, safe='')}")

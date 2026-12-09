@@ -5,7 +5,7 @@ from __future__ import annotations
 import configparser
 import os
 
-from qgis.core import QgsApplication, QgsSettings
+from qgis.core import Qgis, QgsApplication, QgsSettings
 from qgis.PyQt.QtCore import QCoreApplication, QLocale, Qt, QTranslator
 from qgis.PyQt.QtGui import QGuiApplication, QIcon
 from qgis.PyQt.QtWidgets import QAction, QMessageBox
@@ -51,6 +51,8 @@ class GeoLensPlugin:
         self.translator = None
         self.browser_provider = None
         self.drop_handler = None
+        self.layer_action = None
+        self.publish_dialog = None
 
     def _install_translator(self):
         path = os.path.join(self.plugin_dir, "i18n", f"geolens_{user_language()}.qm")
@@ -84,6 +86,18 @@ class GeoLensPlugin:
         )
         self._add_action(
             "toolbar",
+            tr("Share as Web Map…"),
+            self.share_map,
+            tr("Publish this project's layers and a map to GeoLens"),
+        )
+        self._add_action(
+            "toolbar",
+            tr("Share as Web Layer…"),
+            self.share_layers,
+            tr("Publish the selected layers to GeoLens"),
+        )
+        self._add_action(
+            "toolbar",
             tr("About GeoLens"),
             self.show_about,
             tr("About the GeoLens QGIS plugin"),
@@ -94,6 +108,14 @@ class GeoLensPlugin:
         QgsApplication.dataItemProviderRegistry().addProvider(self.browser_provider)
         self.drop_handler = GeoLensDropHandler(self._ensure_dock)
         self.iface.registerCustomDropHandler(self.drop_handler)
+        self.layer_action = QAction(
+            self._icon("toolbar"), tr("Share to GeoLens…"), self.iface.mainWindow()
+        )
+        self.layer_action.triggered.connect(self.share_layers)
+        for layer_type in (Qgis.LayerType.Vector, Qgis.LayerType.Raster):
+            self.iface.addCustomActionForLayerType(
+                self.layer_action, "", layer_type, True
+            )
 
     def _add_action(self, icon_name, text, callback, status_tip, toolbar=False):
         action = QAction(self._icon(icon_name), text, self.iface.mainWindow())
@@ -116,6 +138,14 @@ class GeoLensPlugin:
         if self.drop_handler:
             self.iface.unregisterCustomDropHandler(self.drop_handler)
             self.drop_handler = None
+        if self.publish_dialog:
+            self.publish_dialog.close()
+            self.publish_dialog.deleteLater()
+            self.publish_dialog = None
+        if self.layer_action:
+            self.iface.removeCustomActionForLayerType(self.layer_action)
+            self.layer_action.deleteLater()
+            self.layer_action = None
         for action in self.actions:
             self.iface.removePluginWebMenu("GeoLens", action)
             self.iface.removeToolBarIcon(action)
@@ -153,6 +183,40 @@ class GeoLensPlugin:
             self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
             self.dock.hide()
         return self.dock
+
+    def share_map(self):
+        self._open_publish("map", None)
+
+    def share_layers(self):
+        view = self.iface.layerTreeView()
+        layers = list(view.selectedLayers()) if view is not None else []
+        if not layers and self.iface.activeLayer() is not None:
+            layers = [self.iface.activeLayer()]
+        if not layers:
+            self.iface.messageBar().pushMessage(
+                "GeoLens",
+                tr("Select the layers to share in the Layers panel first."),
+                level=Qgis.MessageLevel.Warning,
+                duration=6,
+            )
+            return
+        self._open_publish("layer", layers)
+
+    def _open_publish(self, mode, layers):
+        from .dialogs.publish_dialog import PublishDialog
+
+        if self.publish_dialog:
+            self.publish_dialog.close()
+            self.publish_dialog.deleteLater()
+        self.publish_dialog = PublishDialog(
+            self.iface,
+            mode,
+            layers,
+            dock=self._ensure_dock(),
+            plugin_version=self.version(),
+        )
+        self.publish_dialog.show()
+        return self.publish_dialog
 
     def about_box(self):
         box = QMessageBox(self.iface.mainWindow())

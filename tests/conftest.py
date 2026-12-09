@@ -73,6 +73,7 @@ def _install_qgis_stub():
         "QgsBox3D",
         "QgsCoordinateReferenceSystem",
         "QgsCoordinateTransform",
+        "QgsCsException",
         "QgsDataCollectionItem",
         "QgsDataItem",
         "QgsDataItemProvider",

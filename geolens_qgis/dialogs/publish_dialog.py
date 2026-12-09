@@ -1,0 +1,1125 @@
+"""Share to GeoLens: the publish dialog and its Analyze step."""
+
+from __future__ import annotations
+
+import shutil
+import threading
+import traceback
+from pathlib import Path
+
+from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProject, QgsTask
+from qgis.PyQt.QtCore import Qt, QUrl, pyqtSlot
+from qgis.PyQt.QtGui import QDesktopServices, QFont
+from qgis.PyQt.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QStyle,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..client import GeoLensError
+from ..connection import GeoLensConnection
+from ..connections import current_connection_name, saved_connections
+from ..i18n import tr
+from ..publish import analyze, identity
+from ..publish.export import TABLE, ExportTask, plan_export
+from ..publish.manifest import (
+    LayerChoice,
+    Sharing,
+    client_block,
+    dataset_entry,
+    draft,
+)
+
+INSTALL_URL = "https://docs.getgeolens.com/guides/quickstart/install/"
+LOG_TAG = "GeoLens"
+LEVELS = ("private", "internal", "public")
+SEVERITY_ORDER = {analyze.ERROR: 0, analyze.WARNING: 1, analyze.INFO: 2}
+
+
+class DryRunTask(QgsTask):
+    """Uploads the exported files, sends one dry run, then cancels the uploads.
+
+    The server judges a dataset only against bytes staged for it, so Analyze
+    has to upload. Nothing reuses those uploads: every one is cancelled
+    however the task ends, and the export folder is removed. Read `response`,
+    or `error`, once the task finishes.
+    """
+
+    def __init__(self, client, manifest, uploads, folder, description, abort=None):
+        super().__init__(description, QgsTask.Flag.CanCancel)
+        self.client = client
+        self.manifest = manifest
+        # (dataset entry, exported file) pairs; each entry's source gets its job id.
+        self.uploads = uploads
+        self.folder = folder
+        # Stops the request in flight; the transport can do it between chunks.
+        self._abort = abort
+        # Once cleanup starts, an abort would kill the cancel request in flight.
+        self._cleaning = False
+        self._lock = threading.Lock()
+        self.response: dict | None = None
+        self.error: Exception | None = None
+        self.job_ids: list[str] = []
+        self.uncancelled: list[str] = []
+
+    def cancel(self):
+        super().cancel()
+        with self._lock:
+            if self._abort is not None and not self._cleaning:
+                self._abort()
+
+    def run(self) -> bool:
+        steps = len(self.uploads) + 1
+        try:
+            for index, (entry, path) in enumerate(self.uploads):
+                if self.isCanceled():
+                    return False
+                job_id = self.client.upload(path)
+                self.job_ids.append(job_id)
+                entry["sources"][0]["uri"] = f"upload:{job_id}"
+                self.setProgress(100 * (index + 1) / steps)
+            if self.isCanceled():
+                return False
+            self.response = self.client.apply_manifest(self.manifest)
+            return True
+        except (GeoLensError, OSError, ValueError) as error:
+            # A request stopped by Cancel is a cancellation, not a failure.
+            if not self.isCanceled():
+                self.error = error
+            return False
+        except Exception as error:  # noqa: BLE001  # broad: run() must not raise
+            # An exception escaping a task's run() aborts QGIS.
+            QgsMessageLog.logMessage(
+                "".join(traceback.format_exception(error)),
+                LOG_TAG,
+                Qgis.MessageLevel.Critical,
+            )
+            self.error = error
+            return False
+        finally:
+            with self._lock:
+                self._cleaning = True
+            for job_id in self.job_ids:
+                try:
+                    self.client.cancel_job(job_id)
+                except Exception:  # broad: keep cancelling; keep the first error
+                    self.uncancelled.append(job_id)
+            if self.folder is not None:
+                shutil.rmtree(self.folder, ignore_errors=True)
+
+
+class MessagesTable(QTableWidget):
+    """Analyze rows; Enter or a double-click runs the row's fix."""
+
+    COLUMNS = 5
+
+    def __init__(self, run_fix):
+        super().__init__(0, self.COLUMNS)
+        self._run_fix = run_fix
+        self.setHorizontalHeaderLabels(
+            [tr("Type"), tr("Code"), tr("Layer"), tr("Message"), tr("Fix")]
+        )
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setTabKeyNavigation(False)
+        self.setWordWrap(True)
+        self.verticalHeader().setVisible(False)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.setAccessibleName(tr("Analyze messages"))
+        self.cellDoubleClicked.connect(lambda row, _column: self._run_fix(row))
+
+    def keyPressEvent(self, event):
+        if (
+            event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and self.currentRow() >= 0
+        ):
+            self._run_fix(self.currentRow())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class PublishDialog(QDialog):
+    """Share a project as a web map, or layers as web layers, to GeoLens.
+
+    `mode` is "map" or "layer". `layers` are the layers to share, top to
+    bottom; a map shares the project's layers when it is None. `opener`
+    replaces the QGIS transport in tests.
+    """
+
+    def __init__(
+        self,
+        iface,
+        mode="map",
+        layers=None,
+        dock=None,
+        opener=None,
+        plugin_version="",
+        project=None,
+    ):
+        super().__init__(iface.mainWindow())
+        self.iface = iface
+        self.mode = mode
+        self.dock = dock
+        self._opener = opener
+        self.plugin_version = plugin_version
+        self.project = project or QgsProject.instance()
+        self.layers = list(layers) if layers is not None else self._project_layers()
+        self.connection: GeoLensConnection | None = None
+        self.document: dict = {}
+        self.messages: list[analyze.Message] = []
+        self.analyzed = False
+        self.last_manifest: dict | None = None
+        self._initial_sharing: tuple | None = None
+        self._tasks: list[QgsTask] = []
+        self._export_folder: Path | None = None
+        self._generation = 0
+        # Keys given to layers and the map not yet published, per server URL,
+        # so each Analyze and the publish after it use the same ones.
+        self._fresh_keys: dict[str, dict[str, str]] = {}
+        self.setWindowTitle(
+            tr("Share as Web Map") if mode == "map" else tr("Share as Web Layer")
+        )
+        self.setObjectName("GeoLensPublishDialog")
+        self._build_ui()
+        self._fill_connections()
+
+    # Layout
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        server_row = QHBoxLayout()
+        self.connection_combo = QComboBox()
+        server_label = QLabel(tr("&Server:"))
+        server_label.setBuddy(self.connection_combo)
+        self.no_server_button = QPushButton(tr("No server yet?"))
+        self.no_server_button.setFlat(True)
+        self.no_server_button.setToolTip(
+            tr("Find out how to run your own GeoLens server.")
+        )
+        self.no_server_button.setAccessibleName(tr("No server yet?"))
+        self.no_server_button.clicked.connect(
+            lambda *_: QDesktopServices.openUrl(QUrl(INSTALL_URL))
+        )
+        server_row.addWidget(server_label)
+        server_row.addWidget(self.connection_combo, 1)
+        server_row.addWidget(self.no_server_button)
+        root.addLayout(server_row)
+
+        self.tabs = QTabWidget()
+        self.tabs.setAccessibleName(tr("Share settings"))
+        self.general_tab = self._build_general()
+        self.configuration_tab = self._build_configuration()
+        self.content_tab = self._build_content()
+        self.messages_tab = self._build_messages()
+        self.tabs.addTab(self.general_tab, tr("General"))
+        self.tabs.addTab(self.configuration_tab, tr("Configuration"))
+        self.tabs.addTab(self.content_tab, tr("Content"))
+        root.addWidget(self.tabs, 1)
+
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setAccessibleName(tr("Status"))
+        progress_row = QHBoxLayout()
+        self.progress = QProgressBar()
+        self.progress.setAccessibleName(tr("Analyze progress"))
+        self.cancel_button = QPushButton(tr("&Cancel Analyze"))
+        self.cancel_button.setAccessibleName(tr("Cancel Analyze"))
+        self.cancel_button.clicked.connect(self.cancel_analyze)
+        progress_row.addWidget(self.progress, 1)
+        progress_row.addWidget(self.cancel_button)
+        self.progress.hide()
+        self.cancel_button.hide()
+        root.addWidget(self.status)
+        root.addLayout(progress_row)
+
+        buttons = QHBoxLayout()
+        self.analyze_button = QPushButton(tr("&Analyze"))
+        self.analyze_button.setToolTip(
+            tr(
+                "Check what would be published. The files uploaded for the "
+                "check are removed afterwards."
+            )
+        )
+        self.analyze_button.clicked.connect(self.analyze)
+        self.publish_button = QPushButton(tr("&Publish"))
+        self.publish_button.setEnabled(False)
+        self.close_button = QPushButton(tr("Close"))
+        self.close_button.clicked.connect(self.reject)
+        buttons.addStretch(1)
+        for button in (self.analyze_button, self.publish_button, self.close_button):
+            button.setAccessibleName(button.text().replace("&", ""))
+            buttons.addWidget(button)
+        root.addLayout(buttons)
+
+        QWidget.setTabOrder(self.connection_combo, self.no_server_button)
+        QWidget.setTabOrder(self.no_server_button, self.tabs)
+        QWidget.setTabOrder(self.close_button, self.connection_combo)
+        self.connection_combo.currentIndexChanged.connect(self._connection_chosen)
+        self.resize(640, 560)
+        self._update_publish()
+
+    def _build_general(self):
+        page = QWidget()
+        form = QFormLayout(page)
+        self.name_edit = QLineEdit(self._default_name())
+        self.summary_edit = QPlainTextEdit()
+        self.summary_edit.setTabChangesFocus(True)
+        self.summary_edit.setFixedHeight(64)
+        self.tags_edit = QLineEdit()
+        self.tags_edit.setPlaceholderText(tr("Comma-separated"))
+        self.collection_combo = QComboBox()
+        self.collection_combo.setEditable(True)
+        self.collection_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.collection_combo.addItem("", None)
+        self.sharing_combo = QComboBox()
+        self.sharing_combo.addItem(tr("Owner (only you)"), "private")
+        self.sharing_combo.addItem(tr("Organization"), "internal")
+        self.sharing_combo.addItem(tr("Everyone (public)"), "public")
+        self.sharing_combo.setPlaceholderText(tr("Choose who can open it"))
+        self.sharing_combo.setCurrentIndex(-1)
+        self.groups_list = QListWidget()
+        self.groups_list.setFixedHeight(80)
+        self.groups_list.setEnabled(False)
+        self.groups_list.setToolTip(
+            tr("Connect to list the groups you can share with.")
+        )
+        self.public_fallback = QCheckBox(tr("If Everyone is refused, use Organization"))
+        self.overwrite = QCheckBox(tr("Overwrite existing"))
+        self.overwrite.setToolTip(
+            tr("Replace what this project published to this server before.")
+        )
+        rows = (
+            (tr("&Name:"), self.name_edit),
+            (tr("S&ummary:"), self.summary_edit),
+            (tr("&Tags:"), self.tags_edit),
+            (tr("C&ollection:"), self.collection_combo),
+            (tr("S&haring level:"), self.sharing_combo),
+            (tr("&Groups:"), self.groups_list),
+        )
+        for text, widget in rows:
+            label = QLabel(text)
+            label.setBuddy(widget)
+            form.addRow(label, widget)
+            widget.setAccessibleName(text.replace("&", "").rstrip(":"))
+        form.addRow(self.public_fallback)
+        form.addRow(self.overwrite)
+        order = [widget for _, widget in rows] + [self.public_fallback, self.overwrite]
+        for first, second in zip(order, order[1:]):
+            QWidget.setTabOrder(first, second)
+        self.sharing_combo.currentIndexChanged.connect(self._sharing_changed)
+        self.groups_list.itemChanged.connect(self._sharing_changed)
+        return page
+
+    def _build_configuration(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.layers_table = QTableWidget(len(self.layers), 3)
+        self.layers_table.setHorizontalHeaderLabels(
+            [tr("Layer"), tr("Selected features only"), tr("Include in map")]
+        )
+        self.layers_table.setAccessibleName(tr("Layers to share"))
+        self.layers_table.verticalHeader().setVisible(False)
+        self.layers_table.setTabKeyNavigation(False)
+        self.layers_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.layers_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+        self.selected_only: dict[str, QCheckBox] = {}
+        self.in_map: dict[str, QCheckBox] = {}
+        for row, layer in enumerate(self.layers):
+            self.layers_table.setItem(row, 0, QTableWidgetItem(layer.name()))
+            selected = QCheckBox()
+            selected.setAccessibleName(
+                tr("Selected features only: {layer}").format(layer=layer.name())
+            )
+            has_selection = (
+                hasattr(layer, "selectedFeatureCount")
+                and layer.selectedFeatureCount() > 0
+            )
+            selected.setEnabled(has_selection)
+            self.layers_table.setCellWidget(row, 1, selected)
+            self.selected_only[layer.id()] = selected
+            include = QCheckBox()
+            include.setChecked(self.mode == "map")
+            include.setEnabled(self.mode == "map")
+            include.setAccessibleName(
+                tr("Include in map: {layer}").format(layer=layer.name())
+            )
+            self.layers_table.setCellWidget(row, 2, include)
+            self.in_map[layer.id()] = include
+        layout.addWidget(self.layers_table, 1)
+        form = QFormLayout()
+        self.editing_label = QLabel(tr("Unknown until connected."))
+        editing_caption = QLabel(tr("Feature editing on the server:"))
+        form.addRow(editing_caption, self.editing_label)
+        self.styling_combo = QComboBox()
+        self.styling_combo.addItem(
+            tr("Keep styling edited in GeoLens"), "replace_if_unedited"
+        )
+        self.styling_combo.addItem(tr("Replace styling with this project's"), "replace")
+        self.styling_combo.setEnabled(self.mode == "map")
+        styling_label = QLabel(tr("St&yling on republish:"))
+        styling_label.setBuddy(self.styling_combo)
+        self.styling_combo.setAccessibleName(tr("Styling on republish"))
+        form.addRow(styling_label, self.styling_combo)
+        layout.addLayout(form)
+        return page
+
+    def _build_content(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.content_tree = QTreeWidget()
+        self.content_tree.setHeaderLabels(
+            [tr("Item"), tr("Key"), tr("Action"), tr("Size"), tr("Compare")]
+        )
+        self.content_tree.setAccessibleName(tr("What will be published"))
+        placeholder = QTreeWidgetItem(
+            [tr("Run Analyze to list what would be published.")]
+        )
+        self.content_tree.addTopLevelItem(placeholder)
+        layout.addWidget(self.content_tree)
+        return page
+
+    def _build_messages(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.messages_table = MessagesTable(self.run_fix)
+        layout.addWidget(self.messages_table, 1)
+        row = QHBoxLayout()
+        self.fix_button = QPushButton(tr("&Run fix"))
+        self.fix_button.setAccessibleName(tr("Run fix"))
+        self.fix_button.setToolTip(tr("Run the fix of the selected message."))
+        self.fix_button.clicked.connect(
+            lambda *_: self.run_fix(self.messages_table.currentRow())
+        )
+        row.addStretch(1)
+        row.addWidget(self.fix_button)
+        layout.addLayout(row)
+        self.messages_table.itemSelectionChanged.connect(self._fix_available)
+        self._fix_available()
+        return page
+
+    # State
+
+    def _project_layers(self):
+        root = self.project.layerTreeRoot()
+        return [node.layer() for node in root.findLayers() if node.layer()]
+
+    def _default_name(self):
+        if self.mode == "layer" and len(self.layers) == 1:
+            return self.layers[0].name()
+        title = self.project.metadata().title() or self.project.title()
+        if title:
+            return title
+        name = Path(self.project.fileName()).stem if self.project.fileName() else ""
+        return name
+
+    def _fill_connections(self):
+        self.connection_combo.blockSignals(True)
+        self.connection_combo.clear()
+        for saved in saved_connections():
+            self.connection_combo.addItem(saved.name, saved)
+        index = self.connection_combo.findText(current_connection_name())
+        self.connection_combo.setCurrentIndex(
+            max(0, index) if self.connection_combo.count() else -1
+        )
+        self.connection_combo.blockSignals(False)
+        self._connection_chosen()
+
+    def _saved(self):
+        return self.connection_combo.currentData()
+
+    def _connection_chosen(self, *_):
+        self._generation += 1
+        self.connection = None
+        self.document = {}
+        self._initial_sharing = None
+        self.analyzed = False
+        saved = self._saved()
+        if saved is None:
+            self.status.setText(
+                tr("Add a GeoLens connection in the GeoLens panel first.")
+            )
+            self._update_publish()
+            return
+        key = self.dock.session_key_for(saved) if self.dock is not None else ""
+        try:
+            self.connection = GeoLensConnection(
+                saved.url, authcfg=saved.authcfg, api_key=key, opener=self._opener
+            )
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        client = self.connection.client
+        layers = list(self.layers)
+        entry = identity.map_entry(self.project, saved.url)
+        layer_entries = [identity.layer_entry(layer, saved.url) for layer in layers]
+        mode = self.mode
+
+        def load():
+            document = client.capabilities(strict=True)["document"]
+            collections = client.collections() if document.get("me") else []
+            prior = None
+            try:
+                if mode == "map" and entry.get("map_id"):
+                    prior = client.map_detail(entry["map_id"])
+                elif mode == "layer":
+                    published = next(
+                        (e for e in layer_entries if e.get("dataset_id")), None
+                    )
+                    if published:
+                        prior = client.dataset_detail(published["dataset_id"])
+            except GeoLensError as error:
+                # A deleted or no-longer-visible item just has no prior.
+                if getattr(error, "status", None) not in (403, 404):
+                    raise
+            return document, collections, prior
+
+        self._run(
+            tr("Reading the server's capabilities…"),
+            load,
+            self._loaded,
+            failed=self._load_failed,
+        )
+
+    def _loaded(self, value):
+        document, collections, prior = value
+        self.document = document
+        self.status.setText("")
+        flags = document.get("flags") or {}
+        self.editing_label.setText(
+            tr("On") if flags.get("enable_dataset_editing") else tr("Off")
+        )
+        current = self.collection_combo.currentText()
+        self.collection_combo.clear()
+        self.collection_combo.addItem("", None)
+        for collection in collections:
+            self.collection_combo.addItem(collection["name"], collection["id"])
+        self.collection_combo.setCurrentText(current)
+        self._fill_groups((document.get("me") or {}).get("groups") or [])
+        refused = analyze.public_refused(document)
+        item = self.sharing_combo.model().item(LEVELS.index("public"))
+        item.setEnabled(not refused)
+        item.setToolTip(refused)
+        self._prefill(prior)
+        self._update_publish()
+
+    def _load_failed(self, error):
+        self.status.setText(analyze.error_message(error).message)
+        self._update_publish()
+
+    def _fill_groups(self, groups):
+        self.groups_list.blockSignals(True)
+        self.groups_list.clear()
+        for group in groups:
+            if not isinstance(group, dict) or not group.get("id"):
+                continue
+            item = QListWidgetItem(str(group.get("name") or group["id"]))
+            item.setData(Qt.ItemDataRole.UserRole, group["id"])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.groups_list.addItem(item)
+        self.groups_list.setEnabled(self.groups_list.count() > 0)
+        self.groups_list.setToolTip(
+            ""
+            if self.groups_list.count()
+            else tr("You aren't a member of any sharing group on this server.")
+        )
+        self.groups_list.blockSignals(False)
+
+    def _prefill(self, prior):
+        """Show the server's current sharing on a republish; else what this project chose."""
+        saved = self._saved()
+        level, groups = None, []
+        if isinstance(prior, dict) and prior.get("visibility"):
+            level = prior["visibility"]
+            groups = [
+                g.get("id") for g in prior.get("groups") or () if isinstance(g, dict)
+            ]
+            if level == "restricted":
+                level = "private"
+            self._initial_sharing = (level, frozenset(groups))
+            self.overwrite.setChecked(True)
+        else:
+            remembered = identity.remembered_sharing(self.project, saved.url)
+            level = remembered.get("level")
+            groups = remembered.get("groups") or []
+            # Only the project's own choice is dropped: the server's current
+            # sharing stays as it is, or a republish would change it.
+            if (
+                level in LEVELS
+                and not self.sharing_combo.model().item(LEVELS.index(level)).isEnabled()
+            ):
+                level = None
+        self.sharing_combo.blockSignals(True)
+        self.sharing_combo.setCurrentIndex(
+            LEVELS.index(level) if level in LEVELS else -1
+        )
+        self.sharing_combo.blockSignals(False)
+        self.groups_list.blockSignals(True)
+        for row in range(self.groups_list.count()):
+            item = self.groups_list.item(row)
+            checked = item.data(Qt.ItemDataRole.UserRole) in groups
+            item.setCheckState(
+                Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            )
+        self.groups_list.blockSignals(False)
+
+    def chosen_groups(self) -> list[str]:
+        return [
+            self.groups_list.item(row).data(Qt.ItemDataRole.UserRole)
+            for row in range(self.groups_list.count())
+            if self.groups_list.item(row).checkState() == Qt.CheckState.Checked
+        ]
+
+    def sharing(self) -> Sharing:
+        level = self.sharing_combo.currentData()
+        groups = self.chosen_groups()
+        if groups and level is None:
+            level = "private"
+        changed = self._initial_sharing != (level, frozenset(groups))
+        return Sharing(
+            level=level,
+            groups=groups if self.groups_list.count() else None,
+            changed=changed,
+            public_fallback=self.public_fallback.isChecked(),
+        )
+
+    def _sharing_changed(self, *_):
+        self._update_publish()
+
+    def sharing_chosen(self) -> bool:
+        return self.sharing_combo.currentIndex() >= 0 or bool(self.chosen_groups())
+
+    def publish_allowed(self) -> bool:
+        """Whether Publish could run: a Sharing choice and an Analyze without errors."""
+        return (
+            self.sharing_chosen()
+            and self.analyzed
+            and not analyze.blocks_publish(self.messages)
+        )
+
+    def _update_publish(self):
+        if not self.sharing_chosen():
+            reason = tr("Choose who can open it under Sharing level first.")
+        elif not self.analyzed:
+            reason = tr("Run Analyze first.")
+        elif analyze.blocks_publish(self.messages):
+            reason = tr("Fix the errors Analyze found first.")
+        else:
+            reason = tr(
+                "Publishing from QGIS isn't available in this version of the "
+                "plugin yet. Analyze shows what would be published."
+            )
+        self.publish_button.setEnabled(False)
+        self.publish_button.setToolTip(reason)
+
+    # Tasks
+
+    def _run(self, description, work, done, failed=None):
+        generation = self._generation
+
+        def run(_task):
+            return (work(),)
+
+        def finished(exception, value=None):
+            self._tasks.remove(task)
+            if generation != self._generation:
+                return
+            self._set_busy(False)
+            if exception is None:
+                done(value[0])
+            else:
+                if not isinstance(exception, (ValueError, OSError)) and not hasattr(
+                    exception, "status"
+                ):
+                    QgsMessageLog.logMessage(
+                        "".join(traceback.format_exception(exception)),
+                        LOG_TAG,
+                        Qgis.MessageLevel.Critical,
+                    )
+                (failed or self._load_failed)(exception)
+
+        task = QgsTask.fromFunction(
+            description, run, on_finished=finished, flags=QgsTask.Flag.Silent
+        )
+        self._tasks.append(task)
+        self._set_busy(True, description)
+        QgsApplication.taskManager().addTask(task)
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._tasks)
+
+    def _set_busy(self, busy, text=""):
+        self.analyze_button.setEnabled(not busy)
+        if busy:
+            self.status.setText(text)
+        else:
+            self.progress.hide()
+            self.cancel_button.hide()
+
+    def _track(self, task):
+        """Show `task`'s progress with a Cancel button while it runs."""
+        self.progress.setValue(0)
+        # A bound slot, not a lambda: the task reports progress from its own
+        # thread, and only a slot on this dialog is queued to the GUI thread.
+        task.progressChanged.connect(self._show_progress)
+        self.progress.show()
+        self.cancel_button.show()
+
+    @pyqtSlot(float)
+    def _show_progress(self, value):
+        self.progress.setValue(int(value))
+
+    def cancel_analyze(self):
+        for task in self._tasks:
+            task.cancel()
+
+    # Analyze
+
+    def analyze(self):
+        if self.busy:
+            return
+        self.analyzed = False
+        saved = self._saved()
+        if saved is None or self.connection is None:
+            self._show_messages(
+                [
+                    analyze.Message(
+                        "A001",
+                        analyze.ERROR,
+                        tr("Not connected. Choose or add a GeoLens connection."),
+                        fix=tr("Connect with an API key"),
+                        action=analyze.FIX_CONNECTION,
+                    )
+                ]
+            )
+            return
+        client = self.connection.client
+        self._run(
+            tr("Analyzing…"),
+            lambda: client.capabilities(strict=True)["document"],
+            lambda document: self._checked_connection(saved, document),
+            failed=lambda error: self._show_messages([analyze.error_message(error)]),
+        )
+
+    def _checked_connection(self, saved, document):
+        self.document = document
+        rows = analyze.connection_checks(document, map_publish=self.mode == "map")
+        if any(row.code in ("A080", "A001") for row in rows):
+            self._show_messages(rows)
+            return
+        layers = list(self.layers)
+        selected = [lid for lid, box in self.selected_only.items() if box.isChecked()]
+        plan = plan_export(layers, saved.url, selected)
+        upload = document.get("upload") or {}
+        task = ExportTask(
+            plan,
+            None,
+            self.project.transformContext(),
+            upload.get("max_file_size_bytes"),
+            tr("Export layers for GeoLens"),
+        )
+        self._export_folder = task.folder
+        generation = self._generation
+
+        def finished(*_):
+            self._tasks.remove(task)
+            if generation != self._generation:
+                shutil.rmtree(task.folder, ignore_errors=True)
+                return
+            self._exported(saved, document, rows, plan, task)
+
+        task.taskCompleted.connect(finished)
+        task.taskTerminated.connect(finished)
+        self._tasks.append(task)
+        self._set_busy(True, tr("Exporting layers…"))
+        self._track(task)
+        QgsApplication.taskManager().addTask(task)
+
+    def _exported(self, saved, document, rows, plan, task):
+        result = task.result
+        if task.isCanceled():
+            self._remove_export()
+            self._set_busy(False)
+            self.status.setText(tr("Analyze was cancelled."))
+            return
+        if task.error:
+            rows.append(analyze.Message("A099", analyze.ERROR, task.error))
+        rows += analyze.issue_messages(result.issues)
+        exported = {item.layer_id: item for item in result.exported}
+        references = {ref.layer_id: ref for ref in result.references}
+        fresh = self._fresh_keys.setdefault(saved.url, {})
+        keys, copies = identity.assign_keys(self.layers, saved.url, fresh)
+        choices = []
+        visible = self._tree_visibility()
+        for layer in self.layers:
+            entry = identity.layer_entry(layer, saved.url)
+            reference = references.get(layer.id())
+            item = exported.get(layer.id())
+            if reference is None and item is None:
+                continue
+            choices.append(
+                LayerChoice(
+                    layer=layer,
+                    key=keys[layer.id()],
+                    kind=item.kind if item else None,
+                    dataset_id=reference.dataset_id if reference else None,
+                    published=bool(entry.get("dataset_id"))
+                    and layer.id() not in copies
+                    and reference is None,
+                    in_map=self.in_map[layer.id()].isChecked(),
+                    visible=visible.get(layer.id(), True),
+                )
+            )
+            if reference and reference.editable and self.dock is not None:
+                if self.dock.has_unsynced_edits(layer):
+                    rows.append(
+                        analyze.Message(
+                            "A055",
+                            analyze.ERROR,
+                            tr("This layer has edits that aren't synced to GeoLens."),
+                            layer=layer.name(),
+                            layer_id=layer.id(),
+                            fix=tr("Sync your edits to GeoLens first"),
+                            action=analyze.FIX_SYNC,
+                        )
+                    )
+        rows += self._count_checks(choices, document)
+        if self.mode == "map" and self.project.layoutManager().layouts():
+            rows.append(
+                analyze.Message(
+                    "A035",
+                    analyze.INFO,
+                    tr(
+                        "Print layouts have no GeoLens equivalent and aren't published."
+                    ),
+                )
+            )
+        uploads = []
+        datasets = []
+        intent = analyze.intent(document)
+        version = analyze.version_tuple((document.get("server") or {}).get("version"))
+        if version >= analyze.PUBLICATION_OPTIONAL_FROM:
+            update_intent = None
+        else:
+            update_intent = intent
+        for choice in choices:
+            item = exported.get(choice.layer.id())
+            if item is None or choice.dataset_id is not None:
+                continue
+            entry = dataset_entry(
+                choice,
+                item,
+                "",
+                project=self.project,
+                intent=update_intent if choice.published else intent,
+                tags=self.tags(),
+                collection=self.collection(),
+                sharing=self.sharing(),
+            )
+            datasets.append(entry)
+            uploads.append((entry, item.path))
+        map_key = None
+        if self.mode == "map":
+            map_key = identity.map_entry(self.project, saved.url).get("manifest_key")
+            map_key = map_key or fresh.setdefault("", identity.new_key("map"))
+        result_draft = draft(
+            choices,
+            project=self.project,
+            canvas=self.iface.mapCanvas(),
+            map_key=map_key,
+            name=self.name_edit.text(),
+            summary=self.summary_edit.toPlainText(),
+            sharing=self.sharing(),
+            styling=self.styling_combo.currentData(),
+            client=client_block(self.project, self.plugin_version, Qgis.version()),
+            datasets=datasets,
+        )
+        by_key = {choice.key: choice.layer for choice in choices}
+        for key, items in result_draft.losses.items():
+            layer = by_key[key]
+            rows += analyze.loss_messages(items, layer.name(), layer.id())
+        self.last_manifest = result_draft.manifest
+        sizes = {
+            c.key: exported[c.layer.id()].size
+            for c in choices
+            if c.layer.id() in exported
+        }
+        if analyze.blocks_publish(rows) or not (
+            result_draft.manifest.get("maps") or result_draft.manifest.get("datasets")
+        ):
+            self._remove_export()
+            self._finish(rows, choices, map_key, {}, sizes)
+            return
+        folder, self._export_folder = self._export_folder, None
+        task = DryRunTask(
+            self.connection.client,
+            result_draft.manifest,
+            uploads,
+            folder,
+            tr("Check a publish with GeoLens"),
+            abort=getattr(self.connection.transport, "abort", None),
+        )
+        generation = self._generation
+
+        def finished(*_):
+            self._tasks.remove(task)
+            if task.uncancelled:
+                QgsMessageLog.logMessage(
+                    "Couldn't cancel the uploads made for Analyze: "
+                    + ", ".join(task.uncancelled)
+                    + ". GeoLens removes them in its daily cleanup.",
+                    LOG_TAG,
+                    Qgis.MessageLevel.Warning,
+                )
+            if generation != self._generation:
+                return
+            self._set_busy(False)
+            if task.response is not None:
+                response = task.response
+                self._finish(
+                    rows + analyze.server_messages(response, result_draft.names),
+                    choices,
+                    map_key,
+                    analyze.compare(response),
+                    sizes,
+                )
+            elif task.error is not None:
+                self._finish(
+                    rows + [analyze.error_message(task.error)],
+                    choices,
+                    map_key,
+                    {},
+                    sizes,
+                )
+            else:
+                self.status.setText(tr("Analyze was cancelled."))
+
+        task.taskCompleted.connect(finished)
+        task.taskTerminated.connect(finished)
+        self._tasks.append(task)
+        self._set_busy(True, tr("Uploading layers for the check…"))
+        self._track(task)
+        QgsApplication.taskManager().addTask(task)
+
+    def tags(self) -> list[str]:
+        return [tag.strip() for tag in self.tags_edit.text().split(",") if tag.strip()]
+
+    def collection(self) -> dict[str, str] | None:
+        text = self.collection_combo.currentText().strip()
+        if not text:
+            return None
+        index = self.collection_combo.findText(text)
+        found = self.collection_combo.itemData(index) if index >= 0 else None
+        return {"id": found} if found else {"name": text}
+
+    def _tree_visibility(self):
+        root = self.project.layerTreeRoot()
+        return {
+            node.layerId(): node.isVisible()
+            for node in root.findLayers()
+            if node.layer()
+        }
+
+    def _count_checks(self, choices, document):
+        rows = []
+        if not choices:
+            rows.append(
+                analyze.Message(
+                    "A036",
+                    analyze.ERROR,
+                    tr("Nothing to publish: every layer is skipped or empty."),
+                    fix=tr("Add or enable a layer"),
+                )
+            )
+        new = [c for c in choices if c.dataset_id is None and not c.published]
+        uploads = [c for c in choices if c.dataset_id is None]
+        in_map = [c for c in choices if c.in_map and c.kind != TABLE]
+        if len(uploads) > analyze.MAX_DATASETS or len(in_map) > analyze.MAX_MAP_LAYERS:
+            rows.append(
+                analyze.Message(
+                    "A013",
+                    analyze.ERROR,
+                    tr(
+                        "GeoLens takes at most 100 datasets and 200 map layers "
+                        "in one publish."
+                    ),
+                    fix=tr("Publish fewer layers, or split into several maps"),
+                )
+            )
+        quota = (document.get("me") or {}).get("remaining_dataset_quota")
+        if isinstance(quota, int) and len(new) > quota:
+            rows.append(
+                analyze.Message(
+                    "A012",
+                    analyze.ERROR,
+                    tr(
+                        "This publish creates {count} datasets, and your quota "
+                        "allows {quota} more."
+                    ).format(count=len(new), quota=quota),
+                    fix=tr("Remove datasets or ask the admin"),
+                )
+            )
+        return rows
+
+    def _remove_export(self):
+        folder, self._export_folder = self._export_folder, None
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _finish(self, rows, choices, map_key, compared, sizes):
+        self._set_busy(False)
+        self._fill_content(choices, map_key, compared, sizes)
+        self._show_messages(rows)
+
+    def _fill_content(self, choices, map_key, compared, sizes):
+        tree = self.content_tree
+        tree.clear()
+        locale = self.locale()
+        for choice in choices:
+            if choice.dataset_id and not choice.published:
+                action = tr("reference")
+            elif choice.published:
+                action = tr("replace") if self.overwrite.isChecked() else tr("update")
+            else:
+                action = tr("upload")
+            size = sizes.get(choice.key)
+            compare = compared.get(choice.key, "")
+            tree.addTopLevelItem(
+                QTreeWidgetItem(
+                    [
+                        choice.layer.name(),
+                        choice.key,
+                        action,
+                        locale.formattedDataSize(size) if size else "",
+                        compare,
+                    ]
+                )
+            )
+        if map_key:
+            item = QTreeWidgetItem(
+                [
+                    self.name_edit.text() or tr("Map"),
+                    map_key,
+                    tr("map"),
+                    "",
+                    compared.get(map_key, ""),
+                ]
+            )
+            tree.insertTopLevelItem(0, item)
+        for column in range(tree.columnCount()):
+            tree.resizeColumnToContents(column)
+
+    def _show_messages(self, rows):
+        rows = sorted(rows, key=lambda row: SEVERITY_ORDER.get(row.severity, 3))
+        self.messages = rows
+        self.analyzed = True
+        table = self.messages_table
+        table.setRowCount(0)
+        style = self.style()
+        icons = {
+            analyze.ERROR: style.standardIcon(
+                QStyle.StandardPixmap.SP_MessageBoxCritical
+            ),
+            analyze.WARNING: style.standardIcon(
+                QStyle.StandardPixmap.SP_MessageBoxWarning
+            ),
+            analyze.INFO: style.standardIcon(
+                QStyle.StandardPixmap.SP_MessageBoxInformation
+            ),
+        }
+        names = {
+            analyze.ERROR: tr("Error"),
+            analyze.WARNING: tr("Warning"),
+            analyze.INFO: tr("Information"),
+        }
+        bold = QFont()
+        bold.setBold(True)
+        for row, message in enumerate(rows):
+            table.insertRow(row)
+            kind = QTableWidgetItem(
+                icons.get(message.severity), names.get(message.severity, "")
+            )
+            fix = QTableWidgetItem(message.fix)
+            if message.action:
+                fix.setFont(bold)
+            for column, item in enumerate(
+                (
+                    kind,
+                    QTableWidgetItem(message.code),
+                    QTableWidgetItem(message.layer),
+                    QTableWidgetItem(message.message),
+                    fix,
+                )
+            ):
+                table.setItem(row, column, item)
+        table.resizeRowsToContents()
+        if self.tabs.indexOf(self.messages_tab) < 0:
+            self.tabs.addTab(self.messages_tab, tr("Messages"))
+        self.tabs.setCurrentWidget(self.messages_tab)
+        if rows:
+            table.setCurrentCell(0, 0)
+        counts = [sum(1 for r in rows if r.severity == s) for s in SEVERITY_ORDER]
+        self.status.setText(
+            tr("Errors: {errors}. Warnings: {warnings}. Information: {infos}.").format(
+                errors=counts[0], warnings=counts[1], infos=counts[2]
+            )
+        )
+        self._fix_available()
+        self._update_publish()
+
+    # Fixes
+
+    def _fix_available(self):
+        row = self.messages_table.currentRow()
+        message = self.messages[row] if 0 <= row < len(self.messages) else None
+        self.fix_button.setEnabled(bool(message and message.action))
+
+    def run_fix(self, row):
+        if not 0 <= row < len(self.messages):
+            return
+        message = self.messages[row]
+        layer = self.project.mapLayer(message.layer_id) if message.layer_id else None
+        if message.action == analyze.FIX_LAYER and layer is not None:
+            self.iface.showLayerProperties(layer)
+        elif message.action == analyze.FIX_SYNC and layer is not None and self.dock:
+            self.iface.setActiveLayer(layer)
+            self.dock.sync_active_layer()
+        elif message.action == analyze.FIX_CONNECTION and self.dock is not None:
+            self.dock.show()
+            self.dock.raise_()
+            self.dock.connection_box.setCollapsed(False)
+        elif message.action == analyze.FIX_SHARING:
+            self.tabs.setCurrentWidget(self.general_tab)
+            self.sharing_combo.setFocus()
+
+    def done(self, result):
+        self._generation += 1
+        # Each task still cancels its own uploads as it stops.
+        self.cancel_analyze()
+        self._remove_export()
+        super().done(result)

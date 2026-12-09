@@ -46,6 +46,7 @@ from qgis.PyQt.QtCore import QDate, QVariant  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QPainter  # noqa: E402
 
 from geolens_qgis.publish.style.layer import convert_layer  # noqa: E402
+from geolens_qgis.publish.style.loss import analyze_code  # noqa: E402
 from geolens_qgis.publish.style.ramps import ramp_colors  # noqa: E402
 
 SCHEMA = json.loads(
@@ -105,7 +106,7 @@ def loss(kind, where, detail=None):
 
 
 CLUSTER_SIZE = loss(
-    "effect_dropped",
+    "symbol_style",
     "renderer.clusterSymbol",
     "cluster symbol size and outline (GeoLens sizes clusters by count)",
 )
@@ -177,7 +178,7 @@ def test_a_marker_in_map_units_keeps_its_number_and_reports_the_unit():
     assert entry["paint"]["circle-radius"] == 5.0
     assert entry["paint"]["circle-stroke-width"] == 0
     assert losses == [
-        loss("unit_not_representable", "renderer.symbol", "MapUnits kept as pixels")
+        loss("symbol_style", "renderer.symbol", "MapUnits kept as pixels")
     ]
 
 
@@ -196,7 +197,7 @@ def test_a_dashed_marker_outline_is_reported():
         QgsSingleSymbolRenderer(marker(color="#ff0000", outline_style="dash"))
     )
     assert convert(layer)[1] == [
-        loss("effect_dropped", "renderer.symbol", "outline dash pattern")
+        loss("symbol_style", "renderer.symbol", "outline dash pattern")
     ]
 
 
@@ -216,7 +217,7 @@ def test_a_marker_anchored_off_centre_is_reported(anchor):
     symbol = marker(color="#ff0000", outline_style="no", **anchor)
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
     assert convert(layer)[1] == [
-        loss("effect_dropped", "renderer.symbol", "marker anchor point")
+        loss("symbol_style", "renderer.symbol", "marker anchor point")
     ]
 
 
@@ -234,7 +235,7 @@ def test_a_renderer_reference_scale_is_reported():
     renderer.setReferenceScale(25000)
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
-        loss("unit_not_representable", "renderer", "reference scale sizing")
+        loss("symbol_style", "renderer.referenceScale", "reference scale sizing")
     ]
 
 
@@ -243,7 +244,7 @@ def test_a_square_marker_is_drawn_as_a_circle_and_reported():
     layer.setRenderer(QgsSingleSymbolRenderer(marker(name="square", color="#00ff00")))
     entry, losses = convert(layer)
     assert entry["paint"]["circle-color"] == "#00ff00"
-    assert [item["kind"] for item in losses] == ["marker_shape_approximated"]
+    assert [item["kind"] for item in losses] == ["symbol_style"]
 
 
 def test_a_font_marker_is_drawn_as_a_circle_and_reported():
@@ -255,7 +256,7 @@ def test_a_font_marker_is_drawn_as_a_circle_and_reported():
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
     entry, losses = convert(layer)
     assert entry["paint"] == {"circle-opacity": 1.0, "circle-color": "#336699"}
-    assert losses == [loss("icon_not_uploaded", "renderer.symbol", "FontMarker")]
+    assert losses == [loss("symbol_style", "renderer.symbol", "FontMarker")]
 
 
 def test_single_polygon_puts_the_outline_in_builder_state():
@@ -284,9 +285,7 @@ def test_symbol_opacity_over_an_opaque_outline_is_reported():
     symbol.setOpacity(0.5)
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
     assert convert(layer)[1] == [
-        loss(
-            "effect_dropped", "renderer.symbol", "outline dash pattern or transparency"
-        )
+        loss("symbol_style", "renderer.symbol", "outline dash pattern or transparency")
     ]
 
 
@@ -297,9 +296,7 @@ def test_data_defined_symbol_opacity_is_reported():
         QgsSymbol.Property.Opacity, QgsProperty.fromField("alpha")
     )
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
-    assert [item["kind"] for item in convert(layer)[1]] == [
-        "expression_not_representable"
-    ]
+    assert [item["kind"] for item in convert(layer)[1]] == ["computed_fields"]
 
 
 def test_a_polygon_offset_becomes_a_translation_in_pixels():
@@ -326,7 +323,7 @@ def test_a_layer_without_a_renderer_reports_an_unsupported_renderer():
     layer.setRenderer(None)
     entry, losses = convert(layer)
     assert entry["paint"] == {}
-    assert losses == [loss("unsupported_renderer", "renderer", "none")]
+    assert losses == [loss("symbol_style", "renderer", "none")]
 
 
 def test_a_zero_width_marker_outline_is_a_one_pixel_hairline():
@@ -356,9 +353,7 @@ def test_a_dashed_outline_is_reported():
     layer = make_layer("Polygon")
     layer.setRenderer(QgsSingleSymbolRenderer(fill("#4daf4a", outline_style="dash")))
     assert convert(layer)[1] == [
-        loss(
-            "effect_dropped", "renderer.symbol", "outline dash pattern or transparency"
-        )
+        loss("symbol_style", "renderer.symbol", "outline dash pattern or transparency")
     ]
 
 
@@ -449,7 +444,7 @@ def test_a_translucent_cluster_text_layer_is_reported():
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
         CLUSTER_SIZE,
-        loss("effect_dropped", "renderer.clusterSymbol", "cluster text transparency"),
+        loss("symbol_style", "renderer.clusterSymbol", "cluster text transparency"),
     ]
 
 
@@ -483,9 +478,7 @@ def test_extra_symbol_layers_are_reported_dropped():
     symbol, other = fill("#4daf4a"), fill("#ff0000")
     symbol.appendSymbolLayer(other.symbolLayer(0).clone())
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
-    assert convert(layer)[1] == [
-        loss("symbol_layer_dropped", "renderer.symbol", "SimpleFill")
-    ]
+    assert convert(layer)[1] == [loss("symbol_style", "renderer.symbol", "SimpleFill")]
 
 
 # Categorized
@@ -785,7 +778,7 @@ def test_a_class_that_differs_in_more_than_colour_is_reported():
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
         loss(
-            "symbol_layer_dropped",
+            "symbol_style",
             "renderer.categories[1]",
             "differs in more than colour",
         )
@@ -804,7 +797,7 @@ def test_categories_of_different_sizes_are_reported():
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
         loss(
-            "symbol_layer_dropped",
+            "symbol_style",
             "renderer.categories[1]",
             "differs in more than colour",
         )
@@ -837,7 +830,7 @@ def test_a_class_attribute_that_is_an_expression_falls_back_to_the_first_symbol(
     assert entry["paint"] == {"fill-opacity": 1.0, "fill-color": "#4daf4a"}
     assert "mode" not in (entry["style_config"] or {})
     assert losses == [
-        loss("expression_not_representable", "renderer.classAttribute", 'upper("type")')
+        loss("computed_fields", "renderer.classAttribute", 'upper("type")')
     ]
 
 
@@ -924,7 +917,7 @@ def test_graduated_reports_data_that_sits_on_a_class_edge():
         graduated("pop", [colored(c) for c in COLORS], [0, 10, 100, 1000])
     )
     assert convert(layer)[1] == [
-        loss("class_edge_shifted", "renderer.ranges", "values equal to a class edge")
+        loss("symbol_style", "renderer.ranges", "values equal to a class edge")
     ]
 
 
@@ -979,7 +972,7 @@ def test_graduated_on_an_integer_field_moves_each_edge_up_by_one():
     entry, losses = convert(layer)
     assert entry["style_config"]["breaks"] == [11, 101]
     assert losses == [
-        loss("class_edge_shifted", "renderer.ranges", "values equal to a class edge")
+        loss("symbol_style", "renderer.ranges", "values equal to a class edge")
     ]
 
 
@@ -991,7 +984,7 @@ def test_a_fractional_edge_on_an_integer_field_needs_no_shift():
     entry, losses = convert(layer)
     assert entry["style_config"]["breaks"] == [10.5, 101]
     assert losses == [
-        loss("class_edge_shifted", "renderer.ranges", "values equal to a class edge")
+        loss("symbol_style", "renderer.ranges", "values equal to a class edge")
     ]
 
 
@@ -1047,7 +1040,7 @@ def test_graduated_size_and_colour_together_keep_the_colour():
     entry, losses = convert(layer)
     assert "target" not in entry["style_config"]
     assert entry["paint"]["circle-radius"] == 3.78
-    assert losses == [loss("unsupported_renderer", "renderer", "graduated size+color")]
+    assert losses == [loss("symbol_style", "renderer", "graduated size+color")]
 
 
 def test_a_switched_off_class_does_not_supply_the_shared_look():
@@ -1088,7 +1081,7 @@ def test_classes_with_an_unsized_marker_do_not_become_a_size_ramp():
     layer.setRenderer(graduated("pop", [plain, font], [0, 10, 100]))
     entry, losses = convert(layer)
     assert "target" not in entry["style_config"]
-    assert "icon_not_uploaded" in [item["kind"] for item in losses]
+    assert "symbol_style" in [item["kind"] for item in losses]
 
 
 def test_switched_off_ranges_are_hidden_and_the_shared_edge_stays_with_the_lower_range():
@@ -1160,7 +1153,7 @@ def test_heatmap_with_a_custom_ramp_is_drawn_with_the_nearest_named_one():
     layer = pop_layer()
     layer.setRenderer(heatmap(["#ff00ff", "#00ffff", "#ffff00", "#00ff00", "#0000ff"]))
     entry, losses = convert(layer)
-    assert [item["kind"] for item in losses] == ["raster_renderer_approximated"]
+    assert [item["kind"] for item in losses] == ["raster_style"]
     assert losses[0]["path"] == f"{PATH}.renderer.colorRamp"
     assert (
         losses[0]["detail"]
@@ -1175,9 +1168,7 @@ def test_a_data_defined_heatmap_radius_is_reported():
         QgsFeatureRenderer.Property.HeatmapRadius, QgsProperty.fromField("pop")
     )
     layer.setRenderer(renderer)
-    assert [item["kind"] for item in convert(layer)[1]] == [
-        "expression_not_representable"
-    ]
+    assert [item["kind"] for item in convert(layer)[1]] == ["computed_fields"]
 
 
 def test_a_heatmap_without_a_ramp_uses_the_default_one():
@@ -1187,7 +1178,7 @@ def test_a_heatmap_without_a_ramp_uses_the_default_one():
     layer.setRenderer(renderer)
     entry, losses = convert(layer)
     assert entry["style_config"]["builder"]["heatmapRamp"] == "YlOrRd"
-    assert [item["kind"] for item in losses] == ["raster_renderer_approximated"]
+    assert [item["kind"] for item in losses] == ["raster_style"]
 
 
 def test_a_ramp_that_starts_translucent_is_reported():
@@ -1200,9 +1191,7 @@ def test_a_ramp_that_starts_translucent_is_reported():
     renderer = heatmap(colors)
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert [item["kind"] for item in convert(layer)[1]] == [
-        "raster_renderer_approximated"
-    ]
+    assert [item["kind"] for item in convert(layer)[1]] == ["raster_style"]
 
 
 def test_a_discrete_heatmap_ramp_is_reported():
@@ -1213,9 +1202,7 @@ def test_a_discrete_heatmap_ramp_is_reported():
     renderer = heatmap(colors)
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert [item["kind"] for item in convert(layer)[1]] == [
-        "raster_renderer_approximated"
-    ]
+    assert [item["kind"] for item in convert(layer)[1]] == ["raster_style"]
 
 
 def test_a_fixed_heatmap_maximum_is_reported():
@@ -1225,7 +1212,7 @@ def test_a_fixed_heatmap_maximum_is_reported():
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
         loss(
-            "raster_renderer_approximated",
+            "raster_style",
             "renderer.maximumValue",
             "fixed maximum value not carried over",
         )
@@ -1246,9 +1233,7 @@ def test_a_translucent_heatmap_ramp_is_reported_even_when_the_colours_match():
     renderer = QgsHeatmapRenderer()
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert "raster_renderer_approximated" in [
-        item["kind"] for item in convert(layer)[1]
-    ]
+    assert "raster_style" in [item["kind"] for item in convert(layer)[1]]
 
 
 def test_a_heatmap_weight_expression_is_reported():
@@ -1256,9 +1241,7 @@ def test_a_heatmap_weight_expression_is_reported():
     layer.setRenderer(heatmap(ramp_colors("Blues"), weight='"pop" * 2'))
     entry, losses = convert(layer)
     assert "heatmap-weight" not in entry["paint"]
-    assert losses == [
-        loss("expression_not_representable", "renderer.weightExpression", '"pop" * 2')
-    ]
+    assert losses == [loss("computed_fields", "renderer.weightExpression", '"pop" * 2')]
 
 
 def test_cluster_keeps_the_radius_the_cluster_colours_and_the_point_symbol():
@@ -1310,8 +1293,8 @@ def test_extra_cluster_symbol_layers_are_reported_as_dropped():
     renderer.setClusterSymbol(cluster)
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
-        loss("symbol_layer_dropped", "renderer.clusterSymbol[1]", "SimpleMarker"),
-        loss("symbol_layer_dropped", "renderer.clusterSymbol[3]", "SimpleMarker"),
+        loss("symbol_style", "renderer.clusterSymbol[1]", "SimpleMarker"),
+        loss("symbol_style", "renderer.clusterSymbol[3]", "SimpleMarker"),
         CLUSTER_SIZE,
     ]
 
@@ -1326,16 +1309,16 @@ def test_a_translucent_cluster_symbol_is_reported():
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
         CLUSTER_SIZE,
-        loss("effect_dropped", "renderer.clusterSymbol", "cluster symbol transparency"),
+        loss("symbol_style", "renderer.clusterSymbol", "cluster symbol transparency"),
     ]
 
 
 def test_a_non_circle_or_icon_cluster_symbol_is_reported():
     for symbol, kind in (
-        (marker(name="square", color="#0000ff"), "marker_shape_approximated"),
-        (QgsMarkerSymbol.createSimple({}), "icon_not_uploaded"),
+        (marker(name="square", color="#0000ff"), "symbol_style"),
+        (QgsMarkerSymbol.createSimple({}), "symbol_style"),
     ):
-        if kind == "icon_not_uploaded":
+        if kind == "symbol_style":
             symbol.changeSymbolLayer(
                 0, QgsFontMarkerSymbolLayer("Arial", "A", 8, QColor("#0000ff"))
             )
@@ -1369,8 +1352,8 @@ def test_25d_keeps_the_roof_colour_and_reports_the_walls_and_height():
     assert entry["style_config"] is None
     assert losses == [
         loss(
-            "effect_dropped",
-            "renderer",
+            "symbol_style",
+            "renderer.extrusion",
             "2.5D walls, shadow and constant extrusion height",
         )
     ]
@@ -1384,7 +1367,7 @@ def test_an_unsupported_renderer_falls_back_to_a_single_symbol():
     entry, losses = convert(layer)
     assert "circle-color" in entry["paint"]
     assert entry["style_config"] is None
-    assert losses == [loss("unsupported_renderer", "renderer", "pointDisplacement")]
+    assert losses == [loss("symbol_style", "renderer", "pointDisplacement")]
 
 
 # The layer around the renderer
@@ -1423,7 +1406,7 @@ def test_layer_opacity_visibility_and_blend_mode():
     layer.setBlendMode(QPainter.CompositionMode.CompositionMode_Multiply)
     entry, losses = convert(layer, visible=False)
     assert (entry["opacity"], entry["visible"]) == (0.8, False)
-    assert losses == [loss("blend_mode_dropped", "blendMode")]
+    assert losses == [loss("symbol_style", "blendMode")]
 
 
 def test_hidden_form_fields_are_left_out_of_the_popup():
@@ -1440,7 +1423,7 @@ def test_field_names_over_the_manifest_limit_are_left_out_of_the_popup():
     assert entry["popup_config"] == popup(["type"])
     assert losses == [
         loss(
-            "expression_not_representable",
+            "excluded_field",
             "popup_config",
             "field names longer than 128 characters left out",
         )
@@ -1455,7 +1438,7 @@ def test_more_visible_fields_than_the_manifest_allows_are_reported():
     assert entry["popup_config"] == popup(names[1:101])
     assert losses == [
         loss(
-            "expression_not_representable",
+            "excluded_field",
             "popup_config",
             "1 fields beyond 100 left out",
         )
@@ -1482,3 +1465,28 @@ def test_exactly_one_dataset_reference_is_required():
 def test_only_vector_layers_convert():
     with pytest.raises(TypeError):
         convert_layer(QgsRasterLayer("", "dem"), key="dem", dataset_key="qgis-2")
+
+
+def test_a_supported_renderer_with_symbol_levels_is_a_simplification_not_a_fallback():
+    layer = make_layer()
+    layer.renderer().setUsingSymbolLevels(True)
+    _, losses = convert(layer)
+    (item,) = losses
+    assert item["kind"] == "symbol_style"
+    assert analyze_code(item["kind"], item["path"]) == "A060"
+
+
+def test_a_reference_scale_is_a_simplification_not_a_fallback():
+    layer = make_layer()
+    layer.renderer().setReferenceScale(10000)
+    _, losses = convert(layer)
+    (item,) = losses
+    assert analyze_code(item["kind"], item["path"]) == "A060"
+
+
+def test_an_unsupported_renderer_raises_the_fallback_row():
+    layer = make_layer()
+    layer.setRenderer(QgsPointDisplacementRenderer())
+    _, losses = convert(layer)
+    (item,) = losses
+    assert analyze_code(item["kind"], item["path"]) == "A061"

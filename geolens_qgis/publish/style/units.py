@@ -33,7 +33,7 @@ def to_pixels(value: float, unit: Any, losses: LossLog, where: str) -> float:
     """
     factor = _UNIT_TO_PIXELS.get(enum_name(unit))
     if factor is None:
-        losses.add("unit_not_representable", where, f"{enum_name(unit)} kept as pixels")
+        losses.add("symbol_style", where, f"{enum_name(unit)} kept as pixels")
         factor = 1.0
     return round(value * factor, 2)
 

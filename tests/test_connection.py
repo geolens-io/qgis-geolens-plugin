@@ -1,7 +1,9 @@
 """Credentials and transport against a real QGIS: auth configs, migration, layers."""
 
 import json
+import os
 import socket
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -211,6 +213,42 @@ def test_a_redirect_is_refused_rather_than_answered_anonymously(server):
     with pytest.raises(GeoLensError, match="redirected"):
         GeoLensConnection(server.url, api_key=TEST_KEY).client.search()
     assert server.keys_seen() == [TEST_KEY, None]
+
+
+def test_an_upload_is_posted_from_disk_as_a_device(server, tmp_path, monkeypatch):
+    from qgis.core import QgsBlockingNetworkRequest
+    from qgis.PyQt.QtCore import QIODevice
+
+    server.routes["/api/ingest/upload"] = _json({"job_id": "j1", "status": "pending"})
+    source = tmp_path / "parks.fgb"
+    source.write_bytes(b"fgb\x03" + bytes(range(256)) * 400)
+    sent = []
+    post = QgsBlockingNetworkRequest.post
+
+    def recording_post(self, request, data, *args):
+        sent.append(data)
+        return post(self, request, data, *args)
+
+    monkeypatch.setattr(QgsBlockingNetworkRequest, "post", recording_post)
+    temporary = []
+    mkstemp = tempfile.mkstemp
+
+    def recording_mkstemp(*args, **kwargs):
+        handle, name = mkstemp(*args, **kwargs)
+        temporary.append(name)
+        return handle, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", recording_mkstemp)
+    client = GeoLensConnection(server.url, api_key=TEST_KEY).client
+    assert client.upload(source) == "j1"
+    ((data,),) = [sent]
+    assert isinstance(data, QIODevice)
+    ((method, path, headers),) = server.seen
+    assert (method, path) == ("POST", "/api/ingest/upload")
+    assert headers["content-type"].startswith("multipart/form-data; boundary=")
+    assert source.read_bytes() in server.bodies[0]
+    assert int(headers["content-length"]) == len(server.bodies[0])
+    assert temporary and not any(os.path.exists(name) for name in temporary)
 
 
 def test_a_patch_goes_through_qgis_networking_with_the_key(server):

@@ -596,6 +596,28 @@ class GeoLensDock(QDockWidget):
             return self._legacy_key
         return ""
 
+    def session_key_for(self, connection) -> str:
+        """The key pasted in the panel for `connection` this session, or ""."""
+        if connection is not None and connection == self._key_owner:
+            typed = self.key_edit.text().strip()
+            if typed:
+                return typed
+        return self._key_for(connection)
+
+    def has_unsynced_edits(self, layer) -> bool:
+        """Whether `layer` holds edits that weren't synchronized to GeoLens yet."""
+        baseline = self.baselines.get(layer.id())
+        if baseline is None:
+            return False
+        if layer.isModified():
+            return True
+        seen = set()
+        for _fid, gid, feature in _exported_features(layer):
+            if not isinstance(gid, int) or _changes(baseline.get(gid), feature):
+                return True
+            seen.add(gid)
+        return seen != set(baseline)
+
     def use_server(self, url, name=""):
         """Select an anonymous saved connection for `url`, adding one if needed.
 

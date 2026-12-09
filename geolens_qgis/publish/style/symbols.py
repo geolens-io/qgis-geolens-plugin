@@ -83,7 +83,7 @@ def _data_defined(owner, losses: LossLog, where: str) -> None:
             definition = definitions.get(key)
             names.append(definition.name() if definition else str(key))
     losses.add(
-        "expression_not_representable",
+        "computed_fields",
         where,
         "data-defined " + ", ".join(sorted(names)),
     )
@@ -104,7 +104,7 @@ def _fill(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> Non
         if layer.brushStyle() == Qt.BrushStyle.NoBrush:
             style.builder["fillDisabled"] = True
         elif layer.brushStyle() != Qt.BrushStyle.SolidPattern:
-            losses.add("symbol_layer_dropped", where, "fill pattern drawn solid")
+            losses.add("symbol_style", where, "fill pattern drawn solid")
         outline_color, outline_width = layer.strokeColor(), layer.strokeWidth()
         outline_unit, outline_style = layer.strokeWidthUnit(), layer.strokeStyle()
     elif kind == "SimpleLine":
@@ -115,7 +115,7 @@ def _fill(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> Non
         outline_color, outline_width = layer.color(), layer.width()
         outline_unit, outline_style = layer.widthUnit(), layer.penStyle()
     else:
-        losses.add("symbol_layer_dropped", where, kind)
+        losses.add("symbol_style", where, kind)
         color = symbol.color()
         style.color = color.name()
         style.paint["fill-opacity"] = _opacity(symbol, color)
@@ -132,7 +132,7 @@ def _fill(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> Non
         outline_width, outline_unit, losses, where
     )
     if outline_style != Qt.PenStyle.SolidLine or _opacity(symbol, outline_color) < 1:
-        losses.add("effect_dropped", where, "outline dash pattern or transparency")
+        losses.add("symbol_style", where, "outline dash pattern or transparency")
 
 
 def _line(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> None:
@@ -145,7 +145,7 @@ def _line(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> Non
         style.color = None
         return
     if layer.layerType() != "SimpleLine":
-        losses.add("symbol_layer_dropped", where, layer.layerType())
+        losses.add("symbol_style", where, layer.layerType())
         return
     unit = layer.widthUnit()
     width = _stroke_pixels(layer.width(), unit, losses, where)
@@ -172,13 +172,13 @@ def _marker(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> N
     kind = layer.layerType()
     if kind != "SimpleMarker":
         # SVG, image and font markers need an icon upload that this conversion doesn't do.
-        losses.add("icon_not_uploaded", where, kind)
+        losses.add("symbol_style", where, kind)
         color = symbol.color()
         style.color = color.name()
         style.paint["circle-opacity"] = _opacity(symbol, color)
         return
     if layer.shape() != QgsSimpleMarkerSymbolLayerBase.Shape.Circle:
-        losses.add("marker_shape_approximated", where, enum_name(layer.shape()))
+        losses.add("symbol_style", where, enum_name(layer.shape()))
     color = layer.color()
     style.color = color.name()
     style.paint["circle-radius"] = round(
@@ -190,7 +190,7 @@ def _marker(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> N
         layer.horizontalAnchorPoint() != base.HorizontalAnchorPoint.HCenter
         or layer.verticalAnchorPoint() != base.VerticalAnchorPoint.VCenter
     ):
-        losses.add("effect_dropped", where, "marker anchor point")
+        losses.add("symbol_style", where, "marker anchor point")
     offset = layer.offset()
     if offset.x() or offset.y():
         style.paint["circle-translate"] = [
@@ -201,7 +201,7 @@ def _marker(symbol, layer, style: SymbolStyle, losses: LossLog, where: str) -> N
         style.paint["circle-stroke-width"] = 0
         return
     if layer.strokeStyle() != Qt.PenStyle.SolidLine:
-        losses.add("effect_dropped", where, "outline dash pattern")
+        losses.add("symbol_style", where, "outline dash pattern")
     stroke = layer.strokeColor()
     style.paint["circle-stroke-color"] = stroke.name()
     style.paint["circle-stroke-width"] = _stroke_pixels(
@@ -241,11 +241,11 @@ def convert_symbol(symbol, losses: LossLog, where: str) -> SymbolStyle:
     primary = layers[0]
     _CONVERTERS[kind](symbol, primary, style, losses, where)
     for extra in layers[1:]:
-        losses.add("symbol_layer_dropped", where, extra.layerType())
+        losses.add("symbol_style", where, extra.layerType())
     _data_defined(symbol, losses, where)
     for symbol_layer in layers:
         _data_defined(symbol_layer, losses, where)
         effect = symbol_layer.paintEffect()
         if effect is not None and effect.enabled():
-            losses.add("effect_dropped", where, "draw effect")
+            losses.add("symbol_style", where, "draw effect")
     return style

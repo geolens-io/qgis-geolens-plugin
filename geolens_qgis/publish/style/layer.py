@@ -52,14 +52,14 @@ def popup_config(layer, losses: LossLog) -> dict[str, Any]:
         return {"enabled": True, "visible_fields": None}
     if any(len(name) > MAX_FIELD_NAME for name in visible):
         losses.add(
-            "expression_not_representable",
+            "excluded_field",
             "popup_config",
             f"field names longer than {MAX_FIELD_NAME} characters left out",
         )
         visible = [name for name in visible if len(name) <= MAX_FIELD_NAME]
     if len(visible) > MAX_POPUP_FIELDS:
         losses.add(
-            "expression_not_representable",
+            "excluded_field",
             "popup_config",
             f"{len(visible) - MAX_POPUP_FIELDS} fields beyond {MAX_POPUP_FIELDS} left out",
         )
@@ -88,7 +88,7 @@ def convert_layer(
     style = convert_renderer(layer, losses)
     normal = QPainter.CompositionMode.CompositionMode_SourceOver
     if layer.blendMode() != normal or layer.featureBlendMode() != normal:
-        losses.add("blend_mode_dropped", "blendMode")
+        losses.add("symbol_style", "blendMode")
     min_zoom, max_zoom = zoom_range(layer, losses)
     entry: dict[str, Any] = {"key": key}
     if dataset_key is not None:

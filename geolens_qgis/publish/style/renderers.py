@@ -88,7 +88,7 @@ def _first_symbol(renderer):
 
 def _unsupported(renderer, losses: LossLog, detail: str) -> RenderedStyle:
     """Fall back to a single symbol in the renderer's first symbol."""
-    losses.add("unsupported_renderer", "renderer", detail)
+    losses.add("symbol_style", "renderer", detail)
     symbol = _first_symbol(renderer) if renderer is not None else None
     if symbol is None:
         return RenderedStyle()
@@ -147,7 +147,7 @@ def _class_styles(
         elif lead is None:
             lead = style
         elif style.fixed(not size_varies) != lead.fixed(not size_varies):
-            losses.add("symbol_layer_dropped", path, "differs in more than colour")
+            losses.add("symbol_style", path, "differs in more than colour")
         classes.append(_Class(style, label, enabled, drawable))
     return classes
 
@@ -226,7 +226,7 @@ def _class_column(layer, renderer, classes, losses: LossLog) -> str | None:
     column = _field_name(layer, renderer.classAttribute())
     if column is None:
         losses.add(
-            "expression_not_representable",
+            "computed_fields",
             "renderer.classAttribute",
             renderer.classAttribute(),
         )
@@ -278,9 +278,7 @@ def _shift_breaks(
         else:
             shifted.append(math.nextafter(edge, math.inf))
     if edges and _has_value(layer, column, edges):
-        losses.add(
-            "class_edge_shifted", "renderer.ranges", "values equal to a class edge"
-        )
+        losses.add("symbol_style", "renderer.ranges", "values equal to a class edge")
     return shifted
 
 
@@ -346,7 +344,7 @@ def _graduated(layer, renderer, losses: LossLog) -> RenderedStyle:
         for entry in styles
     ]
     if size_varies and color_varies:
-        losses.add("unsupported_renderer", "renderer", "graduated size+color")
+        losses.add("symbol_style", "renderer", "graduated size+color")
     result = _base(lead.style)
     config: dict[str, Any] = {
         **(result.style_config or {}),
@@ -402,18 +400,16 @@ def _heatmap(layer, renderer, losses: LossLog) -> RenderedStyle:
         # A stepped ramp has no smooth equivalent in the heatmap's interpolation.
         translucent = translucent or bool(getattr(ramp, "isDiscrete", lambda: False)())
     if error > RAMP_MATCH_TOLERANCE or translucent:
-        losses.add(
-            "raster_renderer_approximated", "renderer.colorRamp", f"drawn with {name}"
-        )
+        losses.add("raster_style", "renderer.colorRamp", f"drawn with {name}")
     if renderer.dataDefinedProperties().hasActiveProperties():
         losses.add(
-            "expression_not_representable",
+            "computed_fields",
             "renderer",
             "data-defined heatmap radius or maximum",
         )
     if renderer.maximumValue():
         losses.add(
-            "raster_renderer_approximated",
+            "raster_style",
             "renderer.maximumValue",
             "fixed maximum value not carried over",
         )
@@ -431,9 +427,7 @@ def _heatmap(layer, renderer, losses: LossLog) -> RenderedStyle:
     if weight:
         column = _field_name(layer, weight)
         if column is None:
-            losses.add(
-                "expression_not_representable", "renderer.weightExpression", weight
-            )
+            losses.add("computed_fields", "renderer.weightExpression", weight)
         else:
             builder["heatmapWeightColumn"] = column
             paint["heatmap-weight"] = ["get", column]
@@ -465,7 +459,7 @@ def _cluster(renderer, losses: LossLog) -> RenderedStyle:
         for index, symbol_layer in drawn:
             if index not in used:
                 losses.add(
-                    "symbol_layer_dropped",
+                    "symbol_style",
                     f"renderer.clusterSymbol[{index}]",
                     symbol_layer.layerType(),
                 )
@@ -473,21 +467,21 @@ def _cluster(renderer, losses: LossLog) -> RenderedStyle:
         builder["clusterColor"] = drawn[0].color().name()
         first = drawn[0]
         if first.layerType() != "SimpleMarker":
-            losses.add("icon_not_uploaded", "renderer.clusterSymbol", first.layerType())
+            losses.add("symbol_style", "renderer.clusterSymbol", first.layerType())
         elif first.shape() != QgsSimpleMarkerSymbolLayerBase.Shape.Circle:
             losses.add(
-                "marker_shape_approximated",
+                "symbol_style",
                 "renderer.clusterSymbol",
                 enum_name(first.shape()),
             )
         losses.add(
-            "effect_dropped",
+            "symbol_style",
             "renderer.clusterSymbol",
             "cluster symbol size and outline (GeoLens sizes clusters by count)",
         )
         if symbol.opacity() * drawn[0].color().alphaF() < 1:
             losses.add(
-                "effect_dropped",
+                "symbol_style",
                 "renderer.clusterSymbol",
                 "cluster symbol transparency",
             )
@@ -496,7 +490,7 @@ def _cluster(renderer, losses: LossLog) -> RenderedStyle:
                 builder["clusterTextColor"] = symbol_layer.color().name()
                 if symbol.opacity() * symbol_layer.color().alphaF() < 1:
                     losses.add(
-                        "effect_dropped",
+                        "symbol_style",
                         "renderer.clusterSymbol",
                         "cluster text transparency",
                     )
@@ -507,7 +501,9 @@ def _cluster(renderer, losses: LossLog) -> RenderedStyle:
 def _extruded(renderer, losses: LossLog) -> RenderedStyle:
     roof = renderer.roofColor()
     losses.add(
-        "effect_dropped", "renderer", "2.5D walls, shadow and constant extrusion height"
+        "symbol_style",
+        "renderer.extrusion",
+        "2.5D walls, shadow and constant extrusion height",
     )
     return RenderedStyle(
         {"fill-color": roof.name(), "fill-opacity": round(roof.alphaF(), 3)}, {}, None
@@ -533,10 +529,10 @@ def convert_renderer(layer, losses: LossLog) -> RenderedStyle:
         return _unsupported(renderer, losses, kind)
     style = convert(layer, renderer, losses)
     if renderer.referenceScale() > 0:
-        losses.add("unit_not_representable", "renderer", "reference scale sizing")
+        losses.add("symbol_style", "renderer.referenceScale", "reference scale sizing")
     if renderer.usingSymbolLevels():
-        losses.add("effect_dropped", "renderer", "symbol levels")
+        losses.add("symbol_style", "renderer.symbolLevels", "symbol levels")
     effect = renderer.paintEffect()
     if effect is not None and effect.enabled():
-        losses.add("effect_dropped", "renderer", "draw effect")
+        losses.add("symbol_style", "renderer.paintEffect", "draw effect")
     return style

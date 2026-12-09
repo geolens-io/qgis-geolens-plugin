@@ -64,6 +64,8 @@ jobs:
         include:
           - qgis: "4.2"
             image: qgis/qgis:4.2.2@sha256:6ffe6b31646247f2e179cb2cc32bb4df215eedc99f387ad59a6cc88ebfe23e21
+          - qgis: "4.4"
+            image: qgis/qgis:4.4.0@sha256:193cda86c4eb89d39c3dc7adcdeb60500908eb9baa87b3939e20ed04707cc514
           - qgis: "3.44 LTR"
             image: qgis/qgis:3.44.14@sha256:681853565ad03722a0cbcba23985fd211ca927bec2b3d389cb07e0e0412e4184
     container:

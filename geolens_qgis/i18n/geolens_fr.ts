@@ -4,6 +4,42 @@
 <context>
     <name>GeoLens</name>
     <message>
+        <source>&amp;Analyze</source>
+        <translation>&amp;Analyser</translation>
+    </message>
+    <message>
+        <source>&amp;Cancel Analyze</source>
+        <translation>&amp;Annuler l'analyse</translation>
+    </message>
+    <message>
+        <source>&amp;Groups:</source>
+        <translation>&amp;Groupes :</translation>
+    </message>
+    <message>
+        <source>&amp;Name:</source>
+        <translation>&amp;Nom :</translation>
+    </message>
+    <message>
+        <source>&amp;Publish</source>
+        <translation>&amp;Publier</translation>
+    </message>
+    <message>
+        <source>&amp;Run fix</source>
+        <translation>&amp;Appliquer la correction</translation>
+    </message>
+    <message>
+        <source>&amp;Server:</source>
+        <translation>&amp;Serveur :</translation>
+    </message>
+    <message>
+        <source>&amp;Tags:</source>
+        <translation>Mo&amp;ts-clés :</translation>
+    </message>
+    <message>
+        <source>A Publish API key can't make anything public.</source>
+        <translation>Une clé d'API de publication ne peut rien rendre public.</translation>
+    </message>
+    <message>
         <source>A QGIS authentication configuration that sends X-Api-Key, saved for this server. Leave it empty for anonymous access.</source>
         <translation>Une configuration d'authentification QGIS qui envoie X-Api-Key, enregistrée pour ce serveur. Laissez vide pour un accès anonyme.</translation>
     </message>
@@ -36,6 +72,10 @@
         <translation>À propos de l'extension GeoLens pour QGIS</translation>
     </message>
     <message>
+        <source>Action</source>
+        <translation>Action</translation>
+    </message>
+    <message>
         <source>Add Features (Editable)</source>
         <translation>Ajouter des entités (modifiables)</translation>
     </message>
@@ -52,6 +92,10 @@
         <translation>Ajouter une connexion GeoLens</translation>
     </message>
     <message>
+        <source>Add a GeoLens connection in the GeoLens panel first.</source>
+        <translation>Ajoutez d'abord une connexion GeoLens dans le panneau GeoLens.</translation>
+    </message>
+    <message>
         <source>Add a public GeoLens server as an anonymous connection</source>
         <translation>Ajouter un serveur GeoLens public comme connexion anonyme</translation>
     </message>
@@ -66,6 +110,10 @@
     <message>
         <source>Add features downloads only what is visible on the map canvas.</source>
         <translation>Ajouter des entités ne télécharge que ce qui est visible dans la zone de carte.</translation>
+    </message>
+    <message>
+        <source>Add or enable a layer</source>
+        <translation>Ajoutez ou activez une couche</translation>
     </message>
     <message>
         <source>Add the selected dataset to the map as a tile layer.</source>
@@ -120,6 +168,26 @@
         <translation>Une clé API enregistrée par une ancienne version de GeoLens n'indique pas à quel serveur elle appartient, elle n'est donc pas renseignée. Collez-la de nouveau pour son serveur.</translation>
     </message>
     <message>
+        <source>Analyze messages</source>
+        <translation>Messages de l'analyse</translation>
+    </message>
+    <message>
+        <source>Analyze progress</source>
+        <translation>Progression de l'analyse</translation>
+    </message>
+    <message>
+        <source>Analyze was cancelled.</source>
+        <translation>L'analyse a été annulée.</translation>
+    </message>
+    <message>
+        <source>Analyzing…</source>
+        <translation>Analyse…</translation>
+    </message>
+    <message>
+        <source>Ask an admin</source>
+        <translation>Demandez à un administrateur</translation>
+    </message>
+    <message>
         <source>Authentication</source>
         <translation>Authentification</translation>
     </message>
@@ -144,16 +212,64 @@
         <translation>Parcourez, visualisez et modifiez les jeux de données hébergés sur un serveur GeoLens.</translation>
     </message>
     <message>
+        <source>C&amp;ollection:</source>
+        <translation>C&amp;ollection :</translation>
+    </message>
+    <message>
+        <source>Cancel Analyze</source>
+        <translation>Annuler l'analyse</translation>
+    </message>
+    <message>
+        <source>Change the renderer, or accept</source>
+        <translation>Changez le moteur de rendu, ou acceptez</translation>
+    </message>
+    <message>
+        <source>Check a publish with GeoLens</source>
+        <translation>Vérifier une publication avec GeoLens</translation>
+    </message>
+    <message>
+        <source>Check what would be published. The files uploaded for the check are removed afterwards.</source>
+        <translation>Vérifiez ce qui serait publié. Les fichiers envoyés pour la vérification sont supprimés ensuite.</translation>
+    </message>
+    <message>
         <source>Choose a GeoLens connection, or add one with New.</source>
         <translation>Choisissez une connexion GeoLens ou ajoutez-en une avec Nouvelle.</translation>
+    </message>
+    <message>
+        <source>Choose who can open it</source>
+        <translation>Choisissez qui peut l'ouvrir</translation>
+    </message>
+    <message>
+        <source>Choose who can open it under Sharing level first.</source>
+        <translation>Choisissez d'abord qui peut l'ouvrir sous Niveau de partage.</translation>
     </message>
     <message>
         <source>Click OK again to save the connection without it.</source>
         <translation>Cliquez de nouveau sur OK pour enregistrer la connexion sans elle.</translation>
     </message>
     <message>
+        <source>Close</source>
+        <translation>Fermer</translation>
+    </message>
+    <message>
+        <source>Code</source>
+        <translation>Code</translation>
+    </message>
+    <message>
+        <source>Comma-separated</source>
+        <translation>Séparés par des virgules</translation>
+    </message>
+    <message>
         <source>Commit the QGIS layer edits before synchronizing.</source>
         <translation>Validez les modifications de la couche QGIS avant de synchroniser.</translation>
+    </message>
+    <message>
+        <source>Compare</source>
+        <translation>Comparaison</translation>
+    </message>
+    <message>
+        <source>Configuration</source>
+        <translation>Configuration</translation>
     </message>
     <message>
         <source>Connect</source>
@@ -164,8 +280,16 @@
         <translation>Connectez-vous à un serveur GeoLens pour parcourir ses jeux de données.</translation>
     </message>
     <message>
+        <source>Connect to list the groups you can share with.</source>
+        <translation>Connectez-vous pour lister les groupes avec lesquels vous pouvez partager.</translation>
+    </message>
+    <message>
         <source>Connect to the selected GeoLens server</source>
         <translation>Se connecter au serveur GeoLens sélectionné</translation>
+    </message>
+    <message>
+        <source>Connect with an API key</source>
+        <translation>Connectez-vous avec une clé d'API</translation>
     </message>
     <message>
         <source>Connected to {server}.</source>
@@ -192,8 +316,16 @@
         <translation>Connexion : {name}</translation>
     </message>
     <message>
+        <source>Content</source>
+        <translation>Contenu</translation>
+    </message>
+    <message>
         <source>Couldn't reach the server. Check the address and your connection.</source>
         <translation>Impossible de joindre le serveur. Vérifiez l'adresse et votre connexion.</translation>
+    </message>
+    <message>
+        <source>Create a key with the Publish scope in Settings &gt; API keys</source>
+        <translation>Créez une clé avec la portée Publier dans Paramètres &gt; Clés d'API</translation>
     </message>
     <message>
         <source>Datasets</source>
@@ -256,6 +388,30 @@
         <translation>Saisissez l'URL HTTP(S) du serveur.</translation>
     </message>
     <message>
+        <source>Error</source>
+        <translation>Erreur</translation>
+    </message>
+    <message>
+        <source>Errors: {errors}. Warnings: {warnings}. Information: {infos}.</source>
+        <translation>Erreurs : {errors}. Avertissements : {warnings}. Informations : {infos}.</translation>
+    </message>
+    <message>
+        <source>Everyone (public)</source>
+        <translation>Tout le monde (public)</translation>
+    </message>
+    <message>
+        <source>Export layers for GeoLens</source>
+        <translation>Exporter les couches pour GeoLens</translation>
+    </message>
+    <message>
+        <source>Exporting layers…</source>
+        <translation>Export des couches…</translation>
+    </message>
+    <message>
+        <source>Feature editing on the server:</source>
+        <translation>Modification des entités sur le serveur :</translation>
+    </message>
+    <message>
         <source>Feature limit</source>
         <translation>Limite d'entités</translation>
     </message>
@@ -268,8 +424,24 @@
         <translation>Filtrer par type</translation>
     </message>
     <message>
+        <source>Filter features, simplify, or ask the admin</source>
+        <translation>Filtrez les entités, simplifiez, ou demandez à l'administrateur</translation>
+    </message>
+    <message>
         <source>Find out how to run your own GeoLens server.</source>
         <translation>Découvrez comment exécuter votre propre serveur GeoLens.</translation>
+    </message>
+    <message>
+        <source>Fix</source>
+        <translation>Correction</translation>
+    </message>
+    <message>
+        <source>Fix the errors Analyze found first.</source>
+        <translation>Corrigez d'abord les erreurs trouvées par l'analyse.</translation>
+    </message>
+    <message>
+        <source>General</source>
+        <translation>Général</translation>
     </message>
     <message>
         <source>GeoLens Catalog</source>
@@ -292,6 +464,10 @@
         <translation>Page du jeu de données GeoLens</translation>
     </message>
     <message>
+        <source>GeoLens didn't accept the credentials.</source>
+        <translation>GeoLens n'a pas accepté les identifiants.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens pour QGIS</translation>
     </message>
@@ -300,20 +476,80 @@
         <translation>GeoLens a redirigé la requête vers {target}. Mettez à jour l'URL du serveur en conséquence.</translation>
     </message>
     <message>
+        <source>GeoLens refused the map.</source>
+        <translation>GeoLens a refusé la carte.</translation>
+    </message>
+    <message>
         <source>GeoLens returned a catalog QGIS can't list: {error}</source>
         <translation>GeoLens a renvoyé un catalogue que QGIS ne peut pas lister : {error}</translation>
+    </message>
+    <message>
+        <source>GeoLens takes at most 100 datasets and 200 map layers in one publish.</source>
+        <translation>GeoLens accepte au plus 100 jeux de données et 200 couches de carte par publication.</translation>
     </message>
     <message>
         <source>Help</source>
         <translation>Aide</translation>
     </message>
     <message>
+        <source>If Everyone is refused, use Organization</source>
+        <translation>Si Tout le monde est refusé, utiliser Organisation</translation>
+    </message>
+    <message>
+        <source>Include in map</source>
+        <translation>Inclure dans la carte</translation>
+    </message>
+    <message>
+        <source>Include in map: {layer}</source>
+        <translation>Inclure dans la carte : {layer}</translation>
+    </message>
+    <message>
+        <source>Information</source>
+        <translation>Information</translation>
+    </message>
+    <message>
+        <source>Item</source>
+        <translation>Élément</translation>
+    </message>
+    <message>
+        <source>Keep styling edited in GeoLens</source>
+        <translation>Conserver le style modifié dans GeoLens</translation>
+    </message>
+    <message>
+        <source>Key</source>
+        <translation>Clé</translation>
+    </message>
+    <message>
+        <source>Layer</source>
+        <translation>Couche</translation>
+    </message>
+    <message>
+        <source>Layers to share</source>
+        <translation>Couches à partager</translation>
+    </message>
+    <message>
         <source>Line layer</source>
         <translation>Couche de lignes</translation>
     </message>
     <message>
+        <source>Loaded from this GeoLens, so the map references its dataset and nothing is uploaded.</source>
+        <translation>Chargée depuis ce GeoLens : la carte référence son jeu de données et rien n'est envoyé.</translation>
+    </message>
+    <message>
         <source>Loading a dataset preview</source>
         <translation>Chargement d'un aperçu du jeu de données</translation>
+    </message>
+    <message>
+        <source>Map</source>
+        <translation>Carte</translation>
+    </message>
+    <message>
+        <source>Message</source>
+        <translation>Message</translation>
+    </message>
+    <message>
+        <source>Messages</source>
+        <translation>Messages</translation>
     </message>
     <message>
         <source>Metadata</source>
@@ -372,6 +608,26 @@
         <translation>Non connecté.</translation>
     </message>
     <message>
+        <source>Not connected. Choose or add a GeoLens connection.</source>
+        <translation>Non connecté. Choisissez ou ajoutez une connexion GeoLens.</translation>
+    </message>
+    <message>
+        <source>Not connected. Publishing needs an API key or a QGIS authentication configuration.</source>
+        <translation>Non connecté. La publication nécessite une clé d'API ou une configuration d'authentification QGIS.</translation>
+    </message>
+    <message>
+        <source>Nothing to publish: every layer is skipped or empty.</source>
+        <translation>Rien à publier : chaque couche est ignorée ou vide.</translation>
+    </message>
+    <message>
+        <source>Off</source>
+        <translation>Désactivée</translation>
+    </message>
+    <message>
+        <source>On</source>
+        <translation>Activée</translation>
+    </message>
+    <message>
         <source>Only features in the current map extent</source>
         <translation>Seulement les entités de l'étendue actuelle de la carte</translation>
     </message>
@@ -408,6 +664,18 @@
         <translation>Trier les jeux de données de la liste.</translation>
     </message>
     <message>
+        <source>Organization</source>
+        <translation>Organisation</translation>
+    </message>
+    <message>
+        <source>Overwrite existing</source>
+        <translation>Écraser l'existant</translation>
+    </message>
+    <message>
+        <source>Owner (only you)</source>
+        <translation>Propriétaire (vous seul)</translation>
+    </message>
+    <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>Collez une clé API GeoLens pour l'enregistrer dans la base de données d'authentification de QGIS pour ce serveur. Elle est chiffrée avec le mot de passe principal de QGIS.</translation>
     </message>
@@ -424,6 +692,30 @@
         <translation>Appuyez sur Entrée sur un jeu de données pour l'ajouter à la carte sous forme de tuiles.</translation>
     </message>
     <message>
+        <source>Print layouts have no GeoLens equivalent and aren't published.</source>
+        <translation>Les mises en page n'ont pas d'équivalent dans GeoLens et ne sont pas publiées.</translation>
+    </message>
+    <message>
+        <source>Publish fewer layers, or split into several maps</source>
+        <translation>Publiez moins de couches, ou répartissez-les en plusieurs cartes</translation>
+    </message>
+    <message>
+        <source>Publish the selected layers to GeoLens</source>
+        <translation>Publier les couches sélectionnées sur GeoLens</translation>
+    </message>
+    <message>
+        <source>Publish this project's layers and a map to GeoLens</source>
+        <translation>Publier les couches de ce projet et une carte sur GeoLens</translation>
+    </message>
+    <message>
+        <source>Publishing a map needs the edit_metadata permission.</source>
+        <translation>La publication d'une carte nécessite l'autorisation edit_metadata.</translation>
+    </message>
+    <message>
+        <source>Publishing from QGIS isn't available in this version of the plugin yet. Analyze shows what would be published.</source>
+        <translation>La publication depuis QGIS n'est pas encore disponible dans cette version de l'extension. Analyser montre ce qui serait publié.</translation>
+    </message>
+    <message>
         <source>QGIS could not create the GeoLens feature layer</source>
         <translation>QGIS n'a pas pu créer la couche d'entités GeoLens</translation>
     </message>
@@ -438,6 +730,10 @@
     <message>
         <source>Raster</source>
         <translation>Raster</translation>
+    </message>
+    <message>
+        <source>Reading the server's capabilities…</source>
+        <translation>Lecture des capacités du serveur…</translation>
     </message>
     <message>
         <source>Refresh</source>
@@ -464,6 +760,14 @@
         <translation>Supprimer la connexion</translation>
     </message>
     <message>
+        <source>Remove datasets or ask the admin</source>
+        <translation>Supprimez des jeux de données ou demandez à l'administrateur</translation>
+    </message>
+    <message>
+        <source>Remove it, or accept the skip</source>
+        <translation>Supprimez-la, ou acceptez qu'elle soit ignorée</translation>
+    </message>
+    <message>
         <source>Remove the connection {name}? Any API key it uses stays in the QGIS authentication database.</source>
         <translation>Supprimer la connexion {name} ? La clé API qu'elle utilise reste dans la base de données d'authentification de QGIS.</translation>
     </message>
@@ -480,8 +784,44 @@
         <translation>Renouvellement de l'accès aux tuiles : {title}</translation>
     </message>
     <message>
+        <source>Replace styling with this project's</source>
+        <translation>Remplacer le style par celui de ce projet</translation>
+    </message>
+    <message>
+        <source>Replace what this project published to this server before.</source>
+        <translation>Remplacer ce que ce projet a publié auparavant sur ce serveur.</translation>
+    </message>
+    <message>
+        <source>Replacing this data needs review: {reasons}</source>
+        <translation>Le remplacement de ces données doit être vérifié : {reasons}</translation>
+    </message>
+    <message>
         <source>Report an issue</source>
         <translation>Signaler un problème</translation>
+    </message>
+    <message>
+        <source>Run Analyze first.</source>
+        <translation>Lancez d'abord Analyser.</translation>
+    </message>
+    <message>
+        <source>Run Analyze to list what would be published.</source>
+        <translation>Lancez Analyser pour lister ce qui serait publié.</translation>
+    </message>
+    <message>
+        <source>Run fix</source>
+        <translation>Appliquer la correction</translation>
+    </message>
+    <message>
+        <source>Run the fix of the selected message.</source>
+        <translation>Appliquer la correction du message sélectionné.</translation>
+    </message>
+    <message>
+        <source>S&amp;haring level:</source>
+        <translation>Niveau de &amp;partage :</translation>
+    </message>
+    <message>
+        <source>S&amp;ummary:</source>
+        <translation>Rés&amp;umé :</translation>
     </message>
     <message>
         <source>Sample server</source>
@@ -524,12 +864,48 @@
         <translation>Sélectionnez une couche d'entités modifiable chargée depuis GeoLens.</translation>
     </message>
     <message>
+        <source>Select the layers to share in the Layers panel first.</source>
+        <translation>Sélectionnez d'abord les couches à partager dans le panneau Couches.</translation>
+    </message>
+    <message>
+        <source>Selected features only</source>
+        <translation>Entités sélectionnées uniquement</translation>
+    </message>
+    <message>
+        <source>Selected features only: {layer}</source>
+        <translation>Entités sélectionnées uniquement : {layer}</translation>
+    </message>
+    <message>
         <source>Send edits to the selected layer back to GeoLens. Works for feature layers added with Add features in this QGIS session.</source>
         <translation>Renvoyer à GeoLens les modifications de la couche sélectionnée. Fonctionne pour les couches d'entités ajoutées avec Ajouter des entités dans cette session QGIS.</translation>
     </message>
     <message>
         <source>Server URL</source>
         <translation>URL du serveur</translation>
+    </message>
+    <message>
+        <source>Share as Web Layer</source>
+        <translation>Partager comme couche web</translation>
+    </message>
+    <message>
+        <source>Share as Web Layer…</source>
+        <translation>Partager comme couche web…</translation>
+    </message>
+    <message>
+        <source>Share as Web Map</source>
+        <translation>Partager comme carte web</translation>
+    </message>
+    <message>
+        <source>Share as Web Map…</source>
+        <translation>Partager comme carte web…</translation>
+    </message>
+    <message>
+        <source>Share settings</source>
+        <translation>Paramètres de partage</translation>
+    </message>
+    <message>
+        <source>Share to GeoLens…</source>
+        <translation>Partager sur GeoLens…</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>
@@ -540,6 +916,10 @@
         <translation>Afficher le panneau GeoLens pour se connecter à un serveur</translation>
     </message>
     <message>
+        <source>Size</source>
+        <translation>Taille</translation>
+    </message>
+    <message>
         <source>Sort datasets</source>
         <translation>Trier les jeux de données</translation>
     </message>
@@ -548,12 +928,28 @@
         <translation>Code source</translation>
     </message>
     <message>
+        <source>St&amp;yling on republish:</source>
+        <translation>St&amp;yle à la republication :</translation>
+    </message>
+    <message>
         <source>Status</source>
         <translation>État</translation>
     </message>
     <message>
+        <source>Styling on republish</source>
+        <translation>Style à la republication</translation>
+    </message>
+    <message>
+        <source>Styling will be simplified: {kind}{detail}.</source>
+        <translation>Le style sera simplifié : {kind}{detail}.</translation>
+    </message>
+    <message>
         <source>Sync selected GeoLens layer edits</source>
         <translation>Synchroniser les modifications de la couche GeoLens sélectionnée</translation>
+    </message>
+    <message>
+        <source>Sync your edits to GeoLens first</source>
+        <translation>Synchronisez d'abord vos modifications avec GeoLens</translation>
     </message>
     <message>
         <source>Synchronized {count} change to GeoLens.</source>
@@ -592,6 +988,10 @@
         <translation>Table</translation>
     </message>
     <message>
+        <source>Table without geometry: published as a table, not shown on the map.</source>
+        <translation>Table sans géométrie : publiée comme table, non affichée sur la carte.</translation>
+    </message>
+    <message>
         <source>The API key could not be saved in the QGIS authentication database. Cancel and paste it in the GeoLens panel to use it for this session only.</source>
         <translation>La clé API n'a pas pu être enregistrée dans la base de données d'authentification de QGIS. Annulez et collez-la dans le panneau GeoLens pour l'utiliser pour cette session seulement.</translation>
     </message>
@@ -620,12 +1020,20 @@
         <translation>Le jeu de données a été remplacé sur le serveur pendant son chargement, la synchronisation est donc désactivée pour cette couche. Ajoutez-le de nouveau pour le modifier.</translation>
     </message>
     <message>
+        <source>The exported file is larger than the server accepts.</source>
+        <translation>Le fichier exporté dépasse la taille acceptée par le serveur.</translation>
+    </message>
+    <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>La clé est chiffrée avec le mot de passe principal de QGIS et enregistrée avec la connexion sélectionnée. Si la case est décochée, elle reste en mémoire pour cette session seulement.</translation>
     </message>
     <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>Le nombre maximal d'entités que télécharge Ajouter des entités. Les tuiles ne sont pas limitées par ce réglage.</translation>
+    </message>
+    <message>
+        <source>The renderer isn't supported, so a single symbol is published.</source>
+        <translation>Le moteur de rendu n'est pas pris en charge : un symbole unique est publié.</translation>
     </message>
     <message>
         <source>The selected QGIS authentication configuration can't be used with GeoLens. Choose an API Header configuration that sends X-Api-Key.</source>
@@ -672,6 +1080,18 @@
         <translation>Le serveur a envoyé une réponse que GeoLens n'a pas pu lire. Il exécute peut-être une version incompatible.</translation>
     </message>
     <message>
+        <source>This API key's scope can't publish.</source>
+        <translation>La portée de cette clé d'API ne permet pas de publier.</translation>
+    </message>
+    <message>
+        <source>This GeoLens server is too old to publish to. Version 1.35.0 or later is needed.</source>
+        <translation>Ce serveur GeoLens est trop ancien pour y publier. La version 1.35.0 ou ultérieure est requise.</translation>
+    </message>
+    <message>
+        <source>This GeoLens server lets only admins make items public.</source>
+        <translation>Ce serveur GeoLens ne permet qu'aux administrateurs de rendre des éléments publics.</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>Ce jeu de données a été remplacé sur le serveur GeoLens après le chargement de la couche, vos modifications n'ont donc pas été envoyées. Rechargez le jeu de données avec Ajouter des entités et refaites vos modifications dans la nouvelle couche. Cette couche les conserve pour référence.</translation>
     </message>
@@ -684,12 +1104,28 @@
         <translation>Cette couche provient de {origin}. Connectez-vous à ce serveur pour synchroniser ses modifications.</translation>
     </message>
     <message>
+        <source>This layer can't be published and will be skipped.</source>
+        <translation>Cette couche ne peut pas être publiée et sera ignorée.</translation>
+    </message>
+    <message>
         <source>This layer doesn't record which GeoLens server it came from, so its edits can't be synchronized.</source>
         <translation>Cette couche n'indique pas de quel serveur GeoLens elle provient, ses modifications ne peuvent donc pas être synchronisées.</translation>
     </message>
     <message>
+        <source>This layer has edits that aren't synced to GeoLens.</source>
+        <translation>Cette couche a des modifications non synchronisées avec GeoLens.</translation>
+    </message>
+    <message>
+        <source>This layer is empty and will be skipped.</source>
+        <translation>Cette couche est vide et sera ignorée.</translation>
+    </message>
+    <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>
         <translation>Cette liste affiche les {count} premiers jeux de données par titre. Utilisez la recherche du panneau GeoLens pour trouver les autres.</translation>
+    </message>
+    <message>
+        <source>This publish creates {count} datasets, and your quota allows {quota} more.</source>
+        <translation>Cette publication crée {count} jeux de données, et votre quota en permet {quota} de plus.</translation>
     </message>
     <message>
         <source>This server has no datasets you can see yet.</source>
@@ -700,8 +1136,24 @@
         <translation>Titre A-Z</translation>
     </message>
     <message>
+        <source>Type</source>
+        <translation>Type</translation>
+    </message>
+    <message>
         <source>Type words from a dataset's title or description.</source>
         <translation>Saisissez des mots du titre ou de la description d'un jeu de données.</translation>
+    </message>
+    <message>
+        <source>Unknown until connected.</source>
+        <translation>Inconnu tant que vous n'êtes pas connecté.</translation>
+    </message>
+    <message>
+        <source>Upgrade GeoLens</source>
+        <translation>Mettez GeoLens à jour</translation>
+    </message>
+    <message>
+        <source>Uploading layers for the check…</source>
+        <translation>Envoi des couches pour la vérification…</translation>
     </message>
     <message>
         <source>Vector</source>
@@ -716,12 +1168,64 @@
         <translation>Version {version}</translation>
     </message>
     <message>
+        <source>Warning</source>
+        <translation>Avertissement</translation>
+    </message>
+    <message>
+        <source>What will be published</source>
+        <translation>Ce qui sera publié</translation>
+    </message>
+    <message>
+        <source>You aren't a member of any sharing group on this server.</source>
+        <translation>Vous n'êtes membre d'aucun groupe de partage sur ce serveur.</translation>
+    </message>
+    <message>
         <source>Your GeoLens API key could not be moved into the QGIS authentication database, so it stays in the QGIS profile settings for now. GeoLens will try again in your next QGIS session.</source>
         <translation>Votre clé API GeoLens n'a pas pu être déplacée vers la base de données d'authentification de QGIS, elle reste donc pour l'instant dans les paramètres du profil QGIS. GeoLens réessaiera lors de votre prochaine session QGIS.</translation>
     </message>
     <message>
         <source>Your GeoLens API key is now in the QGIS authentication database, and the plain-text copy was removed.</source>
         <translation>Votre clé API GeoLens est maintenant dans la base de données d'authentification de QGIS, et la copie en clair a été supprimée.</translation>
+    </message>
+    <message>
+        <source>Your GeoLens account doesn't have the upload permission.</source>
+        <translation>Votre compte GeoLens n'a pas l'autorisation d'envoi.</translation>
+    </message>
+    <message>
+        <source>held for review</source>
+        <translation>en attente de vérification</translation>
+    </message>
+    <message>
+        <source>map</source>
+        <translation>carte</translation>
+    </message>
+    <message>
+        <source>new</source>
+        <translation>nouveau</translation>
+    </message>
+    <message>
+        <source>reference</source>
+        <translation>référence</translation>
+    </message>
+    <message>
+        <source>refused</source>
+        <translation>refusé</translation>
+    </message>
+    <message>
+        <source>replace</source>
+        <translation>remplacer</translation>
+    </message>
+    <message>
+        <source>unchanged</source>
+        <translation>inchangé</translation>
+    </message>
+    <message>
+        <source>update</source>
+        <translation>mettre à jour</translation>
+    </message>
+    <message>
+        <source>upload</source>
+        <translation>envoyer</translation>
     </message>
     <message>
         <source>{count} band</source>
