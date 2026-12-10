@@ -668,10 +668,6 @@
         <translation>Organisation</translation>
     </message>
     <message>
-        <source>Overwrite existing</source>
-        <translation>Vorhandenes überschreiben</translation>
-    </message>
-    <message>
         <source>Owner (only you)</source>
         <translation>Eigentümer (nur Sie)</translation>
     </message>
@@ -786,10 +782,6 @@
     <message>
         <source>Replace styling with this project's</source>
         <translation>Darstellung durch die dieses Projekts ersetzen</translation>
-    </message>
-    <message>
-        <source>Replace what this project published to this server before.</source>
-        <translation>Ersetzen, was dieses Projekt zuvor auf diesem Server veröffentlicht hat.</translation>
     </message>
     <message>
         <source>Replacing this data needs review: {reasons}</source>

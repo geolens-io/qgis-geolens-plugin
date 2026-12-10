@@ -283,7 +283,6 @@ def test_general_tab_order_follows_the_layout(make_dialog, request):
         dialog.sharing_combo,
         dialog.groups_list,
         dialog.public_fallback,
-        dialog.overwrite,
     ]
     dialog.name_edit.setFocus()
     QApplication.processEvents()
@@ -342,7 +341,7 @@ def test_republish_sends_sharing_only_when_changed(make_dialog):
     prior = {"id": MAP_ID, "visibility": "internal", "groups": []}
     dialog, server = make_dialog(FakeServer(prior=prior))
     assert dialog.sharing_combo.currentData() == "internal"
-    assert dialog.overwrite.isChecked()
+    assert not hasattr(dialog, "overwrite")
     run_analyze(dialog)
     sent = server.manifests[-1]["maps"][0]
     assert sent["key"] == "map-key"
@@ -797,3 +796,18 @@ def test_cancelling_a_dry_run_that_never_started_removes_its_export(
     dialog, _ = make_dialog()
     run_analyze(dialog)
     assert export_folders() <= before
+
+
+def test_a_published_layer_is_listed_as_an_update(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    dialog, _ = make_dialog()
+    run_analyze(dialog)
+    rows = {
+        dialog.content_tree.topLevelItem(i)
+        .text(0): dialog.content_tree.topLevelItem(i)
+        .text(1)
+        for i in range(dialog.content_tree.topLevelItemCount())
+    }
+    assert rows["parks"] == "update"
+    assert not hasattr(dialog, "overwrite")

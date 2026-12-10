@@ -312,10 +312,6 @@ class PublishDialog(QDialog):
             tr("Connect to list the groups you can share with.")
         )
         self.public_fallback = QCheckBox(tr("If Everyone is refused, use Organization"))
-        self.overwrite = QCheckBox(tr("Overwrite existing"))
-        self.overwrite.setToolTip(
-            tr("Replace what this project published to this server before.")
-        )
         rows = (
             (tr("&Name:"), self.name_edit),
             (tr("S&ummary:"), self.summary_edit),
@@ -330,8 +326,7 @@ class PublishDialog(QDialog):
             form.addRow(label, widget)
             widget.setAccessibleName(text.replace("&", "").rstrip(":"))
         form.addRow(self.public_fallback)
-        form.addRow(self.overwrite)
-        order = [widget for _, widget in rows] + [self.public_fallback, self.overwrite]
+        order = [widget for _, widget in rows] + [self.public_fallback]
         for first, second in zip(order, order[1:]):
             QWidget.setTabOrder(first, second)
         self.sharing_combo.currentIndexChanged.connect(self._sharing_changed)
@@ -571,7 +566,6 @@ class PublishDialog(QDialog):
             if level == "restricted":
                 level = "private"
             self._initial_sharing = (level, frozenset(groups))
-            self.overwrite.setChecked(True)
         else:
             remembered = identity.remembered_sharing(self.project, saved.url)
             level = remembered.get("level")
@@ -1017,7 +1011,7 @@ class PublishDialog(QDialog):
             if choice.dataset_id and not choice.published:
                 action = tr("reference")
             elif choice.published:
-                action = tr("replace") if self.overwrite.isChecked() else tr("update")
+                action = tr("update")
             else:
                 action = tr("upload")
             size = sizes.get(choice.key)

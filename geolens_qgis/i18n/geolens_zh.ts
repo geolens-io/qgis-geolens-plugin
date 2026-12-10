@@ -668,10 +668,6 @@
         <translation>组织</translation>
     </message>
     <message>
-        <source>Overwrite existing</source>
-        <translation>覆盖现有内容</translation>
-    </message>
-    <message>
         <source>Owner (only you)</source>
         <translation>所有者（仅您）</translation>
     </message>
@@ -786,10 +782,6 @@
     <message>
         <source>Replace styling with this project's</source>
         <translation>用此项目的样式替换</translation>
-    </message>
-    <message>
-        <source>Replace what this project published to this server before.</source>
-        <translation>替换此项目之前发布到此服务器的内容。</translation>
     </message>
     <message>
         <source>Replacing this data needs review: {reasons}</source>
