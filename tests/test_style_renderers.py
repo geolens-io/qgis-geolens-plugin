@@ -1153,7 +1153,7 @@ def test_heatmap_with_a_custom_ramp_is_drawn_with_the_nearest_named_one():
     layer = pop_layer()
     layer.setRenderer(heatmap(["#ff00ff", "#00ffff", "#ffff00", "#00ff00", "#0000ff"]))
     entry, losses = convert(layer)
-    assert [item["kind"] for item in losses] == ["raster_style"]
+    assert [item["kind"] for item in losses] == ["symbol_style"]
     assert losses[0]["path"] == f"{PATH}.renderer.colorRamp"
     assert (
         losses[0]["detail"]
@@ -1178,7 +1178,7 @@ def test_a_heatmap_without_a_ramp_uses_the_default_one():
     layer.setRenderer(renderer)
     entry, losses = convert(layer)
     assert entry["style_config"]["builder"]["heatmapRamp"] == "YlOrRd"
-    assert [item["kind"] for item in losses] == ["raster_style"]
+    assert [item["kind"] for item in losses] == ["symbol_style"]
 
 
 def test_a_ramp_that_starts_translucent_is_reported():
@@ -1191,7 +1191,7 @@ def test_a_ramp_that_starts_translucent_is_reported():
     renderer = heatmap(colors)
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert [item["kind"] for item in convert(layer)[1]] == ["raster_style"]
+    assert [item["kind"] for item in convert(layer)[1]] == ["symbol_style"]
 
 
 def test_a_discrete_heatmap_ramp_is_reported():
@@ -1202,7 +1202,7 @@ def test_a_discrete_heatmap_ramp_is_reported():
     renderer = heatmap(colors)
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert [item["kind"] for item in convert(layer)[1]] == ["raster_style"]
+    assert [item["kind"] for item in convert(layer)[1]] == ["symbol_style"]
 
 
 def test_a_fixed_heatmap_maximum_is_reported():
@@ -1212,7 +1212,7 @@ def test_a_fixed_heatmap_maximum_is_reported():
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
         loss(
-            "raster_style",
+            "symbol_style",
             "renderer.maximumValue",
             "fixed maximum value not carried over",
         )
@@ -1233,7 +1233,7 @@ def test_a_translucent_heatmap_ramp_is_reported_even_when_the_colours_match():
     renderer = QgsHeatmapRenderer()
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert "raster_style" in [item["kind"] for item in convert(layer)[1]]
+    assert "symbol_style" in [item["kind"] for item in convert(layer)[1]]
 
 
 def test_a_heatmap_weight_expression_is_reported():
@@ -1403,6 +1403,37 @@ def test_a_zoom_range_outside_the_map_is_no_range_unless_it_hides_the_layer():
     assert losses == [
         loss("scale_range_clamped", "min_zoom", "zoom 27.1 is beyond 24"),
     ]
+
+
+def test_a_layer_with_an_empty_scale_range_draws_nothing():
+    layer = make_layer()
+    layer.setScaleBasedVisibility(True)
+    layer.setMinimumScale(1000)
+    layer.setMaximumScale(50000)
+    entry, losses = convert(layer)
+    assert (entry["min_zoom"], entry["max_zoom"]) == (None, None)
+    assert entry["filter"] == ["any"]
+    assert losses == [
+        loss(
+            "scale_range_clamped",
+            "min_zoom",
+            "the scale range is empty, so QGIS draws the layer at no scale: "
+            "published switched off and filtered to nothing",
+        )
+    ]
+
+
+def test_a_cluster_layer_with_an_empty_scale_range_is_switched_off():
+    layer = pop_layer()
+    renderer = QgsPointClusterRenderer()
+    renderer.setEmbeddedRenderer(QgsSingleSymbolRenderer(colored("#ff0000")))
+    layer.setRenderer(renderer)
+    layer.setScaleBasedVisibility(True)
+    layer.setMinimumScale(1000)
+    layer.setMaximumScale(50000)
+    entry, _ = convert(layer)
+    assert entry["style_config"]["render_mode"] == "cluster"
+    assert entry["visible"] is False
 
 
 def test_layer_opacity_visibility_and_blend_mode():

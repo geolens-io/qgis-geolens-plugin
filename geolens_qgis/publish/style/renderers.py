@@ -16,6 +16,7 @@ from qgis.PyQt.QtCore import Qt
 
 from .loss import LossLog
 from .ramps import HEATMAP_SAMPLES, heatmap_color_expression, nearest_ramp
+from .rules import INTEGER_TYPES, UNKNOWN, any_of, as_categories, flatten
 from .symbols import (
     COLOR_PROPERTY,
     SIZE_PROPERTY,
@@ -30,8 +31,6 @@ FALLBACK_COLOR = "#cccccc"
 DEFAULT_HEATMAP_RAMP = "YlOrRd"
 # A ramp this far (mean channel value, 0-255) from every named ramp is a custom one.
 RAMP_MATCH_TOLERANCE = 6
-# QMetaType ids of the integer field types.
-_INTEGER_TYPES = {2, 3, 4, 5, 32, 33, 35, 36}
 _METHODS = {
     "EqualInterval": "equal_interval",
     "Quantile": "quantile",
@@ -46,6 +45,9 @@ class RenderedStyle:
     layout: dict[str, Any] = field(default_factory=dict)
     style_config: dict[str, Any] | None = None
     filter: list | None = None
+    # A scale range (minimum, maximum denominator; 0 is no limit) the whole style
+    # shares, which narrows the layer's own.
+    scale_range: tuple[float, float] = (0.0, 0.0)
 
 
 def _json_value(value):
@@ -186,10 +188,24 @@ def _categorized(layer, renderer, losses: LossLog) -> RenderedStyle:
             for item in value if isinstance(value, list) else [value]:
                 booleans = booleans or isinstance(item, bool)
                 by_value[_json_value(item)] = entry
-    listed = list(by_value.items())
+    return _categorical(column, list(by_value.items()), other, styles, booleans)
+
+
+def _categorical(
+    column: str,
+    listed: list[tuple[Any, _Class]],
+    other: _Class | None,
+    styles: list[_Class],
+    booleans: bool,
+) -> RenderedStyle:
+    """Categorical paint, style_config and filter.
+
+    `listed` pairs each value with the class that draws it, and `other` is the
+    class of nulls and every value not listed.
+    """
     fallback = other.style.color if other else FALLBACK_COLOR
     # Classes a later duplicate shadows draw nothing, so they can't set the shared look.
-    winners = {id(entry) for entry in by_value.values()} | {id(other)}
+    winners = {id(entry) for _, entry in listed} | {id(other)}
     result = _base(_lead([e for e in styles if id(e) in winners] or styles).style)
     result_kind = styles[0].style.kind
     pairs = [
@@ -198,7 +214,14 @@ def _categorized(layer, renderer, losses: LossLog) -> RenderedStyle:
         for value_color in (value, entry.style.color)
     ]
     color_expression = ["case", ["==", ["get", column], None], fallback]
-    if pairs:
+    if any(isinstance(v, float) and not v.is_integer() for v, _ in listed):
+        # A MapLibre `match` label is a string or an integer, so fractions
+        # need equality tests; null reaches the fallback either way.
+        color_expression = ["case"]
+        for value, entry in listed:
+            color_expression += [["==", ["get", column], value], entry.style.color]
+        color_expression.append(fallback)
+    elif pairs:
         subject = ["get", column]
         if booleans:
             subject = ["to-string", subject]
@@ -257,7 +280,7 @@ def _category_filter(column, listed, other, booleans) -> list | None:
 
 def _is_integer_field(layer, name: str) -> bool:
     kind = layer.fields().field(name).type()
-    return getattr(kind, "value", kind) in _INTEGER_TYPES
+    return getattr(kind, "value", kind) in INTEGER_TYPES
 
 
 def _shift_breaks(
@@ -400,7 +423,7 @@ def _heatmap(layer, renderer, losses: LossLog) -> RenderedStyle:
         # A stepped ramp has no smooth equivalent in the heatmap's interpolation.
         translucent = translucent or bool(getattr(ramp, "isDiscrete", lambda: False)())
     if error > RAMP_MATCH_TOLERANCE or translucent:
-        losses.add("raster_style", "renderer.colorRamp", f"drawn with {name}")
+        losses.add("symbol_style", "renderer.colorRamp", f"drawn with {name}")
     if renderer.dataDefinedProperties().hasActiveProperties():
         losses.add(
             "computed_fields",
@@ -409,7 +432,7 @@ def _heatmap(layer, renderer, losses: LossLog) -> RenderedStyle:
         )
     if renderer.maximumValue():
         losses.add(
-            "raster_style",
+            "symbol_style",
             "renderer.maximumValue",
             "fixed maximum value not carried over",
         )
@@ -510,6 +533,203 @@ def _extruded(renderer, losses: LossLog) -> RenderedStyle:
     )
 
 
+def _rule_path(path: str) -> str:
+    return f"renderer.{path}" if path else "renderer.root"
+
+
+def _rule_based(layer, renderer, losses: LossLog) -> RenderedStyle:
+    flat = flatten(renderer, layer)
+    for path, reason in flat.problems.items():
+        losses.add(
+            "rule_style", _rule_path(path), f"filter not representable: {reason}"
+        )
+    for path, note in flat.approximations.items():
+        losses.add("rule_style", _rule_path(path), note)
+    for path in flat.never_visible:
+        losses.add(
+            "rule_style",
+            _rule_path(path),
+            "zoom range outside its parents' or the layer's: never drawn",
+        )
+    if not flat.leaves:
+        if _first_symbol(renderer) is None:
+            return _unsupported(renderer, losses, "RuleRenderer without symbols")
+        detail = (
+            "no rule is drawn at any zoom"
+            if flat.never_visible
+            else "every rule is switched off"
+        )
+        return _hidden(renderer, losses, f"{detail}: nothing is drawn")
+    scales = {leaf.scale for leaf in flat.leaves}
+    shared = len(scales) == 1
+    if not shared:
+        for leaf in flat.leaves:
+            if leaf.scale != flat.base:
+                losses.add(
+                    "rule_style",
+                    _rule_path(leaf.path),
+                    "zoom range dropped: drawn at every zoom",
+                )
+    categories, reason = as_categories(renderer, layer)
+    reasons = [] if categories else [reason]
+    if not shared:
+        reasons.append("rules with their own zoom ranges")
+    if flat.never_visible:
+        reasons.append("rules no zoom shows")
+    if flat.problems:
+        reasons.append("filters that can't be translated")
+    result = None
+    if not reasons:
+        # Symbol losses count only if the rules do become categories.
+        trial = LossLog(losses.base_path)
+        result = _rule_categories(categories, trial)
+        if result is None:
+            reasons.append("symbols that differ in more than colour")
+        else:
+            losses.items += [item for item in trial.items if item not in losses.items]
+    if result is None:
+        result = _rule_case(renderer, flat, losses, reasons)
+    if shared:
+        result.scale_range = scales.pop()
+    return result
+
+
+def _hidden(renderer, losses: LossLog, detail: str) -> RenderedStyle:
+    """Draw nothing, as QGIS does, and say why."""
+    losses.add("rule_style", "renderer", detail)
+    style = hidden_style(symbol_kind(_first_symbol(renderer)))
+    return RenderedStyle(dict(style.paint), filter=["any"])
+
+
+def _rule_categories(categories, losses: LossLog) -> RenderedStyle | None:
+    """Categorical style from one-field equality rules; None when symbols differ."""
+    rules = categories.rules + (
+        [(categories.otherwise[0], None, categories.otherwise[1])]
+        if categories.otherwise
+        else []
+    )
+    kind = symbol_kind(next(r.symbol() for r, _, _ in rules if r.symbol() is not None))
+    classes: list[_Class] = []
+    lead = None
+    for rule, value, path in rules:
+        symbol = rule.symbol()
+        style = (
+            convert_symbol(symbol, losses, _rule_path(path))
+            if symbol is not None
+            else hidden_style(kind)
+        )
+        drawable = style.color is not None
+        enabled = rule.active() and drawable
+        if not drawable:
+            style.color = FALLBACK_COLOR
+        elif enabled and lead is None:
+            lead = style
+        elif enabled and style.fixed(True) != lead.fixed(True):
+            return None
+        label = rule.label() or ("" if value is None else str(value))
+        classes.append(_Class(style, label, enabled, drawable))
+    other = classes.pop() if categories.otherwise else None
+    # Every matching rule draws, so a later rule for a value covers an earlier one;
+    # a switched-off rule only hides its value when no other rule draws it.
+    by_value: dict[Any, _Class] = {}
+    booleans = False
+    for (_, value, _), entry in zip(categories.rules, classes):
+        booleans = booleans or isinstance(value, bool)
+        key = _json_value(value)
+        if entry.enabled or key not in by_value:
+            by_value[key] = entry
+    styles = classes + ([other] if other else [])
+    return _categorical(
+        categories.column, list(by_value.items()), other, styles, booleans
+    )
+
+
+def _single_column_equalities(conditions: list) -> bool:
+    """Whether every condition tests one field for one string or number."""
+    columns = set()
+    for condition in conditions:
+        if not (
+            isinstance(condition, list)
+            and condition[0] == "=="
+            and isinstance(condition[2], (str, int, float))
+            and not isinstance(condition[2], bool)
+        ):
+            return False
+        columns.add(condition[1][1])
+    return len(columns) == 1
+
+
+def _rule_case(renderer, flat, losses: LossLog, reasons: list[str]) -> RenderedStyle:
+    """A colour `case` over the rule filters in which the rule drawn on top wins."""
+    root = renderer.rootRule()
+    drawn = []
+    for leaf in flat.leaves:
+        style = convert_symbol(leaf.rule.symbol(), losses, _rule_path(leaf.path))
+        if style.color is not None and leaf.when is not False:
+            drawn.append((leaf, style))
+    if not drawn:
+        return _hidden(renderer, losses, "no rule's symbol draws anything")
+    lead = drawn[0][1]
+    result = _base(lead)
+    if any(style.fixed(True) != lead.fixed(True) for _, style in drawn[1:]):
+        reasons.append("symbols that differ in more than colour")
+    # A top-level ELSE rule draws exactly the features no sibling matched, so
+    # it is the colour of every feature the other arms leave.
+    plain_root = root.symbol() is None and not root.filterExpression().strip()
+    top_elses = [
+        leaf.path for leaf, _ in drawn if leaf.depth == 1 and leaf.rule.isElse()
+    ]
+    # Children of an ELSE rule draw over it, so it is then an ordinary arm.
+    plain_root = plain_root and not any(
+        leaf.path.startswith(f"{path}.") for leaf, _ in drawn for path in top_elses
+    )
+    elses, arms, unknown = [], [], []
+    for leaf, style in drawn:
+        if plain_root and leaf.depth == 1 and leaf.rule.isElse():
+            elses.append(style)
+        elif leaf.when is UNKNOWN:
+            unknown.append(style)
+        else:
+            arms.append((leaf.when, style.color))
+    fallback = FALLBACK_COLOR
+    if elses:
+        fallback = elses[-1].color
+    elif unknown:
+        fallback = unknown[-1].color
+    conditions = [when for when, _ in arms]
+    if _single_column_equalities(conditions):
+        # Equalities on one field don't overlap, so the arms keep the rule order;
+        # the last rule for a value is the one drawn on top.
+        colors: dict[Any, tuple[Any, str]] = {}
+        for when, color in arms:
+            # Reassigning a key keeps its first place; 20 and 20.0 are one key,
+            # as they are one value to MapLibre.
+            colors[when[2]] = (colors.get(when[2], (when,))[0], color)
+        arms = list(colors.values())
+    elif arms:
+        arms = arms[::-1]
+        reasons.append("the legend lists no rule classes")
+    expression: list = ["case"]
+    for when, color in arms:
+        if when is True:
+            fallback = color
+            break
+        expression += [when, color]
+    result.paint[COLOR_PROPERTY[lead.kind]] = (
+        [*expression, fallback] if len(expression) > 1 else fallback
+    )
+    visible = any_of(*[leaf.when for leaf, _ in drawn])
+    result.filter = visible if isinstance(visible, list) else None
+    if unknown and not elses:
+        reasons.append("features no rule matches are drawn with the fallback colour")
+    losses.add(
+        "rule_style",
+        "renderer",
+        "drawn as one colour expression: " + "; ".join(dict.fromkeys(reasons)),
+    )
+    return result
+
+
 _RENDERERS = {
     "singleSymbol": lambda layer, renderer, losses: _single(renderer, losses),
     "categorizedSymbol": _categorized,
@@ -517,6 +737,7 @@ _RENDERERS = {
     "heatmapRenderer": _heatmap,
     "pointCluster": lambda layer, renderer, losses: _cluster(renderer, losses),
     "25dRenderer": lambda layer, renderer, losses: _extruded(renderer, losses),
+    "RuleRenderer": _rule_based,
 }
 
 

@@ -16,16 +16,23 @@ MAX_NAME = 255
 MAX_FIELD_NAME = 128
 
 
-def zoom_range(layer, losses: LossLog) -> tuple[float | None, float | None]:
+def zoom_range(
+    layer, losses: LossLog, scales: tuple[float, float] = (0.0, 0.0)
+) -> tuple[float | None, float | None]:
     """Return the layer's `(min_zoom, max_zoom)` from its scale-based visibility.
 
-    GeoLens zoom runs 0 to 24, so a bound outside that range is no bound. A
-    layer that is only visible beyond the range is clamped to its edge.
+    `scales` is a (minimum, maximum) scale range the style adds, 0 being no
+    limit. GeoLens zoom runs 0 to 24, so a bound outside that range is no
+    bound. A layer that is only visible beyond the range is clamped to its edge.
     """
-    if not layer.hasScaleBasedVisibility():
-        return None, None
-    low = scale_to_zoom(layer.minimumScale()) if layer.minimumScale() > 0 else None
-    high = scale_to_zoom(layer.maximumScale()) if layer.maximumScale() > 0 else None
+    lows, highs = [scales[0]], [scales[1]]
+    if layer.hasScaleBasedVisibility():
+        lows.append(layer.minimumScale())
+        highs.append(layer.maximumScale())
+    lows, highs = [s for s in lows if s > 0], [s for s in highs if s > 0]
+    # The most zoomed-out limit is the smaller scale, the most zoomed-in the larger.
+    low = scale_to_zoom(min(lows)) if lows else None
+    high = scale_to_zoom(max(highs)) if highs else None
     if low is not None and low > MAX_ZOOM:
         losses.add(
             "scale_range_clamped", "min_zoom", f"zoom {low} is beyond {MAX_ZOOM}"
@@ -37,6 +44,14 @@ def zoom_range(layer, losses: LossLog) -> tuple[float | None, float | None]:
     return (
         None if low is not None and low <= 0 else low,
         None if high is not None and high >= MAX_ZOOM else high,
+    )
+
+
+def shows_no_scale(layer) -> bool:
+    """Whether the layer's scale range is empty, its zoomed-out limit below its
+    zoomed-in one, so QGIS draws it at no scale."""
+    return layer.hasScaleBasedVisibility() and 0 < layer.minimumScale() < (
+        layer.maximumScale()
     )
 
 
@@ -89,7 +104,21 @@ def convert_layer(
     normal = QPainter.CompositionMode.CompositionMode_SourceOver
     if layer.blendMode() != normal or layer.featureBlendMode() != normal:
         losses.add("symbol_style", "blendMode")
-    min_zoom, max_zoom = zoom_range(layer, losses)
+    if shows_no_scale(layer):
+        losses.add(
+            "scale_range_clamped",
+            "min_zoom",
+            "the scale range is empty, so QGIS draws the layer at no scale: "
+            "published switched off and filtered to nothing",
+        )
+        min_zoom, max_zoom = None, None
+        # A cluster layer draws its bubbles from every point whatever the
+        # filter, so the layer is also switched off; it stays in the map, as
+        # it stays in the QGIS layer tree.
+        style.filter = ["any"]
+        visible = False
+    else:
+        min_zoom, max_zoom = zoom_range(layer, losses, style.scale_range)
     entry: dict[str, Any] = {"key": key}
     if dataset_key is not None:
         entry["dataset_key"] = dataset_key
