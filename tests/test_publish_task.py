@@ -1014,3 +1014,43 @@ def test_a_publish_ending_after_the_dock_is_gone_still_writes_its_keys(
     wait_for(lambda: finished)
     QTest.qWait(50)
     assert identity.layer_entry(parks, SERVER)["manifest_key"]
+
+
+def test_sharing_is_sent_after_a_publish_that_left_the_map_unwritten(
+    make_dialog, monkeypatch
+):
+    # The data took the new level but the map kept the old one, so narrowing
+    # again must still be sent.
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0.3)
+    point_layer("parks")
+    server = PublishServer(prior={"id": MAP_ID, "visibility": "private", "groups": []})
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("internal"))
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    publish(dialog)
+    assert not dialog.jobs.runs[0].outcome.map_written
+    server.stuck.clear()
+    before = len(applies(server))
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("private"))
+    run_analyze(dialog)
+    publish(dialog)
+    new = applies(server)[before:]
+    assert [d.get("visibility") for d in new[0]["datasets"]] == ["private"]
+    assert new[-1]["maps"][0].get("visibility") == "private"
+
+
+def test_the_jobs_dock_gets_its_own_client(make_dialog):
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    (run,) = dialog.jobs.runs
+    assert run.client is not dialog.connection.client
+    assert run.client.base_url == dialog.connection.client.base_url

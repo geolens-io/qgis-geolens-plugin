@@ -1378,7 +1378,11 @@ class PublishDialog(QDialog):
                     group_ids(dataset.groups),
                 )
         level, groups = None, None
-        if self.mode == "map" and outcome.map_written:
+        if self.mode == "map" and not outcome.map_written and kept:
+            # The data has the new sharing and the map the old: neither is a
+            # baseline, so the next publish sends the level shown.
+            self._initial_sharing = None
+        elif self.mode == "map" and outcome.map_written:
             level, groups = outcome.map.get("visibility"), outcome.map.get("groups")
         elif self.mode == "layer" and kept:
             level, groups = kept[0].visibility, kept[0].groups
