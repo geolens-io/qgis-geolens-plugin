@@ -116,6 +116,10 @@
         <translation>Añada o active una capa</translation>
     </message>
     <message>
+        <source>Add the dataset again with Add features</source>
+        <translation>Vuelva a añadir el conjunto de datos con Añadir objetos espaciales</translation>
+    </message>
+    <message>
         <source>Add the selected dataset to the map as a tile layer.</source>
         <translation>Añadir el conjunto de datos seleccionado al mapa como capa de teselas.</translation>
     </message>
@@ -446,6 +450,10 @@
     <message>
         <source>GeoLens Catalog</source>
         <translation>Catálogo de GeoLens</translation>
+    </message>
+    <message>
+        <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
+        <translation>GeoLens no puede confirmar que las ediciones de esta capa estén sincronizadas, por lo que no se publicará como referencia.</translation>
     </message>
     <message>
         <source>GeoLens connection</source>

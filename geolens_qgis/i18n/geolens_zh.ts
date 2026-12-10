@@ -116,6 +116,10 @@
         <translation>添加或启用图层</translation>
     </message>
     <message>
+        <source>Add the dataset again with Add features</source>
+        <translation>请使用“添加要素”重新添加该数据集</translation>
+    </message>
+    <message>
         <source>Add the selected dataset to the map as a tile layer.</source>
         <translation>将所选数据集作为瓦片图层添加到地图。</translation>
     </message>
@@ -446,6 +450,10 @@
     <message>
         <source>GeoLens Catalog</source>
         <translation>GeoLens 目录</translation>
+    </message>
+    <message>
+        <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
+        <translation>GeoLens 无法确认此图层的编辑已同步，因此不会将其作为引用发布。</translation>
     </message>
     <message>
         <source>GeoLens connection</source>

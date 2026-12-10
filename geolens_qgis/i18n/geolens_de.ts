@@ -116,6 +116,10 @@
         <translation>Fügen Sie einen Layer hinzu oder aktivieren Sie ihn</translation>
     </message>
     <message>
+        <source>Add the dataset again with Add features</source>
+        <translation>Fügen Sie den Datensatz mit Objekte hinzufügen erneut hinzu</translation>
+    </message>
+    <message>
         <source>Add the selected dataset to the map as a tile layer.</source>
         <translation>Den gewählten Datensatz als Kachelebene zur Karte hinzufügen.</translation>
     </message>
@@ -446,6 +450,10 @@
     <message>
         <source>GeoLens Catalog</source>
         <translation>GeoLens-Katalog</translation>
+    </message>
+    <message>
+        <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
+        <translation>GeoLens kann nicht bestätigen, dass die Bearbeitungen dieser Ebene synchronisiert sind, und veröffentlicht sie daher nicht als Referenz.</translation>
     </message>
     <message>
         <source>GeoLens connection</source>

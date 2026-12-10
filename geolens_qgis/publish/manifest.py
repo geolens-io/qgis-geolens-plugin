@@ -239,6 +239,9 @@ def draft(
             "dry_run": True,
         }
     )
+    if summary and not map_key:
+        # A layer-only manifest has no map to describe; the catalog takes the text.
+        result.manifest["catalog"]["description"] = _trim(summary, MAX_DESCRIPTION)
     if sharing.public_fallback and sharing.changed and sharing.level == "public":
         result.manifest["public_fallback"] = "internal"
     for choice in choices:

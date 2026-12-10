@@ -116,6 +116,10 @@
         <translation>Ajoutez ou activez une couche</translation>
     </message>
     <message>
+        <source>Add the dataset again with Add features</source>
+        <translation>Ajoutez de nouveau le jeu de données avec Ajouter des entités</translation>
+    </message>
+    <message>
         <source>Add the selected dataset to the map as a tile layer.</source>
         <translation>Ajouter le jeu de données sélectionné à la carte comme couche de tuiles.</translation>
     </message>
@@ -446,6 +450,10 @@
     <message>
         <source>GeoLens Catalog</source>
         <translation>Catalogue GeoLens</translation>
+    </message>
+    <message>
+        <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
+        <translation>GeoLens ne peut pas confirmer que les modifications de cette couche sont synchronisées ; elle ne sera donc pas publiée comme référence.</translation>
     </message>
     <message>
         <source>GeoLens connection</source>

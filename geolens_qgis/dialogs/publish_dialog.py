@@ -202,6 +202,8 @@ class PublishDialog(QDialog):
         self._generation = 0
         # The Name Analyze submitted, which Content lists even if the field changes.
         self._analyzed_name = ""
+        # Layer names by key as Analyze saw them: a layer may be removed mid-run.
+        self._choice_names: dict[str, str] = {}
         # Keys given to layers and the map not yet published, per server URL,
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
@@ -802,7 +804,21 @@ class PublishDialog(QDialog):
                 )
             )
             if reference and reference.editable and self.dock is not None:
-                if self.dock.has_unsynced_edits(layer):
+                if layer.id() not in self.dock.baselines:
+                    rows.append(
+                        analyze.Message(
+                            "A055",
+                            analyze.ERROR,
+                            tr(
+                                "GeoLens can't confirm this layer's edits are synced, "
+                                "so it won't be published as a reference."
+                            ),
+                            layer=layer.name(),
+                            layer_id=layer.id(),
+                            fix=tr("Add the dataset again with Add features"),
+                        )
+                    )
+                elif self.dock.has_unsynced_edits(layer):
                     rows.append(
                         analyze.Message(
                             "A055",
@@ -876,6 +892,7 @@ class PublishDialog(QDialog):
             layer = by_key[key]
             rows += analyze.loss_messages(items, layer.name(), layer.id())
         self.last_manifest = result_draft.manifest
+        self._choice_names = dict(result_draft.names)
         sizes = {
             c.key: exported[c.layer.id()].size
             for c in choices
@@ -1024,16 +1041,17 @@ class PublishDialog(QDialog):
                 action = tr("upload")
             size = sizes.get(choice.key)
             compare = compared.get(choice.key, "")
+            name = self._choice_names.get(choice.key, choice.key)
             row = QTreeWidgetItem(
                 [
-                    choice.layer.name(),
+                    name,
                     action,
                     locale.formattedDataSize(size) if size else "",
                     compare,
                     choice.key,
                 ]
             )
-            row.setToolTip(0, choice.layer.name())
+            row.setToolTip(0, name)
             tree.addTopLevelItem(row)
         if map_key:
             item = QTreeWidgetItem(

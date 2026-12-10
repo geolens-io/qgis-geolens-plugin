@@ -844,3 +844,71 @@ def test_a_layer_summary_becomes_the_datasets_description(make_dialog, qgis_ifac
     run_analyze(dialog)
     (dataset,) = server.manifests[-1]["datasets"]
     assert dataset["description"] == "Park boundaries"
+
+
+def test_a_layer_removed_during_the_upload_still_shows_the_results(make_dialog):
+    point_layer("parks")
+    trails = point_layer("trails")
+    dialog, server = make_dialog()
+    started, release = threading.Event(), threading.Event()
+
+    def hold():
+        started.set()
+        # test-wait: the main thread removes a layer while this upload is in flight.
+        release.wait(10)
+
+    server.on_upload = hold
+    dialog.analyze()
+    deadline = time.monotonic() + 20
+    while not started.is_set():
+        assert time.monotonic() < deadline
+        QTest.qWait(20)
+    QgsProject.instance().removeMapLayer(trails.id())
+    release.set()
+    settle(dialog)
+    assert dialog.analyzed
+    names = [
+        dialog.content_tree.topLevelItem(i).text(0)
+        for i in range(dialog.content_tree.topLevelItemCount())
+    ]
+    assert "trails" in names and "parks" in names
+
+
+def test_an_editable_reference_without_a_baseline_asks_for_a_reload(qgis_iface):
+    from types import SimpleNamespace
+
+    QSettings().remove("geolens")
+    save_connection(SavedConnection("work", SERVER, ""))
+    set_current_connection("work")
+    layer = point_layer("parks copy")
+    layer.setCustomProperty("geolens/dataset_id", "roads")
+    layer.setCustomProperty("geolens/server", SERVER)
+    layer.setCustomProperty("geolens/editable", True)
+    dock = SimpleNamespace(
+        baselines={},
+        session_key_for=lambda _connection: "",
+        has_unsynced_edits=lambda _layer: False,
+    )
+    dialog = PublishDialog(qgis_iface, "map", None, dock=dock, opener=FakeServer())
+    try:
+        dialog.show()
+        settle(dialog)
+        run_analyze(dialog)
+        (row,) = [m for m in dialog.messages if m.code == "A055"]
+        assert "can't confirm" in row.message
+        assert "Sync" not in row.fix and row.action == ""
+    finally:
+        dialog.done(0)
+        dialog.deleteLater()
+        QgsProject.instance().clear()
+        QSettings().remove("geolens")
+
+
+def test_a_multi_layer_summary_goes_to_the_catalog_description(make_dialog):
+    parks, trails = point_layer("parks"), point_layer("trails")
+    dialog, server = make_dialog(mode="layer", layers=[parks, trails])
+    dialog.summary_edit.setPlainText("City open data")
+    run_analyze(dialog)
+    manifest = server.manifests[-1]
+    assert manifest["catalog"]["description"] == "City open data"
+    assert all("description" not in d for d in manifest["datasets"])
