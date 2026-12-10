@@ -6,19 +6,21 @@ conditions, one that holds where QGIS says true and one where it says false,
 so `NOT` and ELSE rules keep their NULL behaviour.
 
 Every matching rule draws, a later one on top of an earlier one; an ELSE rule
-draws when none of its non-ELSE siblings matched. A switched-off sibling still
-counts as matched, and a rule without a symbol counts only when one of its
-children draws.
+draws when none of its non-ELSE siblings matched. A switched-off rule still
+counts as matched, and a rule without a symbol counts as matched only when
+one of its children does.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from qgis.core import QgsExpression
 
+_NUMBER = re.compile(r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*", re.ASCII)
 # QMetaType ids of the string and boolean field types.
 _STRING_TYPE = 10
 _BOOL_TYPE = 1
@@ -246,10 +248,9 @@ class _Translator:
         if field.isNumeric() and not isinstance(value, bool):
             if isinstance(value, (int, float)):
                 return value
-            try:
-                number = float(value)
-            except ValueError:
-                number = math.nan
+            # QGIS reads a decimal number with optional exponent and surrounding
+            # spaces; anything else, such as 1_000, it compares as text.
+            number = float(value) if _NUMBER.fullmatch(value) else math.nan
             if math.isfinite(number):
                 return int(number) if number.is_integer() else number
         elif kind == _STRING_TYPE and isinstance(value, str):
@@ -305,39 +306,63 @@ class _Flattener:
             self.result.problems[path] = str(error)
             return UNKNOWN
 
-    def visit(self, rule, path: str, outer, condition, depth: int, scale) -> Any:
-        """Record the rule's leaves; return when it draws, given its parent matched."""
+    def visit(
+        self, rule, path: str, outer, condition, depth: int, scale, needed=False
+    ) -> Any:
+        """Record the rule's leaves; return when it counts as matched.
+
+        The result is relative to the parent having matched, and complete only
+        when `needed`, that is when an ELSE rule depends on it.
+        """
         scale = _narrow(scale, rule)
         matched = all_of(outer, condition)
         if rule.symbol() is not None:
             self.result.leaves.append(Leaf(rule, path, matched, depth, scale))
         children = rule.children()
-        drawn, siblings = [], []
         has_else = any(child.isElse() and child.active() for child in children)
+        # A rule without a symbol counts as matched when one of its children does.
+        through_children = needed and rule.symbol() is None
+        child_needed = has_else or through_children
+        siblings, elses = [], []
         for index, child in enumerate(children):
-            if child.isElse() or not (child.active() or has_else):
+            if child.isElse() or not (child.active() or child_needed):
                 continue
             child_path = f"{path}.rules[{index}]" if path else f"rules[{index}]"
             own_condition = self.own(child, child_path)
             if not child.active():
-                # A switched-off rule still keeps its ELSE siblings off its features.
+                # A switched-off rule still counts as matched, so it keeps ELSE
+                # rules off its features.
                 siblings.append(own_condition)
                 continue
-            draws = self.visit(
-                child, child_path, matched, own_condition, depth + 1, scale
+            siblings.append(
+                self.visit(
+                    child,
+                    child_path,
+                    matched,
+                    own_condition,
+                    depth + 1,
+                    scale,
+                    child_needed,
+                )
             )
-            drawn.append(draws)
-            siblings.append(own_condition if child.symbol() is not None else draws)
         otherwise = all_of(*[not_of(term) for term in siblings])
         for index, child in enumerate(children):
             if child.isElse() and child.active():
                 child_path = f"{path}.rules[{index}]" if path else f"rules[{index}]"
-                drawn.append(
-                    self.visit(child, child_path, matched, otherwise, depth + 1, scale)
+                elses.append(
+                    self.visit(
+                        child,
+                        child_path,
+                        matched,
+                        otherwise,
+                        depth + 1,
+                        scale,
+                        through_children,
+                    )
                 )
         if rule.symbol() is not None:
             return condition
-        return all_of(condition, any_of(*drawn))
+        return all_of(condition, any_of(*siblings, *elses))
 
 
 def flatten(renderer, layer) -> Flattened:

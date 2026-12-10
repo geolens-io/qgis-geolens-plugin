@@ -206,6 +206,27 @@ def test_a_switched_off_rule_keeps_the_else_rule_off_its_value():
     assert losses == []
 
 
+def test_a_switched_off_rule_keeps_the_else_rule_off_a_case_too():
+    entry, _ = assert_draws_like_qgis(
+        lambda root: (
+            rule(root, '"value" > 10', RED, active=False),
+            rule(root, "\"kind\" = 'b'", BLUE),
+            rule(root, "ELSE", GREEN),
+        )
+    )
+    assert entry["style_config"] is None
+
+
+def test_a_switched_off_grandchild_keeps_the_else_rule_off_its_features():
+    def build(root):
+        group = rule(root, "\"kind\" = 'a'")
+        inner = rule(group, "TRUE")
+        rule(inner, '"value" > 10', RED, active=False)
+        rule(root, "ELSE", BLUE)
+
+    assert_draws_like_qgis(build)
+
+
 def test_two_else_rules_are_not_collapsed():
     entry, losses = assert_draws_like_qgis(
         lambda root: (
@@ -380,6 +401,20 @@ def test_a_filter_outside_the_subset_is_reported_and_drawn_with_the_fallback():
     ]
 
 
+@pytest.mark.parametrize("text", ["2_0", "2,0", "inf", "0x14", "\u0662\u0660"])
+def test_a_number_qgis_would_compare_as_text_is_not_translated(text):
+    _, losses = convert(
+        rule_layer(
+            lambda root: (
+                rule(root, '"value" = 5', RED),
+                rule(root, f"\"value\" = '{text}'", BLUE),
+            )
+        )
+    )
+    assert losses[0]["path"].endswith("renderer.rules[1]")
+    assert losses[0]["detail"].startswith("filter not representable")
+
+
 def test_a_rule_tree_without_symbols_falls_back_to_the_unsupported_row():
     entry, losses = convert(rule_layer(lambda root: rule(root, "\"kind\" = 'a'")))
     assert losses == [loss("symbol_style", "renderer", "RuleRenderer without symbols")]
@@ -430,6 +465,10 @@ def test_a_conversion_leaves_no_cycle_holding_rules():
         'NOT "value" > 5',
         'NOT ("value" > 5 OR "kind" = \'b\')',
         'NOT ("value" > 5 AND "kind" = \'b\')',
+        'NOT ("kind" = \'a\' AND NOT "value" > 5)',
+        "\"value\" = ' 20 '",
+        "\"value\" = '2e1'",
+        "\"value\" < '+1E1'",
         '"value" = NULL',
         "TRUE",
         "FALSE",
