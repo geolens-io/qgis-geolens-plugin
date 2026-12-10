@@ -1,0 +1,458 @@
+"""Rule-based renderers against real QGIS, checked against what QGIS draws."""
+
+import gc
+import itertools
+
+import pytest
+
+pytest.importorskip("pytest_qgis")
+
+from qgis.core import (  # noqa: E402
+    QgsExpression,
+    QgsExpressionContext,
+    QgsFeature,
+    QgsGeometry,
+    QgsMapRendererSequentialJob,
+    QgsMapSettings,
+    QgsMarkerSymbol,
+    QgsPointXY,
+    QgsRectangle,
+    QgsRuleBasedRenderer,
+)
+from qgis.PyQt.QtCore import QSize  # noqa: E402
+from qgis.PyQt.QtGui import QColor  # noqa: E402
+
+from geolens_qgis.publish.style.loss import analyze_code  # noqa: E402
+from test_style_renderers import convert, loss, make_layer  # noqa: E402
+
+RED, BLUE, GREEN, GOLD = "#e41a1c", "#377eb8", "#4daf4a", "#ffd700"
+WHITE = "#ffffff"
+FIELDS = (("kind", "s"), ("value", "i"))
+KINDS = ("a", "b", None)
+VALUES = (5, 20, None)
+
+
+@pytest.fixture(autouse=True)
+def _qgis(real_qgis, qgis_app):
+    return qgis_app
+
+
+def dot(color):
+    return QgsMarkerSymbol.createSimple(
+        {"name": "circle", "size": "20", "color": color, "outline_style": "no"}
+    )
+
+
+def rule(parent, expression="", color=None, active=True, scales=(0, 0), label=""):
+    """Add a rule; `scales` is (minimum, maximum) scale, as on a layer."""
+    child = QgsRuleBasedRenderer.Rule(
+        dot(color) if color else None, scales[1], scales[0], expression, label
+    )
+    child.setActive(active)
+    parent.appendChild(child)
+    return child
+
+
+def rule_layer(build, rows=()):
+    layer = make_layer("Point", FIELDS, rows)
+    root = QgsRuleBasedRenderer.Rule(None)
+    build(root)
+    layer.setRenderer(QgsRuleBasedRenderer(root))
+    return layer
+
+
+def _type(value):
+    if isinstance(value, bool):
+        return "boolean"
+    return "number" if isinstance(value, (int, float)) else type(value).__name__
+
+
+def evaluate(expression, properties):
+    """Evaluate the MapLibre expressions the converter writes, as MapLibre does."""
+    if not isinstance(expression, list):
+        return expression
+    op, *args = expression
+    value = [lambda a=a: evaluate(a, properties) for a in args]
+    if op == "get":
+        return properties.get(args[0])
+    if op == "literal":
+        return args[0]
+    if op == "all":
+        return all(v() for v in value)
+    if op == "any":
+        return any(v() for v in value)
+    if op == "!":
+        return not value[0]()
+    if op in ("==", "!="):
+        left, right = value[0](), value[1]()
+        same = _type(left) == _type(right) and left == right
+        return same if op == "==" else not same
+    if op in ("<", "<=", ">", ">="):
+        left, right = value[0](), value[1]()
+        # MapLibre fails the whole expression on anything but two numbers or strings.
+        assert type(left) in (int, float, str) and type(right) in (int, float, str)
+        return {
+            "<": left < right,
+            "<=": left <= right,
+            ">": left > right,
+            ">=": left >= right,
+        }[op]
+    if op == "in":
+        return value[0]() in value[1]()
+    if op == "case":
+        for condition, output in zip(args[:-1:2], args[1:-1:2]):
+            if evaluate(condition, properties):
+                return evaluate(output, properties)
+        return evaluate(args[-1], properties)
+    if op == "match":
+        subject = value[0]()
+        for label, output in zip(args[1:-1:2], args[2:-1:2]):
+            if subject in (label if isinstance(label, list) else [label]):
+                return output
+        return args[-1]
+    raise AssertionError(f"unexpected operator {op}")
+
+
+def drawn_by_geolens(entry, properties):
+    """The colour GeoLens draws a feature in, or white when its filter hides it."""
+    if entry["filter"] is not None and not evaluate(entry["filter"], properties):
+        return WHITE
+    return evaluate(entry["paint"]["circle-color"], properties)
+
+
+def drawn_by_qgis(build, kind, value):
+    """Render one feature with the rules and read the colour QGIS draws it in."""
+    layer = make_layer("Point", FIELDS, [(kind, value)])
+    feature = next(layer.getFeatures())
+    layer.dataProvider().changeGeometryValues(
+        {feature.id(): QgsGeometry.fromPointXY(QgsPointXY(0, 0))}
+    )
+    root = QgsRuleBasedRenderer.Rule(None)
+    build(root)
+    layer.setRenderer(QgsRuleBasedRenderer(root))
+    settings = QgsMapSettings()
+    settings.setLayers([layer])
+    settings.setOutputSize(QSize(50, 50))
+    settings.setExtent(QgsRectangle(-1, -1, 1, 1))
+    settings.setBackgroundColor(QColor(WHITE))
+    settings.setDestinationCrs(layer.crs())
+    job = QgsMapRendererSequentialJob(settings)
+    job.start()
+    job.waitForFinished()
+    return QColor(job.renderedImage().pixel(25, 25)).name()
+
+
+def assert_draws_like_qgis(build):
+    entry, losses = convert(rule_layer(build))
+    for kind, value in itertools.product(KINDS, VALUES):
+        properties = {"kind": kind, "value": value}
+        assert drawn_by_geolens(entry, properties) == drawn_by_qgis(
+            build, kind, value
+        ), properties
+    return entry, losses
+
+
+# Collapsing to categories
+
+
+def test_equality_rules_with_an_else_rule_collapse_to_categories():
+    def build(root):
+        rule(root, "\"kind\" = 'a'", RED, label="Type A")
+        rule(root, "'b' = \"kind\"", BLUE)
+        rule(root, "ELSE", GREEN)
+
+    entry, losses = assert_draws_like_qgis(build)
+    assert entry["style_config"] == {
+        "mode": "categorical",
+        "column": "kind",
+        "categories": [
+            {"value": "a", "label": "Type A", "color": RED},
+            {"value": "b", "label": "b", "color": BLUE},
+        ],
+    }
+    assert entry["paint"]["circle-color"] == [
+        "case",
+        ["==", ["get", "kind"], None],
+        GREEN,
+        ["match", ["get", "kind"], "a", RED, "b", BLUE, GREEN],
+    ]
+    assert entry["filter"] is None
+    assert losses == []
+
+
+def test_equality_rules_without_an_else_rule_draw_only_their_values():
+    entry, losses = assert_draws_like_qgis(
+        lambda root: (
+            rule(root, '"value" = 5', RED),
+            rule(root, "\"value\" = '20'", BLUE),
+        )
+    )
+    assert entry["style_config"]["column"] == "value"
+    assert [c["value"] for c in entry["style_config"]["categories"]] == [5, 20]
+    assert entry["filter"] == ["any", ["in", ["get", "value"], ["literal", [5, 20]]]]
+    assert losses == []
+
+
+def test_a_switched_off_rule_keeps_the_else_rule_off_its_value():
+    entry, losses = assert_draws_like_qgis(
+        lambda root: (
+            rule(root, "\"kind\" = 'a'", RED, active=False),
+            rule(root, "\"kind\" = 'b'", BLUE),
+            rule(root, "ELSE", GREEN),
+        )
+    )
+    assert entry["style_config"]["mode"] == "categorical"
+    assert entry["filter"] == ["all", ["!=", ["get", "kind"], "a"]]
+    assert losses == []
+
+
+def test_two_else_rules_are_not_collapsed():
+    entry, losses = assert_draws_like_qgis(
+        lambda root: (
+            rule(root, "\"kind\" = 'a'", RED),
+            rule(root, "ELSE", GREEN),
+            rule(root, "ELSE", BLUE),
+        )
+    )
+    assert entry["style_config"] is None
+    # The second ELSE rule is drawn over the first.
+    assert entry["paint"]["circle-color"] == [
+        "case",
+        ["==", ["get", "kind"], "a"],
+        RED,
+        BLUE,
+    ]
+    assert entry["filter"] is None
+    assert losses == [
+        loss("rule_style", "renderer", "drawn as one colour expression: 2 ELSE rules")
+    ]
+    assert analyze_code(losses[0]["kind"], losses[0]["path"]) == "A060"
+
+
+def test_equality_rules_whose_symbols_differ_keep_a_case_the_legend_reads():
+    def build(root):
+        rule(root, "\"kind\" = 'a'", RED)
+        big = rule(root, "\"kind\" = 'b'", BLUE)
+        big.symbol().setSize(30)
+
+    entry, losses = assert_draws_like_qgis(build)
+    assert entry["style_config"] is None
+    assert entry["paint"]["circle-color"] == [
+        "case",
+        ["==", ["get", "kind"], "a"],
+        RED,
+        ["==", ["get", "kind"], "b"],
+        BLUE,
+        "#cccccc",
+    ]
+    assert losses == [
+        loss(
+            "rule_style",
+            "renderer",
+            "drawn as one colour expression: symbols that differ in more than colour",
+        )
+    ]
+
+
+# Rule trees that need a case expression
+
+
+def test_nested_rules_draw_like_qgis():
+    def build(root):
+        big = rule(root, '"value" > 10')
+        rule(big, "\"kind\" = 'a'", RED)
+        rule(big, "ELSE", GREEN)
+        rule(root, '"kind" IS NULL OR "kind" IN (\'b\')', GOLD)
+        rule(root, "ELSE", BLUE)
+
+    entry, losses = assert_draws_like_qgis(build)
+    assert entry["style_config"] is None
+    assert losses == [
+        loss(
+            "rule_style",
+            "renderer",
+            "drawn as one colour expression: nested rules; "
+            "the legend lists no rule classes",
+        )
+    ]
+
+
+def test_overlapping_rules_take_the_colour_drawn_on_top():
+    entry, _ = assert_draws_like_qgis(
+        lambda root: (
+            rule(root, '"value" >= 5', RED),
+            rule(root, 'NOT "value" < 10 AND "kind" <> \'b\'', BLUE),
+            rule(root, "\"kind\" NOT IN ('a')", GOLD, active=False),
+        )
+    )
+    assert entry["paint"]["circle-color"][0] == "case"
+
+
+def test_a_scale_range_every_rule_shares_moves_to_the_layer():
+    entry, losses = convert(
+        rule_layer(
+            lambda root: (
+                rule(root, "\"kind\" = 'a'", RED, scales=(100000, 5000)),
+                rule(root, "\"kind\" = 'b'", BLUE, scales=(100000, 5000)),
+            )
+        )
+    )
+    assert entry["style_config"]["mode"] == "categorical"
+    assert (entry["min_zoom"], entry["max_zoom"]) == (11.5, 15.9)
+    assert losses == []
+
+
+def test_a_parent_scale_range_narrows_the_layer_range():
+    def build(root):
+        group = rule(root, "", scales=(100000, 0))
+        rule(group, "\"kind\" = 'a'", RED)
+
+    layer = rule_layer(build)
+    layer.setScaleBasedVisibility(True)
+    layer.setMinimumScale(500000)
+    layer.setMaximumScale(5000)
+    entry, losses = convert(layer)
+    assert (entry["min_zoom"], entry["max_zoom"]) == (11.5, 15.9)
+    assert [item["kind"] for item in losses] == ["rule_style"]
+
+
+def test_rules_with_their_own_zoom_ranges_are_drawn_at_every_zoom():
+    entry, losses = convert(
+        rule_layer(
+            lambda root: (
+                rule(root, "\"kind\" = 'a'", RED, scales=(100000, 5000)),
+                rule(root, "\"kind\" = 'b'", BLUE),
+            )
+        )
+    )
+    assert (entry["min_zoom"], entry["max_zoom"]) == (None, None)
+    assert entry["paint"]["circle-color"] == [
+        "case",
+        ["==", ["get", "kind"], "a"],
+        RED,
+        ["==", ["get", "kind"], "b"],
+        BLUE,
+        "#cccccc",
+    ]
+    assert losses == [
+        loss(
+            "rule_style",
+            "renderer.rules[0]",
+            "zoom range dropped: drawn at every zoom",
+        ),
+        loss(
+            "rule_style",
+            "renderer",
+            "drawn as one colour expression: rules with their own zoom ranges",
+        ),
+    ]
+
+
+def test_a_filter_outside_the_subset_is_reported_and_drawn_with_the_fallback():
+    entry, losses = convert(
+        rule_layer(
+            lambda root: (
+                rule(root, "\"kind\" = 'a'", RED),
+                rule(root, 'length("kind") > 3', BLUE),
+            )
+        )
+    )
+    assert entry["paint"]["circle-color"] == [
+        "case",
+        ["==", ["get", "kind"], "a"],
+        RED,
+        BLUE,
+    ]
+    assert entry["filter"] is None
+    assert losses == [
+        loss(
+            "rule_style",
+            "renderer.rules[1]",
+            "filter not representable: length(kind) > 3 doesn't compare a field",
+        ),
+        loss(
+            "rule_style",
+            "renderer",
+            "drawn as one colour expression: filters other than one equality on "
+            "one field; filters that can't be translated; "
+            "features no rule matches are drawn with the fallback colour",
+        ),
+    ]
+
+
+def test_a_rule_tree_without_symbols_falls_back_to_the_unsupported_row():
+    entry, losses = convert(rule_layer(lambda root: rule(root, "\"kind\" = 'a'")))
+    assert losses == [loss("symbol_style", "renderer", "RuleRenderer without symbols")]
+    assert analyze_code(losses[0]["kind"], losses[0]["path"]) == "A061"
+
+
+def test_a_conversion_leaves_no_cycle_holding_rules():
+    # A rule wrapper that outlives its layer can come back from SIP as the
+    # wrong type for a new symbol at the same address.
+    gc.collect()
+    gc.set_debug(gc.DEBUG_SAVEALL)
+    try:
+        _, losses = convert(rule_layer(lambda root: rule(root, '"value" > 5', RED)))
+        gc.collect()
+        kept = [type(item).__name__ for item in gc.garbage]
+    finally:
+        gc.set_debug(0)
+        gc.garbage.clear()
+    assert [item["kind"] for item in losses] == ["rule_style"]
+    assert "Rule" not in kept
+    assert "Leaf" not in kept
+
+
+# The filter translator, against QGIS's own evaluation
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        '"value" = 5',
+        '"value" <> 5',
+        '"value" < 20',
+        '"value" <= 5',
+        '"value" > 5',
+        '"value" >= 20',
+        '10 < "value"',
+        '-1 < "value"',
+        "\"value\" = '20'",
+        "\"kind\" = 'a'",
+        "\"kind\" <> 'a'",
+        "\"kind\" IN ('a', 'b')",
+        "\"kind\" NOT IN ('a')",
+        '"value" IS NULL',
+        '"value" IS NOT NULL',
+        "\"kind\" IS 'a'",
+        '"kind" = \'a\' AND "value" > 5',
+        '"kind" = \'a\' OR "value" > 5',
+        'NOT "value" > 5',
+        'NOT ("value" > 5 OR "kind" = \'b\')',
+        'NOT ("value" > 5 AND "kind" = \'b\')',
+        '"value" = NULL',
+        "TRUE",
+        "FALSE",
+        "NULL",
+        "",
+    ],
+)
+def test_a_filter_holds_where_qgis_says_true(expression):
+    entry, losses = convert(
+        rule_layer(lambda root: (rule(root, expression, RED), rule(root, "ELSE", BLUE)))
+    )
+    assert [item["kind"] for item in losses] in ([], ["rule_style"])
+    assert not [
+        item for item in losses if item["detail"].startswith("filter not representable")
+    ]
+    parsed = QgsExpression(expression or "TRUE")
+    layer = make_layer("Point", FIELDS)
+    for kind, value in itertools.product(KINDS, VALUES):
+        feature = QgsFeature(layer.fields())
+        feature.setAttributes([kind, value])
+        context = QgsExpressionContext()
+        context.setFeature(feature)
+        result = parsed.evaluate(context)
+        expected = RED if result is not None and bool(result) else BLUE
+        properties = {"kind": kind, "value": value}
+        assert drawn_by_geolens(entry, properties) == expected, properties

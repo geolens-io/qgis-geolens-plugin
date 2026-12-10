@@ -1153,7 +1153,7 @@ def test_heatmap_with_a_custom_ramp_is_drawn_with_the_nearest_named_one():
     layer = pop_layer()
     layer.setRenderer(heatmap(["#ff00ff", "#00ffff", "#ffff00", "#00ff00", "#0000ff"]))
     entry, losses = convert(layer)
-    assert [item["kind"] for item in losses] == ["raster_style"]
+    assert [item["kind"] for item in losses] == ["symbol_style"]
     assert losses[0]["path"] == f"{PATH}.renderer.colorRamp"
     assert (
         losses[0]["detail"]
@@ -1178,7 +1178,7 @@ def test_a_heatmap_without_a_ramp_uses_the_default_one():
     layer.setRenderer(renderer)
     entry, losses = convert(layer)
     assert entry["style_config"]["builder"]["heatmapRamp"] == "YlOrRd"
-    assert [item["kind"] for item in losses] == ["raster_style"]
+    assert [item["kind"] for item in losses] == ["symbol_style"]
 
 
 def test_a_ramp_that_starts_translucent_is_reported():
@@ -1191,7 +1191,7 @@ def test_a_ramp_that_starts_translucent_is_reported():
     renderer = heatmap(colors)
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert [item["kind"] for item in convert(layer)[1]] == ["raster_style"]
+    assert [item["kind"] for item in convert(layer)[1]] == ["symbol_style"]
 
 
 def test_a_discrete_heatmap_ramp_is_reported():
@@ -1202,7 +1202,7 @@ def test_a_discrete_heatmap_ramp_is_reported():
     renderer = heatmap(colors)
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert [item["kind"] for item in convert(layer)[1]] == ["raster_style"]
+    assert [item["kind"] for item in convert(layer)[1]] == ["symbol_style"]
 
 
 def test_a_fixed_heatmap_maximum_is_reported():
@@ -1212,7 +1212,7 @@ def test_a_fixed_heatmap_maximum_is_reported():
     layer.setRenderer(renderer)
     assert convert(layer)[1] == [
         loss(
-            "raster_style",
+            "symbol_style",
             "renderer.maximumValue",
             "fixed maximum value not carried over",
         )
@@ -1233,7 +1233,7 @@ def test_a_translucent_heatmap_ramp_is_reported_even_when_the_colours_match():
     renderer = QgsHeatmapRenderer()
     renderer.setColorRamp(ramp)
     layer.setRenderer(renderer)
-    assert "raster_style" in [item["kind"] for item in convert(layer)[1]]
+    assert "symbol_style" in [item["kind"] for item in convert(layer)[1]]
 
 
 def test_a_heatmap_weight_expression_is_reported():
