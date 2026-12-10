@@ -680,7 +680,6 @@ def test_a_public_prior_map_is_republished_as_public_with_a_publish_key(make_dia
     dialog, server = make_dialog(FakeServer(prior=prior))
     assert not dialog.sharing_combo.model().item(2).isEnabled()
     assert dialog.sharing_combo.currentData() == "public"
-    assert not dialog.sharing().changed
     run_analyze(dialog)
     sent = server.manifests[-1]["maps"][0]
     assert "visibility" not in sent and "groups" not in sent

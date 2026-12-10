@@ -632,6 +632,10 @@
         <translation>保留在 GeoLens 中编辑的样式</translation>
     </message>
     <message>
+        <source>Kept narrower sharing set in GeoLens: {item}</source>
+        <translation>保留了在 GeoLens 中设置的更窄共享范围：{item}</translation>
+    </message>
+    <message>
         <source>Key</source>
         <translation>键</translation>
     </message>

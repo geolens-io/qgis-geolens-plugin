@@ -29,10 +29,9 @@ WGS84 = "EPSG:4326"
 
 @dataclass
 class Sharing:
-    """The General tab's sharing choice, and whether the user changed it.
+    """A Sharing level and groups, and whether an entry sends them.
 
-    A republish sends the level and groups only when `changed`, so the
-    server keeps what the owner set in GeoLens.
+    An entry that doesn't send them keeps the item's sharing on the server.
     """
 
     level: str | None = None
@@ -49,6 +48,91 @@ class Sharing:
         if self.groups is not None:
             found["groups"] = list(self.groups)
         return found
+
+
+# Who can open an item, narrowest first; a private item with groups is
+# restricted.
+LEVEL_RANK = {"private": 0, "restricted": 0, "internal": 1, "public": 2}
+
+
+def _level(value):
+    return "private" if value == "restricted" else value
+
+
+def item_sharing(
+    current: tuple | None,
+    known: tuple,
+    sent: dict | None,
+    shown: Sharing,
+    mine: frozenset,
+) -> tuple[Sharing, bool]:
+    """What an existing item's entry sends, so it is never shared more widely
+    than `shown`, and whether it keeps narrower sharing set in GeoLens.
+
+    `current` is the item's (level, group ids) read just now, None when it is
+    new or unknown. `known` holds the levels this project already knew it at:
+    the one its last publish left, and for the map the one the dialog showed.
+    `sent` holds the fields that publish sent. A level the server holds that
+    is broader than `shown` is narrowed, even one the owner set in GeoLens. A
+    narrower one set in GeoLens since, which nobody chose here, is kept.
+    Otherwise `sent` is repeated while it still describes the item, since
+    GeoLens skips an entry identical to the one it last applied. Groups the
+    publisher isn't in (`mine`) can't be removed by them, so they are kept.
+    """
+    if current is None:
+        return _send(shown, frozenset()), False
+    level, groups = current
+    hidden, visible = groups - mine, groups & mine
+    wanted = frozenset(shown.groups or ())
+    listed = shown.groups is not None
+    rank = LEVEL_RANK.get(level, len(LEVEL_RANK))
+    shown_rank = LEVEL_RANK.get(shown.level, len(LEVEL_RANK))
+    broader = rank > shown_rank or (
+        rank == shown_rank and listed and not visible <= wanted
+    )
+    narrower = not broader and (rank < shown_rank or (listed and not wanted <= visible))
+    if broader:
+        return _send(shown, hidden), False
+    if narrower:
+        if level not in known:
+            return Sharing(), True
+        return _send(shown, hidden), False
+    same_level = sent and _level(sent.get("visibility", level)) == _level(level)
+    if same_level and frozenset(sent.get("groups", groups) or ()) == groups:
+        repeated = Sharing(
+            level=sent.get("visibility"), groups=sent.get("groups"), changed=True
+        )
+        return repeated, False
+    # The item already has the level shown; sent fields that no longer
+    # describe it, such as a public GeoLens fell back from, aren't repeated.
+    return Sharing(), False
+
+
+def _send(shown: Sharing, hidden: frozenset) -> Sharing:
+    groups = None if shown.groups is None else [*shown.groups, *sorted(hidden)]
+    return Sharing(
+        level=shown.level,
+        groups=groups,
+        changed=True,
+        public_fallback=shown.public_fallback,
+    )
+
+
+def set_sharing(entry: dict[str, Any], sharing: Sharing) -> None:
+    """Replace the sharing fields of a manifest entry with what `sharing` sends."""
+    entry.pop("visibility", None)
+    entry.pop("groups", None)
+    entry.update(sharing.fields())
+
+
+def set_public_fallback(manifest: dict[str, Any], wanted: bool) -> None:
+    """Ask GeoLens to share internally what it can't make public, when an
+    entry asks for public."""
+    entries = [*(manifest.get("datasets") or ()), *(manifest.get("maps") or ())]
+    if wanted and any(e.get("visibility") == "public" for e in entries):
+        manifest["public_fallback"] = "internal"
+    else:
+        manifest.pop("public_fallback", None)
 
 
 @dataclass
@@ -248,12 +332,11 @@ def draft(
             "dry_run": dry_run,
         }
     )
-    if sharing.public_fallback and sharing.changed and sharing.level == "public":
-        result.manifest["public_fallback"] = "internal"
     for choice in choices:
         result.names[choice.key] = choice.layer.name()
     if datasets:
         result.manifest["datasets"] = datasets
+    set_public_fallback(result.manifest, sharing.public_fallback)
     if not map_key:
         return result
     layers: list[dict[str, Any]] = []
@@ -289,4 +372,5 @@ def draft(
         entry["bookmarks"] = marks
     entry["layers"] = layers
     result.manifest["maps"] = [entry]
+    set_public_fallback(result.manifest, sharing.public_fallback)
     return result

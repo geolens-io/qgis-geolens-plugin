@@ -117,8 +117,8 @@ class Record:
     map_name: str = ""
     # Name and style fingerprint by map layer key, as sent.
     map_layers: dict[str, dict[str, str]] = field(default_factory=dict)
-    # The sharing fields each dataset entry sent, by key.
-    sent: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The manifest as sent, whose dataset entries' sharing fields are recorded.
+    manifest: dict[str, Any] = field(default_factory=dict)
     sharing_level: str | None = None
     sharing_groups: list[str] = field(default_factory=list)
     # A publish as new: the project stops naming the earlier map even when the
@@ -155,6 +155,12 @@ class Record:
             outcome.messages.append(analyze.Message("A099", analyze.WARNING, text))
             return
         url = self.server_url
+        sent = {
+            entry.get("key"): {
+                name: entry[name] for name in ("visibility", "groups") if name in entry
+            }
+            for entry in self.manifest.get("datasets") or ()
+        }
         for dataset in outcome.datasets:
             layer = self._layer(self.layer_ids.get(dataset.key))
             if layer is None or dataset.state == FAILED:
@@ -171,7 +177,7 @@ class Record:
                     "link": dataset.page or (before.get("link") if same else None),
                     # What it sent and what GeoLens made of it: a republish
                     # repeats an unchanged entry exactly, so GeoLens skips it.
-                    "sent": self.sent.get(dataset.key, {}),
+                    "sent": sent.get(dataset.key, {}),
                     "visibility": dataset.visibility,
                 },
             )
@@ -248,6 +254,7 @@ class PublishRun:
         *,
         poll_seconds: float | None = None,
         deadline_seconds: float | None = None,
+        refresh: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.client = client
         self.manifest = manifest
@@ -257,6 +264,9 @@ class PublishRun:
         self.deadline_seconds = (
             DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
         )
+        # Decides the manifest's sharing again from a new read, just before
+        # the apply; the decision made at Analyze stands if the read fails.
+        self.refresh = refresh
         self.upload_jobs: dict[str, str] = {}
         self.jobs: dict[str, JobState] = {}
         self.outcome = Outcome()
@@ -280,6 +290,16 @@ class PublishRun:
             self.upload_jobs[entry["key"]] = job_id
             entry["sources"][0]["uri"] = f"upload:{job_id}"
             progress(50 * (index + 1) / total)
+        self._check(canceled)
+        if self.refresh is not None:
+            try:
+                self.refresh(self.manifest)
+            except GeoLensError as error:
+                QgsMessageLog.logMessage(
+                    f"Sharing wasn't read again before the publish: {error}",
+                    LOG_TAG,
+                    Qgis.MessageLevel.Info,
+                )
         self._check(canceled)
         try:
             response = self._apply(self.manifest, canceled)

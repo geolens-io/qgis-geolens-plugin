@@ -49,6 +49,9 @@ from ..publish.manifest import (
     client_block,
     dataset_entry,
     draft,
+    item_sharing,
+    set_public_fallback,
+    set_sharing,
 )
 from .jobs_dock import RUNNING, JobsDock, Run
 from .result_card import ResultCard, card_for
@@ -135,6 +138,54 @@ class DryRunTask(QgsTask):
                     self.uncancelled.append(job_id)
             if self.folder is not None:
                 shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def raw_sharing(detail) -> tuple | None:
+    """(level, group ids) of a map or dataset `detail` as the server holds
+    them, or None without one."""
+    if not isinstance(detail, dict) or not detail.get("visibility"):
+        return None
+    groups = [g.get("id") for g in detail.get("groups") or () if isinstance(g, dict)]
+    return detail["visibility"], frozenset(groups)
+
+
+def kept_message(name: str, layer_id: str = "") -> analyze.Message:
+    return analyze.Message(
+        "A056",
+        analyze.WARNING,
+        tr("Kept narrower sharing set in GeoLens: {item}").format(item=name),
+        layer=name,
+        layer_id=layer_id,
+    )
+
+
+def sharing_refresh(
+    client, mode, map_entry, layer_entries, specs, map_spec, shown, mine
+):
+    """A function that decides a manifest's sharing fields again from a new
+    read of the server, for the publish task to call just before its apply.
+
+    `specs` holds each dataset entry's (dataset id, known levels, sent fields)
+    by key, and `map_spec` the map's (known levels, as new) or None.
+    """
+
+    def refresh(manifest):
+        prior, states = read_sharing(client, mode, map_entry, layer_entries)
+        for entry in manifest.get("datasets") or ():
+            spec = specs.get(entry.get("key"))
+            if spec is None:
+                continue
+            dataset_id, known, sent = spec
+            current = states.get(dataset_id) if dataset_id else None
+            set_sharing(entry, item_sharing(current, known, sent, shown, mine)[0])
+        if map_spec is not None:
+            known, as_new = map_spec
+            current = None if as_new else raw_sharing(prior)
+            for entry in manifest.get("maps") or ():
+                set_sharing(entry, item_sharing(current, known, None, shown, mine)[0])
+        set_public_fallback(manifest, shown.public_fallback)
+
+    return refresh
 
 
 def server_sharing(detail) -> tuple | None:
@@ -356,9 +407,10 @@ class PublishDialog(QDialog):
         self.messages: list[analyze.Message] = []
         self.analyzed = False
         self.last_manifest: dict | None = None
-        # The (level, group ids) the item has on the server, read just before
-        # each Analyze and publish; None when unknown, so the level is sent.
-        self._server_sharing: tuple | None = None
+        # The map's (level, group ids) on the server, read just before each
+        # Analyze and publish; None when unknown.
+        self._map_state: tuple | None = None
+        self._loaded_level: str | None = None
         self._tasks: list[QgsTask] = []
         self._export_folder: Path | None = None
         self._generation = 0
@@ -648,7 +700,8 @@ class PublishDialog(QDialog):
         self._generation += 1
         self.connection = None
         self.document = {}
-        self._server_sharing = None
+        self._map_state = None
+        self._loaded_level = None
         self.analyzed = False
         saved = self._saved()
         if saved is None:
@@ -689,7 +742,8 @@ class PublishDialog(QDialog):
     def _loaded(self, value):
         document, collections, prior, _states = value
         self.document = document
-        self._server_sharing = server_sharing(prior)
+        # The level the dialog showed: choosing another is deliberate.
+        self._loaded_level = prior.get("visibility") if prior else None
         self.status.setText("")
         flags = document.get("flags") or {}
         self.editing_label.setText(
@@ -776,11 +830,10 @@ class PublishDialog(QDialog):
         groups = self.chosen_groups()
         if groups and level is None:
             level = "private"
-        changed = self._server_sharing != (level, frozenset(groups))
         return Sharing(
             level=level,
             groups=groups if self.groups_list.count() else None,
-            changed=changed,
+            changed=True,
             public_fallback=self.public_fallback.isChecked(),
         )
 
@@ -801,15 +854,32 @@ class PublishDialog(QDialog):
         )
 
     def publish_running(self) -> bool:
-        """Whether the Jobs dock runs a publish from this project to this server:
-        a second one would race it for the same items."""
+        """Whether the Jobs dock runs a publish to this server from this project,
+        or of the same map or data from a copy of it: a second publish would
+        race it for the same items."""
         saved = self._saved()
-        return saved is not None and any(
+        if saved is None:
+            return False
+        server = identity.server_hash(saved.url)
+        keys = self._item_keys(saved)
+        return any(
             run.status == RUNNING
-            and run.server_url == saved.url
-            and not getattr(run.record, "moved", False)
+            and identity.server_hash(run.server_url) == server
+            and (
+                (run.record is not None and not run.record.moved)
+                or bool(run.keys & keys)
+            )
             for run in self.jobs.runs
         )
+
+    def _item_keys(self, saved) -> frozenset:
+        """The map id and manifest keys a publish from this dialog would write."""
+        entry = identity.map_entry(self.project, saved.url)
+        found = {entry.get("manifest_key"), entry.get("map_id")}
+        found.update(self._fresh_keys.get(saved.url, {}).values())
+        for layer in self.layers:
+            found.add(identity.layer_entry(layer, saved.url).get("manifest_key"))
+        return frozenset(key for key in found if key)
 
     def _update_publish(self):
         if not self.sharing_chosen():
@@ -963,7 +1033,7 @@ class PublishDialog(QDialog):
         self.document = document
         # Compared with what the server holds now, not when the dialog opened:
         # another publish, or one whose answer was lost, may have changed it.
-        self._server_sharing = server_sharing(prior)
+        self._map_state = raw_sharing(prior) if self.mode == "map" else None
         self._dataset_states = states
         rows = analyze.connection_checks(document, map_publish=self.mode == "map")
         if any(row.code in ("A080", "A001") for row in rows):
@@ -1021,10 +1091,12 @@ class PublishDialog(QDialog):
         keys, copies = identity.assign_keys(
             self.layers, saved.url, fresh, ignore_stored=as_new
         )
-        sharing = self.sharing()
-        if as_new:
-            # New items get the level shown, whatever the old ones had.
-            sharing.changed = True
+        shown = self.sharing()
+        mine = frozenset(
+            g.get("id")
+            for g in (document.get("me") or {}).get("groups") or ()
+            if isinstance(g, dict)
+        )
         choices = []
         visible = self._tree_visibility()
         for layer in self.layers:
@@ -1093,13 +1165,27 @@ class PublishDialog(QDialog):
             update_intent = None
         else:
             update_intent = intent
+        specs: dict[str, tuple] = {}
         for choice in choices:
             item = exported.get(choice.layer.id())
             if item is None or choice.dataset_id is not None:
                 continue
-            entry_sharing = sharing
-            if not sharing.changed:
-                entry_sharing = self._dataset_sharing(choice, saved, sharing)
+            stored = identity.layer_entry(choice.layer, saved.url)
+            # New items, as new ones too, have no sharing to compare with.
+            dataset_id = stored.get("dataset_id") if choice.published else None
+            specs[choice.key] = (
+                dataset_id,
+                (stored.get("visibility"),),
+                stored.get("sent"),
+            )
+            entry_sharing, kept = item_sharing(
+                self._dataset_states.get(dataset_id) if dataset_id else None,
+                *specs[choice.key][1:],
+                shown,
+                mine,
+            )
+            if kept:
+                rows.append(kept_message(choice.layer.name(), choice.layer.id()))
             entry = dataset_entry(
                 choice,
                 item,
@@ -1118,12 +1204,20 @@ class PublishDialog(QDialog):
             datasets.append(entry)
             uploads.append((entry, item.path))
         map_key = None
+        map_sharing, map_spec = shown, None
         if self.mode == "map":
+            stored_map = identity.map_entry(self.project, saved.url)
             if not as_new:
-                map_key = identity.map_entry(self.project, saved.url).get(
-                    "manifest_key"
-                )
+                map_key = stored_map.get("manifest_key")
+                # Levels nobody would mistake for a change made in GeoLens.
+                map_spec = (stored_map.get("visibility"), self._loaded_level)
             map_key = map_key or fresh.setdefault("", identity.new_key("map"))
+            map_sharing, kept = item_sharing(
+                None if as_new else self._map_state, map_spec or (), None, shown, mine
+            )
+            if kept:
+                rows.append(kept_message(self.name_edit.text() or tr("Map")))
+        map_sharing.public_fallback = shown.public_fallback
         self._analyzed_name = self.name_edit.text()
         result_draft = draft(
             choices,
@@ -1132,7 +1226,7 @@ class PublishDialog(QDialog):
             map_key=map_key,
             name=self._analyzed_name,
             summary=self.summary_edit.toPlainText(),
-            sharing=sharing,
+            sharing=map_sharing,
             styling=self.styling_combo.currentData(),
             client=client_block(self.project, self.plugin_version, Qgis.version()),
             datasets=datasets,
@@ -1163,8 +1257,18 @@ class PublishDialog(QDialog):
             self._finish(rows, choices, map_key, {}, sizes)
             return
         if publish is not None:
+            refresh = sharing_refresh(
+                self.connection.client,
+                self.mode,
+                identity.map_entry(self.project, saved.url),
+                [identity.layer_entry(layer, saved.url) for layer in self.layers],
+                specs,
+                (map_spec or (), as_new) if map_key else None,
+                shown,
+                mine,
+            )
             self._send_publish(
-                saved, choices, map_key, result_draft, uploads, sharing, publish
+                saved, choices, map_key, result_draft, uploads, shown, publish, refresh
             )
             return
         folder, self._export_folder = self._export_folder, None
@@ -1274,16 +1378,10 @@ class PublishDialog(QDialog):
         self.jobs.raise_()
 
     def _send_publish(
-        self, saved, choices, map_key, result_draft, uploads, sharing, publish
+        self, saved, choices, map_key, result_draft, uploads, sharing, publish, refresh
     ):
         manifest = result_draft.manifest
         has_map = bool(manifest.get("maps"))
-        sent = {
-            entry["key"]: {
-                name: entry[name] for name in ("visibility", "groups") if name in entry
-            }
-            for entry in manifest.get("datasets") or ()
-        }
         record = publish_run.Record(
             project=self.project,
             server_url=saved.url,
@@ -1296,7 +1394,7 @@ class PublishDialog(QDialog):
             map_key=map_key if has_map else None,
             map_name=self._analyzed_name,
             map_layers=compare.published_layers(manifest, result_draft.names),
-            sent=sent,
+            manifest=manifest,
             sharing_level=sharing.level,
             sharing_groups=list(sharing.groups or ()),
             as_new=bool(publish.get("as_new")),
@@ -1319,7 +1417,9 @@ class PublishDialog(QDialog):
                 return
             if uri:
                 manifest["maps"][0]["thumbnail"] = uri
-            self._start_publish(saved, manifest, uploads, names, folder, record, title)
+            self._start_publish(
+                saved, manifest, uploads, names, folder, record, title, refresh
+            )
 
         generation = self._generation
         if has_map and self.mode == "map":
@@ -1335,10 +1435,14 @@ class PublishDialog(QDialog):
         else:
             start()
 
-    def _start_publish(self, saved, manifest, uploads, names, folder, record, title):
+    def _start_publish(
+        self, saved, manifest, uploads, names, folder, record, title, refresh
+    ):
         connection = self.connection
         task = publish_run.PublishTask(
-            publish_run.PublishRun(connection.client, manifest, uploads, names),
+            publish_run.PublishRun(
+                connection.client, manifest, uploads, names, refresh=refresh
+            ),
             tr("Publish to GeoLens"),
             folder=folder,
             transport=connection.transport,
@@ -1349,6 +1453,7 @@ class PublishDialog(QDialog):
             client=own_client(connection.client),
             server_url=saved.url,
             record=record,
+            keys=self._item_keys(saved) | {record.map_key, *record.layer_ids} - {None},
         )
         project, url, server = self.project, saved.url, saved.name
 
@@ -1422,36 +1527,6 @@ class PublishDialog(QDialog):
         self.result_tab = self.result_card
         self.tabs.addTab(self.result_tab, tr("Result"))
         self.tabs.setCurrentWidget(self.result_tab)
-
-    def _dataset_sharing(self, choice, saved, sharing: Sharing) -> Sharing:
-        """The sharing a dataset entry sends when the map's sharing is unchanged.
-
-        Each dataset is compared with its own sharing, read just before this
-        publish. Unknown, or left by an earlier publish differing from the
-        level shown, the level shown is sent. Changed in GeoLens since this
-        project last published it, nothing is sent, and GeoLens keeps it.
-        Otherwise the fields the last publish sent are repeated: GeoLens skips
-        an entry identical to the one it last applied.
-        """
-        shown = Sharing(level=sharing.level, groups=sharing.groups, changed=True)
-        entry = identity.layer_entry(choice.layer, saved.url)
-        current = self._dataset_states.get(entry.get("dataset_id") or "")
-        if current is None:
-            return shown
-        visibility, groups = current
-        if entry.get("visibility") != visibility:
-            return sharing
-        level = "private" if visibility == "restricted" else visibility
-        if (level, groups) != (sharing.level, frozenset(sharing.groups or ())):
-            return shown
-        sent = entry.get("sent")
-        if not isinstance(sent, dict) or not sent:
-            return sharing
-        if "groups" in sent and frozenset(sent["groups"] or ()) != groups:
-            return sharing
-        return Sharing(
-            level=sent.get("visibility"), groups=sent.get("groups"), changed=True
-        )
 
     def tags(self) -> list[str]:
         return [tag.strip() for tag in self.tags_edit.text().split(",") if tag.strip()]
@@ -1686,6 +1761,11 @@ class PublishDialog(QDialog):
         try:
             self.project.layersWillBeRemoved.disconnect(self._layers_removed)
         except TypeError:
+            pass
+        # A closed dialog's layers may be deleted; its publishes show in the dock.
+        try:
+            self.jobs.run_finished.disconnect(self._run_finished)
+        except (TypeError, RuntimeError):
             pass
         self._generation += 1
         # Each task still cancels its own uploads as it stops.

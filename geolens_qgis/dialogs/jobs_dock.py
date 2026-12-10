@@ -52,6 +52,8 @@ class Run:
     server_url: str = ""
     # The publish's `Record`, which knows whether its project is still open.
     record: Any = None
+    # The map id and the manifest keys the publish writes.
+    keys: frozenset = frozenset()
     status: str = RUNNING
     progress: float = 0.0
     jobs: dict[str, publish_run.JobState] = field(default_factory=dict)

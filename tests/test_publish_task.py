@@ -16,6 +16,7 @@ from qgis.core import QgsProject  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
+    GROUP,
     MAP_ID,
     SERVER,
     FakeServer,
@@ -1164,3 +1165,148 @@ def test_a_dataset_an_earlier_publish_left_wider_than_the_map_is_narrowed(
     (entry,) = server.manifests[-1]["datasets"]
     assert entry.get("visibility") == "private"
     assert "visibility" not in server.manifests[-1]["maps"][0]
+
+
+def republish_with_dataset(
+    make_dialog, server_state, recorded, sent, map_level="private"
+):
+    """A map at `map_level` whose parks dataset this project last published at
+    `recorded` (sending `sent`), now at `server_state` on the server."""
+    parks = point_layer("parks")
+    identity.record_layer(
+        parks,
+        SERVER,
+        {
+            "manifest_key": "parks-key",
+            "dataset_id": "id-parks-key",
+            "sent": sent,
+            "visibility": recorded,
+        },
+    )
+    identity.record_map(
+        QgsProject.instance(),
+        SERVER,
+        {"manifest_key": "map-key", "map_id": MAP_ID, "visibility": map_level},
+    )
+    server = PublishServer(prior={"id": MAP_ID, "visibility": map_level, "groups": []})
+    server.details["id-parks-key"] = server_state
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    return dialog, server
+
+
+def sent_dataset(server):
+    (entry,) = server.manifests[-1]["datasets"]
+    return {name: entry[name] for name in ("visibility", "groups") if name in entry}
+
+
+def test_data_shared_more_widely_in_geolens_is_narrowed_to_the_level_shown(
+    make_dialog,
+):
+    dialog, server = republish_with_dataset(
+        make_dialog, {"visibility": "internal", "groups": []}, "private", {}
+    )
+    assert dialog.sharing_combo.currentData() == "private"
+    run_analyze(dialog)
+    assert sent_dataset(server)["visibility"] == "private"
+    assert "A056" not in [m.code for m in dialog.messages]
+
+
+def test_data_shared_more_narrowly_in_geolens_is_kept_and_listed(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "private", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+    assert sent_dataset(server) == {}
+    (kept,) = [m for m in dialog.messages if m.code == "A056"]
+    assert kept.message == "Kept narrower sharing set in GeoLens: parks"
+    assert kept.severity == "warning"
+
+
+def test_a_public_level_geolens_fell_back_from_is_not_sent_again(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "public"},
+        map_level="internal",
+    )
+    assert dialog.sharing_combo.currentData() == "internal"
+    run_analyze(dialog)
+    assert sent_dataset(server).get("visibility") != "public"
+
+
+def test_groups_the_publisher_isnt_in_are_kept_when_narrowing(make_dialog):
+    hidden = "f00dfeed-0000-4000-8000-000000000001"
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "restricted", "groups": [{"id": GROUP}, {"id": hidden}]},
+        "restricted",
+        {},
+    )
+    run_analyze(dialog)
+    # Parks staff is unchecked, so it is removed; the hidden group can't be.
+    assert sent_dataset(server) == {"visibility": "private", "groups": [hidden]}
+
+
+def test_a_map_widened_in_geolens_after_the_dialog_opened_is_narrowed(make_dialog):
+    point_layer("parks")
+    identity.record_map(
+        QgsProject.instance(),
+        SERVER,
+        {"manifest_key": "map-key", "map_id": MAP_ID, "visibility": "internal"},
+    )
+    server = PublishServer(prior={"id": MAP_ID, "visibility": "internal", "groups": []})
+    dialog, _ = make_dialog(server)
+    server.prior = {**server.prior, "visibility": "public"}
+    run_analyze(dialog)
+    assert server.manifests[-1]["maps"][0].get("visibility") == "internal"
+
+
+def test_sharing_is_read_again_just_before_the_apply(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+    assert sent_dataset(server) == {"visibility": "internal"}
+
+    def widen():
+        server.details["id-parks-key"] = {"visibility": "public", "groups": []}
+        server.prior = {**server.prior, "visibility": "public"}
+
+    server.on_upload = widen
+    publish(dialog)
+    first = applies(server)[0]
+    assert [d.get("visibility") for d in first["datasets"]] == ["internal"]
+    assert applies(server)[-1]["maps"][0].get("visibility") == "internal"
+
+
+def test_a_copy_of_the_project_cant_publish_the_same_map_meanwhile(make_dialog):
+    first, server = private_map_republish(make_dialog)
+    choose(first, "internal")
+    run_analyze(first)
+    server.stuck.add("job-2")
+    first.publish()
+    wait_for(lambda: first.jobs.runs and first.jobs.runs[0].jobs)
+    first.done(0)
+    # Opening a copy clears this project; the copy holds the same map keys.
+    QgsProject.instance().clear()
+    point_layer("parks")
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    second, _ = make_dialog(server, jobs=first.jobs)
+    choose(second, "internal")
+    run_analyze(second)
+    assert not second.publish_allowed()
+    assert "still running" in second.publish_button.toolTip()
+    server.stuck.clear()
+    wait_for(lambda: first.jobs.runs[0].status != "running")

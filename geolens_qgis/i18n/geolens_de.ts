@@ -632,6 +632,10 @@
         <translation>In GeoLens bearbeitete Darstellung behalten</translation>
     </message>
     <message>
+        <source>Kept narrower sharing set in GeoLens: {item}</source>
+        <translation>In GeoLens festgelegte engere Freigabe beibehalten: {item}</translation>
+    </message>
+    <message>
         <source>Key</source>
         <translation>Schlüssel</translation>
     </message>

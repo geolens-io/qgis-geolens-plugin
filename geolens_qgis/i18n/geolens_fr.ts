@@ -632,6 +632,10 @@
         <translation>Conserver le style modifié dans GeoLens</translation>
     </message>
     <message>
+        <source>Kept narrower sharing set in GeoLens: {item}</source>
+        <translation>Partage plus restreint défini dans GeoLens conservé : {item}</translation>
+    </message>
+    <message>
         <source>Key</source>
         <translation>Clé</translation>
     </message>
