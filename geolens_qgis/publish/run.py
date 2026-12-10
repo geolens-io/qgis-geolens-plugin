@@ -121,12 +121,35 @@ class Record:
     sent: dict[str, dict[str, Any]] = field(default_factory=dict)
     sharing_level: str | None = None
     sharing_groups: list[str] = field(default_factory=list)
+    # Set when the project is cleared, as opening or starting another one
+    # does, so keys aren't written into a project the publish didn't start from.
+    moved: bool = field(default=False, init=False)
+
+    def __post_init__(self):
+        self.project.cleared.connect(self._cleared)
+
+    def _cleared(self):
+        self.moved = True
 
     def _layer(self, layer_id):
         return self.project.mapLayer(layer_id) if layer_id else None
 
     def write(self, outcome: "Outcome") -> None:
+        try:
+            self.project.cleared.disconnect(self._cleared)
+        except (TypeError, RuntimeError):
+            pass
         if not outcome.applied:
+            return
+        if self.moved:
+            link = ((outcome.map or {}).get("links") or {}).get("viewer")
+            text = tr(
+                "Another project was opened while this publish ran, so its keys "
+                "weren't saved to the project it started from."
+            )
+            if outcome.map_written and link:
+                text += " " + tr("The map is at {link}.").format(link=link)
+            outcome.messages.append(analyze.Message("A099", analyze.WARNING, text))
             return
         url = self.server_url
         for dataset in outcome.datasets:

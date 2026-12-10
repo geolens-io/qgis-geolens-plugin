@@ -208,6 +208,10 @@
         <translation>Analizando…</translation>
     </message>
     <message>
+        <source>Another project was opened while this publish ran, so its keys weren't saved to the project it started from.</source>
+        <translation>Se abrió otro proyecto mientras se publicaba, así que sus claves no se guardaron en el proyecto desde el que empezó.</translation>
+    </message>
+    <message>
         <source>Anyone with the link can open it.</source>
         <translation>Cualquiera con el enlace puede abrirlo.</translation>
     </message>
@@ -1250,6 +1254,10 @@
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>La clave se cifra con la contraseña maestra de QGIS y se guarda con la conexión seleccionada. Sin marcar, se mantiene en memoria solo durante esta sesión.</translation>
+    </message>
+    <message>
+        <source>The map is at {link}.</source>
+        <translation>El mapa está en {link}.</translation>
     </message>
     <message>
         <source>The map's styling is replaced with this project's, including edits made in GeoLens.</source>

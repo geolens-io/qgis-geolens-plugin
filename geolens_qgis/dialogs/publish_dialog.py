@@ -1292,9 +1292,8 @@ class PublishDialog(QDialog):
         # dialog has closed.
         def finished(run):
             record.write(run.outcome)
-            run.card = card_for(
-                server, title, run.outcome, identity.map_entry(project, url), names
-            )
+            kept = {} if record.moved else identity.map_entry(project, url)
+            run.card = card_for(server, title, run.outcome, kept, names)
 
         self._publish_task = task
         self._publish_run = run

@@ -797,3 +797,23 @@ def test_a_second_unchanged_publish_repeats_what_the_first_sent(make_dialog):
         publish(dialog)
         (entry,) = applies(server)[before]["datasets"]
         assert entry.get("visibility") == "internal"
+
+
+def test_keys_stay_out_of_a_project_opened_while_publishing(make_dialog):
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    dialog.publish()
+    dock = dialog.jobs
+    wait_for(lambda: dock.runs and dock.runs[0].jobs)
+    QgsProject.instance().clear()
+    server.stuck.clear()
+    settle(dialog)
+    (run,) = dock.runs
+    assert run.outcome.map_written
+    assert identity.map_entry(QgsProject.instance(), SERVER) == {}
+    assert identity.remembered_sharing(QgsProject.instance(), SERVER) == {}
+    assert VIEWER in dock.messages_text(run)

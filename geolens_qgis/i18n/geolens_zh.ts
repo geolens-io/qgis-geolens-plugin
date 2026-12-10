@@ -208,6 +208,10 @@
         <translation>正在分析…</translation>
     </message>
     <message>
+        <source>Another project was opened while this publish ran, so its keys weren't saved to the project it started from.</source>
+        <translation>发布期间打开了另一个项目，因此其键未保存到发布开始时的项目中。</translation>
+    </message>
+    <message>
         <source>Anyone with the link can open it.</source>
         <translation>任何拥有链接的人都可以打开。</translation>
     </message>
@@ -1250,6 +1254,10 @@
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>密钥会用 QGIS 主密码加密，并与所选连接一起保存。不勾选时，它只在本次会话中保留在内存里。</translation>
+    </message>
+    <message>
+        <source>The map is at {link}.</source>
+        <translation>地图位于 {link}。</translation>
     </message>
     <message>
         <source>The map's styling is replaced with this project's, including edits made in GeoLens.</source>
