@@ -18,7 +18,7 @@ except ImportError:
     HAS_REAL_QGIS = False
 
 try:
-    from PyQt6 import QtCore, QtGui, QtNetwork, QtWidgets
+    from PyQt6 import QtCore, QtGui, QtNetwork, QtWidgets, sip
 
     HAS_PYQT6 = True
 except ImportError:  # Qt-independent tests still run without PyQt6 installed.
@@ -47,8 +47,9 @@ def _install_qgis_stub():
     qgis.__path__ = []
     pyqt = types.ModuleType("qgis.PyQt")
     pyqt.__path__ = []
-    sys.modules.update({"qgis": qgis, "qgis.PyQt": pyqt})
+    sys.modules.update({"qgis": qgis, "qgis.PyQt": pyqt, "qgis.PyQt.sip": sip})
     qgis.PyQt = pyqt
+    pyqt.sip = sip
     for name, module in (
         ("QtCore", QtCore),
         ("QtGui", QtGui),

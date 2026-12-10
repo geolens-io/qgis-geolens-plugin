@@ -560,6 +560,10 @@
         <translation>GeoLens n'a pas accepté les identifiants.</translation>
     </message>
     <message>
+        <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
+        <translation>GeoLens n'a pas répondu, le panneau des tâches a donc cessé de vérifier ces tâches. Consultez-les dans GeoLens.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens pour QGIS</translation>
     </message>

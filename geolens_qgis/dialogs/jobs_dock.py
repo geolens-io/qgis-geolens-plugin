@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsTask
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
@@ -106,6 +107,9 @@ class JobsDock(QDockWidget):
         # Tasks the dock started, kept alive until they end.
         self._keep: dict[int, QgsTask] = {}
         self._polling = False
+        self._poll_failures = 0
+        # Jobs with a Cancel or Retry request in flight.
+        self._sending: set[str] = set()
         widget = QWidget()
         layout = QVBoxLayout(widget)
         self.tree = QTreeWidget()
@@ -180,6 +184,9 @@ class JobsDock(QDockWidget):
                     LOG_TAG,
                     Qgis.MessageLevel.Critical,
                 )
+            if sip.isdeleted(self):
+                # The plugin unloaded while the publish ran; its keys are written.
+                return
             self._refresh()
             self._start_polling()
             self.run_finished.emit(run)
@@ -255,8 +262,11 @@ class JobsDock(QDockWidget):
     def _update_buttons(self):
         run, job = self.selected()
         if job is not None:
-            self.cancel_button.setEnabled(not job.ended)
-            self.retry_button.setEnabled(job.status == "failed" and job.can_retry)
+            idle = job.job_id not in self._sending
+            self.cancel_button.setEnabled(idle and not job.ended)
+            self.retry_button.setEnabled(
+                idle and job.status == "failed" and job.can_retry
+            )
         else:
             self.cancel_button.setEnabled(run is not None and run.task is not None)
             self.retry_button.setEnabled(False)
@@ -283,6 +293,10 @@ class JobsDock(QDockWidget):
     def _send(self, run, job, action):
         client = run.client
         job_id = job.job_id
+        if job_id in self._sending:
+            return
+        self._sending.add(job_id)
+        self._update_buttons()
 
         def work():
             if action == "cancel":
@@ -291,6 +305,9 @@ class JobsDock(QDockWidget):
             return client.retry_job(job_id)
 
         def finished(exception, value=None):
+            if sip.isdeleted(self):
+                return
+            self._sending.discard(job_id)
             if exception is not None:
                 text = str(exception) if isinstance(exception, GeoLensError) else ""
                 template = (
@@ -368,9 +385,22 @@ class JobsDock(QDockWidget):
             return found
 
         def finished(exception, value=None):
+            if sip.isdeleted(self):
+                return
             self._polling = False
             if exception is not None:
+                self._poll_failures += 1
+                if self._poll_failures >= publish_run.MAX_POLL_FAILURES:
+                    self.timer.stop()
+                    for run in {id(r): r for r, _job in open_jobs}.values():
+                        run.messages.append(
+                            tr(
+                                "GeoLens didn't answer, so the Jobs panel stopped "
+                                "checking these jobs. See them in GeoLens."
+                            )
+                        )
                 return
+            self._poll_failures = 0
             entries = value[0]
             for _run, job in open_jobs:
                 entry = entries.get(job.job_id)

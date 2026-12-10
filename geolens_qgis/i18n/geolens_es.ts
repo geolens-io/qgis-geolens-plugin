@@ -560,6 +560,10 @@
         <translation>GeoLens no aceptó las credenciales.</translation>
     </message>
     <message>
+        <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
+        <translation>GeoLens no respondió, así que el panel de trabajos dejó de comprobar estos trabajos. Consúltelos en GeoLens.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens para QGIS</translation>
     </message>

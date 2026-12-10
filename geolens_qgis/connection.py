@@ -290,6 +290,15 @@ class GeoLensConnection:
         return datasets
 
 
+def own_client(client: GeoLensClient) -> GeoLensClient:
+    """A client for the same server and key with its own transport, so that
+    cancelling one client's request can't abort the other's."""
+    opener = client._opener
+    if isinstance(opener, QgisTransport):
+        opener = QgisTransport(opener.authcfg)
+    return GeoLensClient(client.base_url, client.api_key, opener)
+
+
 def store_api_key(
     key: str, server_url: str, notify, intro: str, auth_manager=None
 ) -> str:

@@ -37,7 +37,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..client import GeoLensError
-from ..connection import GeoLensConnection
+from ..connection import GeoLensConnection, own_client
 from ..connections import current_connection_name, saved_connections
 from ..i18n import tr
 from ..publish import analyze, compare, identity, thumbnail
@@ -1110,7 +1110,9 @@ class PublishDialog(QDialog):
             self._finish(rows, choices, map_key, {}, sizes)
             return
         if publish is not None:
-            self._send_publish(saved, choices, map_key, result_draft, uploads, sharing)
+            self._send_publish(
+                saved, choices, map_key, result_draft, uploads, sharing, publish
+            )
             return
         folder, self._export_folder = self._export_folder, None
         task = DryRunTask(
@@ -1218,7 +1220,9 @@ class PublishDialog(QDialog):
         self.jobs.show()
         self.jobs.raise_()
 
-    def _send_publish(self, saved, choices, map_key, result_draft, uploads, sharing):
+    def _send_publish(
+        self, saved, choices, map_key, result_draft, uploads, sharing, publish
+    ):
         manifest = result_draft.manifest
         has_map = bool(manifest.get("maps"))
         sent = {
@@ -1242,6 +1246,7 @@ class PublishDialog(QDialog):
             sent=sent,
             sharing_level=sharing.level,
             sharing_groups=list(sharing.groups or ()),
+            as_new=bool(publish.get("as_new")),
         )
         folder, self._export_folder = self._export_folder, None
         names = dict(result_draft.names)
@@ -1285,7 +1290,7 @@ class PublishDialog(QDialog):
             folder=folder,
             transport=connection.transport,
         )
-        run = Run(title=title, server=saved.name, client=connection.client)
+        run = Run(title=title, server=saved.name, client=own_client(connection.client))
         project, url, server = self.project, saved.url, saved.name
 
         # Runs from the Jobs dock, so it writes the keys even after this

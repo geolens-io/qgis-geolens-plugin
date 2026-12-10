@@ -560,6 +560,10 @@
         <translation>GeoLens hat die Anmeldedaten nicht akzeptiert.</translation>
     </message>
     <message>
+        <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
+        <translation>GeoLens hat nicht geantwortet, daher prüft das Auftragsfenster diese Aufträge nicht mehr. Sehen Sie sie in GeoLens an.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens für QGIS</translation>
     </message>

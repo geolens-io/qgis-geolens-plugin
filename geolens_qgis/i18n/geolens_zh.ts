@@ -560,6 +560,10 @@
         <translation>GeoLens 未接受凭据。</translation>
     </message>
     <message>
+        <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
+        <translation>GeoLens 没有响应，因此作业面板已停止检查这些作业。请在 GeoLens 中查看。</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens for QGIS</translation>
     </message>

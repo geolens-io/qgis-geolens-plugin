@@ -121,6 +121,9 @@ class Record:
     sent: dict[str, dict[str, Any]] = field(default_factory=dict)
     sharing_level: str | None = None
     sharing_groups: list[str] = field(default_factory=list)
+    # A publish as new: the project stops naming the earlier map even when the
+    # new one isn't written yet, so the next publish can't replace the old map.
+    as_new: bool = False
     # Set when the project is cleared, as opening or starting another one
     # does, so keys aren't written into a project the publish didn't start from.
     moved: bool = field(default=False, init=False)
@@ -176,6 +179,8 @@ class Record:
             identity.remember_sharing(
                 self.project, url, self.sharing_level, self.sharing_groups
             )
+        if self.as_new and self.map_key and not outcome.map_written:
+            identity.record_map(self.project, url, {})
         if not (outcome.map_written and self.map_key):
             return
         for key, (layer_id, dataset_id) in self.references.items():

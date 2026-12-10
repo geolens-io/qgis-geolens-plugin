@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 from dataclasses import dataclass, field
 
-from qgis.PyQt.QtCore import QUrl
+from qgis.PyQt.QtCore import Qt, QUrl
 from qgis.PyQt.QtGui import QDesktopServices, QGuiApplication
 from qgis.PyQt.QtWidgets import (
     QFormLayout,
@@ -121,6 +121,8 @@ class ResultCard(QWidget):
             self.link_edit = self._link_row(form, tr("Map link:"), card.link, True)
         who = audience(card.visibility, card.groups)
         self.audience_label = QLabel(who)
+        # Group names and notes come from the server or an error: never markup.
+        self.audience_label.setTextFormat(Qt.TextFormat.PlainText)
         self.audience_label.setWordWrap(True)
         if who:
             form.addRow(self.audience_label)
@@ -143,6 +145,7 @@ class ResultCard(QWidget):
                 layout.addWidget(self._item_label(name, link, ""))
         for note in card.notes:
             label = QLabel(note)
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             layout.addWidget(label)
         layout.addStretch(1)

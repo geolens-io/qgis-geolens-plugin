@@ -2,8 +2,10 @@
 
 import json
 import random
+import threading
 import time
 from io import BytesIO
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 
 import pytest
@@ -67,6 +69,9 @@ class PublishServer(FakeServer):
         self.map_visibility = "internal"
         self.dataset_override = None
         self.details: dict[str, dict] = {}
+        self.retries: list[str] = []
+        self.on_retry = None
+        self.status_error = False
 
     def answer(self, manifest):
         datasets = manifest.get("datasets") or []
@@ -154,6 +159,17 @@ class PublishServer(FakeServer):
 
     def __call__(self, request, timeout=0):
         path = urlparse(request.full_url).path
+        if path == "/api/jobs/status/" and self.status_error:
+            raise HTTPError(request.full_url, 503, "", {}, BytesIO(b"{}"))
+        if path.startswith("/api/jobs/") and path.endswith("/retry"):
+            if self.on_retry:
+                self.on_retry()
+            job_id = path.split("/")[3]
+            self.retries.append(job_id)
+            if self.job_status.get(job_id) != "failed":
+                raise HTTPError(request.full_url, 400, "", {}, BytesIO(b"{}"))
+            self.job_status[job_id] = "pending"
+            return BytesIO(json.dumps({"job_id": job_id}).encode())
         if path == "/api/jobs/status/":
             ids = json.loads(request.data)["job_ids"]
             jobs = []
@@ -448,7 +464,7 @@ def test_retry_from_the_dock_queues_a_failed_job(real_qgis, qgis_iface):
     dock.deleteLater()
 
 
-def overwrite_setup(make_dialog, choice):
+def overwrite_setup(make_dialog, choice, stuck=()):
     parks = point_layer("parks")
     published(parks, "parks-key")
     project = QgsProject.instance()
@@ -480,6 +496,7 @@ def overwrite_setup(make_dialog, choice):
     assert "A053" in [m.code for m in dialog.messages]
     # A053 is a warning: it blocks nothing.
     assert dialog.publish_allowed()
+    server.stuck.update(stuck)
     publish(dialog)
     return parks, server, asked
 
@@ -882,3 +899,118 @@ def test_a_cancel_between_uploads_cancels_those_already_sent(make_dialog):
     assert applies(server) == []
     assert identity.layer_entry(parks, SERVER) == {}
     assert identity.layer_entry(lakes, SERVER) == {}
+
+
+def test_publish_as_new_without_a_map_yet_stops_naming_the_old_map(
+    make_dialog, monkeypatch
+):
+    # Otherwise the next publish would replace the old map with the new data.
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0.3)
+    parks, server, _ = overwrite_setup(make_dialog, publish_module.AS_NEW, ["job-2"])
+    (dataset,) = applies(server)[0]["datasets"]
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == dataset["key"]
+    assert identity.map_entry(QgsProject.instance(), SERVER) == {}
+
+
+def test_the_result_card_shows_server_text_as_plain_text(qgis_app):
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtWidgets import QLabel
+
+    from geolens_qgis.dialogs.result_card import Card, ResultCard
+
+    card = Card(
+        server="work",
+        title="Parks",
+        visibility="private",
+        groups=["<b>staff</b>"],
+        notes=["<img src=x> failed"],
+    )
+    widget = ResultCard(card)
+    shown = {label.text(): label.textFormat() for label in widget.findChildren(QLabel)}
+    assert shown["<img src=x> failed"] == Qt.TextFormat.PlainText
+    assert shown[widget.audience_label.text()] == Qt.TextFormat.PlainText
+    assert "<b>staff</b>" in widget.audience_label.text()
+
+
+def test_the_dock_client_has_its_own_transport():
+    from geolens_qgis.connection import QgisTransport, own_client
+
+    from geolens_qgis.client import GeoLensClient
+
+    transport = QgisTransport("cfg1234")
+    client = GeoLensClient(SERVER, "", transport)
+    other = own_client(client)
+    assert other._opener is not transport
+    assert isinstance(other._opener, QgisTransport)
+    assert other._opener.authcfg == "cfg1234"
+    assert (other.base_url, other.api_key) == (client.base_url, client.api_key)
+
+
+def failed_job_dock(qgis_iface, server):
+    from geolens_qgis.client import GeoLensClient
+    from geolens_qgis.dialogs.jobs_dock import Run
+
+    dock = JobsDock(qgis_iface)
+    run = Run(title="Parks", server="work", client=GeoLensClient(SERVER, "", server))
+    run.status = "finished"
+    run.jobs["job-9"] = publish_run.JobState(
+        "job-9", "parks", "parks", status="failed", can_retry=True
+    )
+    dock.runs.append(run)
+    dock._refresh()
+    dock.select(run, "job-9")
+    return dock, run
+
+
+def test_retry_is_sent_once_while_its_request_is_in_flight(real_qgis, qgis_iface):
+    server = PublishServer()
+    server.job_status["job-9"] = "failed"
+    release = threading.Event()
+    server.on_retry = release.wait
+    dock, run = failed_job_dock(qgis_iface, server)
+    dock.retry_selected()
+    assert not dock.retry_button.isEnabled()
+    dock.retry_selected()
+    release.set()
+    wait_for(lambda: not dock._sending)
+    assert server.retries == ["job-9"]
+    assert not any("Couldn't" in m for m in run.messages)
+    dock.cleanup()
+
+
+def test_the_dock_stops_polling_a_server_that_never_answers(real_qgis, qgis_iface):
+    server = PublishServer()
+    server.status_error = True
+    dock, run = failed_job_dock(qgis_iface, server)
+    run.jobs["job-9"].status = "running"
+    dock.timer.setInterval(10)
+    dock._start_polling()
+    wait_for(lambda: not dock.timer.isActive())
+    assert dock._poll_failures == publish_run.MAX_POLL_FAILURES
+    assert any("didn't answer" in m for m in run.messages)
+    dock.cleanup()
+
+
+def test_a_publish_ending_after_the_dock_is_gone_still_writes_its_keys(
+    make_dialog,
+):
+    from qgis.PyQt import sip
+
+    parks = point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    dialog.publish()
+    dock = dialog.jobs
+    wait_for(lambda: dock.runs and dock.runs[0].jobs)
+    task = dialog._publish_task
+    finished = []
+    task.taskCompleted.connect(lambda: finished.append(True))
+    task.taskTerminated.connect(lambda: finished.append(True))
+    sip.delete(dock)
+    server.stuck.clear()
+    wait_for(lambda: finished)
+    QTest.qWait(50)
+    assert identity.layer_entry(parks, SERVER)["manifest_key"]
