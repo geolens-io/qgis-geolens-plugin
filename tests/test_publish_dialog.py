@@ -904,11 +904,22 @@ def test_an_editable_reference_without_a_baseline_asks_for_a_reload(qgis_iface):
         QSettings().remove("geolens")
 
 
-def test_a_multi_layer_summary_goes_to_the_catalog_description(make_dialog):
+def test_a_multi_layer_summary_describes_each_dataset(make_dialog):
     parks, trails = point_layer("parks"), point_layer("trails")
     dialog, server = make_dialog(mode="layer", layers=[parks, trails])
     dialog.summary_edit.setPlainText("City open data")
     run_analyze(dialog)
     manifest = server.manifests[-1]
-    assert manifest["catalog"]["description"] == "City open data"
-    assert all("description" not in d for d in manifest["datasets"])
+    assert "description" not in manifest["catalog"]
+    assert [d["description"] for d in manifest["datasets"]] == ["City open data"] * 2
+
+
+def test_a_whitespace_summary_sends_no_description(make_dialog):
+    parks = point_layer("parks")
+    dialog, server = make_dialog(mode="layer", layers=[parks])
+    dialog.summary_edit.setPlainText("   \n ")
+    run_analyze(dialog)
+    manifest = server.manifests[-1]
+    assert "description" not in manifest["catalog"]
+    assert all(d.get("description") != "" for d in manifest["datasets"])
+    assert "A099" not in codes(dialog)

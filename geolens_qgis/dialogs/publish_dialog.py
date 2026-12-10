@@ -863,7 +863,7 @@ class PublishDialog(QDialog):
                 collection=self.collection(),
                 sharing=self.sharing(),
                 description=(
-                    (self.summary_edit.toPlainText() if len(self.layers) == 1 else "")
+                    self.summary_edit.toPlainText().strip()
                     if self.mode == "layer"
                     else ""
                 ),
