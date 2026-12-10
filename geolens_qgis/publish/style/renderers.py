@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,7 +16,7 @@ from qgis.PyQt.QtCore import Qt
 
 from .loss import LossLog
 from .ramps import HEATMAP_SAMPLES, heatmap_color_expression, nearest_ramp
-from .rules import UNKNOWN, any_of, as_categories, flatten
+from .rules import INTEGER_TYPES, UNKNOWN, any_of, as_categories, flatten
 from .symbols import (
     COLOR_PROPERTY,
     SIZE_PROPERTY,
@@ -32,8 +31,6 @@ FALLBACK_COLOR = "#cccccc"
 DEFAULT_HEATMAP_RAMP = "YlOrRd"
 # A ramp this far (mean channel value, 0-255) from every named ramp is a custom one.
 RAMP_MATCH_TOLERANCE = 6
-# QMetaType ids of the integer field types.
-_INTEGER_TYPES = {2, 3, 4, 5, 32, 33, 35, 36}
 _METHODS = {
     "EqualInterval": "equal_interval",
     "Quantile": "quantile",
@@ -217,7 +214,14 @@ def _categorical(
         for value_color in (value, entry.style.color)
     ]
     color_expression = ["case", ["==", ["get", column], None], fallback]
-    if pairs:
+    if any(isinstance(v, float) and not v.is_integer() for v, _ in listed):
+        # A MapLibre `match` label is a string or an integer, so fractions
+        # need equality tests; null reaches the fallback either way.
+        color_expression = ["case"]
+        for value, entry in listed:
+            color_expression += [["==", ["get", column], value], entry.style.color]
+        color_expression.append(fallback)
+    elif pairs:
         subject = ["get", column]
         if booleans:
             subject = ["to-string", subject]
@@ -276,7 +280,7 @@ def _category_filter(column, listed, other, booleans) -> list | None:
 
 def _is_integer_field(layer, name: str) -> bool:
     kind = layer.fields().field(name).type()
-    return getattr(kind, "value", kind) in _INTEGER_TYPES
+    return getattr(kind, "value", kind) in INTEGER_TYPES
 
 
 def _shift_breaks(
@@ -539,13 +543,28 @@ def _rule_based(layer, renderer, losses: LossLog) -> RenderedStyle:
         losses.add(
             "rule_style", _rule_path(path), f"filter not representable: {reason}"
         )
+    for path, note in flat.approximations.items():
+        losses.add("rule_style", _rule_path(path), note)
+    for path in flat.never_visible:
+        losses.add(
+            "rule_style",
+            _rule_path(path),
+            "zoom range outside its parents' or the layer's: never drawn",
+        )
     if not flat.leaves:
-        return _unsupported(renderer, losses, "RuleRenderer without symbols")
+        if _first_symbol(renderer) is None:
+            return _unsupported(renderer, losses, "RuleRenderer without symbols")
+        detail = (
+            "no rule is drawn at any zoom"
+            if flat.never_visible
+            else "every rule is switched off"
+        )
+        return _hidden(renderer, losses, f"{detail}: nothing is drawn")
     scales = {leaf.scale for leaf in flat.leaves}
     shared = len(scales) == 1
     if not shared:
         for leaf in flat.leaves:
-            if leaf.scale != (0.0, 0.0):
+            if leaf.scale != flat.base:
                 losses.add(
                     "rule_style",
                     _rule_path(leaf.path),
@@ -555,6 +574,8 @@ def _rule_based(layer, renderer, losses: LossLog) -> RenderedStyle:
     reasons = [] if categories else [reason]
     if not shared:
         reasons.append("rules with their own zoom ranges")
+    if flat.never_visible:
+        reasons.append("rules no zoom shows")
     if flat.problems:
         reasons.append("filters that can't be translated")
     result = None
@@ -571,6 +592,13 @@ def _rule_based(layer, renderer, losses: LossLog) -> RenderedStyle:
     if shared:
         result.scale_range = scales.pop()
     return result
+
+
+def _hidden(renderer, losses: LossLog, detail: str) -> RenderedStyle:
+    """Draw nothing, as QGIS does, and say why."""
+    losses.add("rule_style", "renderer", detail)
+    style = hidden_style(symbol_kind(_first_symbol(renderer)))
+    return RenderedStyle(dict(style.paint), filter=["any"])
 
 
 def _rule_categories(categories, losses: LossLog) -> RenderedStyle | None:
@@ -640,7 +668,7 @@ def _rule_case(renderer, flat, losses: LossLog, reasons: list[str]) -> RenderedS
         if style.color is not None and leaf.when is not False:
             drawn.append((leaf, style))
     if not drawn:
-        return _unsupported(None, losses, "RuleRenderer draws nothing")
+        return _hidden(renderer, losses, "no rule's symbol draws anything")
     lead = drawn[0][1]
     result = _base(lead)
     if any(style.fixed(True) != lead.fixed(True) for _, style in drawn[1:]):
@@ -648,6 +676,13 @@ def _rule_case(renderer, flat, losses: LossLog, reasons: list[str]) -> RenderedS
     # A top-level ELSE rule draws exactly the features no sibling matched, so
     # it is the colour of every feature the other arms leave.
     plain_root = root.symbol() is None and not root.filterExpression().strip()
+    top_elses = [
+        leaf.path for leaf, _ in drawn if leaf.depth == 1 and leaf.rule.isElse()
+    ]
+    # Children of an ELSE rule draw over it, so it is then an ordinary arm.
+    plain_root = plain_root and not any(
+        leaf.path.startswith(f"{path}.") for leaf, _ in drawn for path in top_elses
+    )
     elses, arms, unknown = [], [], []
     for leaf, style in drawn:
         if plain_root and leaf.depth == 1 and leaf.rule.isElse():
@@ -665,10 +700,11 @@ def _rule_case(renderer, flat, losses: LossLog, reasons: list[str]) -> RenderedS
     if _single_column_equalities(conditions):
         # Equalities on one field don't overlap, so the arms keep the rule order;
         # the last rule for a value is the one drawn on top.
-        colors: dict[str, tuple[Any, str]] = {}
+        colors: dict[Any, tuple[Any, str]] = {}
         for when, color in arms:
-            # Reassigning a key keeps its first place.
-            colors[json.dumps(when)] = (when, color)
+            # Reassigning a key keeps its first place; 20 and 20.0 are one key,
+            # as they are one value to MapLibre.
+            colors[when[2]] = (colors.get(when[2], (when,))[0], color)
         arms = list(colors.values())
     elif arms:
         arms = arms[::-1]

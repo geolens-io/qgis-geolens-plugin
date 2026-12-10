@@ -8,7 +8,8 @@ so `NOT` and ELSE rules keep their NULL behaviour.
 Every matching rule draws, a later one on top of an earlier one; an ELSE rule
 draws when none of its non-ELSE siblings matched. A switched-off rule still
 counts as matched, and a rule without a symbol counts as matched only when
-one of its children does.
+one of its children does. Scale ranges decide only what draws: a rule out of
+scale still counts as matched.
 """
 
 from __future__ import annotations
@@ -21,9 +22,10 @@ from typing import Any
 from qgis.core import QgsExpression
 
 _NUMBER = re.compile(r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*", re.ASCII)
-# QMetaType ids of the string and boolean field types.
+# QMetaType ids of the string, boolean and integer field types.
 _STRING_TYPE = 10
 _BOOL_TYPE = 1
+INTEGER_TYPES = {2, 3, 4, 5, 32, 33, 35, 36}
 # Operators that compare a field with a value, and their negations.
 _COMPARISONS = {
     "boEQ": ("==", "!="),
@@ -127,9 +129,12 @@ class _Translator:
 
     def __init__(self, layer):
         self.fields = layer.fields()
+        # What the last filter translated only approximately.
+        self.notes: list[str] = []
 
     def conditions(self, text: str) -> tuple[Any, Any]:
         """Return the conditions under which a filter is true and false."""
+        self.notes = []
         if not text.strip():
             return True, False
         expression = QgsExpression(text)
@@ -185,6 +190,8 @@ class _Translator:
                 return ["!=", get, None], ["==", get, None]
             return False, False
         value = self._coerce(column, value, op, node)
+        if op in ("boEQ", "boNE", "boIs", "boIsNot"):
+            self._note_decimal(column)
         if op in ("boIs", "boIsNot"):
             # IS compares like = but treats NULL as a value, so it never yields NULL.
             same, different = ["==", get, value], ["!=", get, value]
@@ -212,10 +219,22 @@ class _Translator:
             if value is None:
                 raise NotRepresentable(f"NULL in the list of {node.dump()}")
             values.append(self._coerce(column, value, "boEQ", node))
+        self._note_decimal(column)
         get = ["get", column]
         listed = ["in", get, ["literal", values]]
         unlisted = all_of(["!=", get, None], ["!", listed])
         return (unlisted, listed) if node.isNotIn() else (listed, unlisted)
+
+    def _note_decimal(self, column: str) -> None:
+        """Note equality on a decimal field: QGIS allows a rounding tolerance."""
+        field = self.fields.field(column)
+        kind = field.type()
+        if field.isNumeric() and getattr(kind, "value", kind) not in INTEGER_TYPES:
+            note = (
+                f"equality on decimal field {column} is exact, without QGIS's tolerance"
+            )
+            if note not in self.notes:
+                self.notes.append(note)
 
     def _column(self, node, whole) -> str:
         if type(node).__name__ != "QgsExpressionNodeColumnRef":
@@ -276,15 +295,26 @@ class Flattened:
     leaves: list[Leaf] = field(default_factory=list)
     # The paths of rules whose own filter couldn't be translated, with the reason.
     problems: dict[str, str] = field(default_factory=dict)
+    # The paths of rules whose filter translated only approximately, with why.
+    approximations: dict[str, str] = field(default_factory=dict)
+    # The paths of rules with a symbol that no scale shows.
+    never_visible: list[str] = field(default_factory=list)
+    # The layer's own scale range, which every leaf's range lies within.
+    base: tuple[float, float] = (0.0, 0.0)
 
 
-def _narrow(outer: tuple[float, float], rule) -> tuple[float, float]:
-    """Intersect a parent's scale range with a rule's; 0 is no limit."""
-    if not rule.dependsOnScale():
-        return outer
-    low = [s for s in (outer[0], rule.minimumScale()) if s > 0]
-    high = [s for s in (outer[1], rule.maximumScale()) if s > 0]
-    return (min(low) if low else 0.0, max(high) if high else 0.0)
+def _narrow(outer, minimum: float, maximum: float):
+    """Intersect a scale range with another; 0 is no limit, None no scale at all.
+
+    A range shows scales from its maximum denominator (most zoomed in) to its
+    minimum (most zoomed out).
+    """
+    if outer is None:
+        return None
+    low = [s for s in (outer[0], minimum) if s > 0]
+    high = [s for s in (outer[1], maximum) if s > 0]
+    result = (min(low) if low else 0.0, max(high) if high else 0.0)
+    return None if 0 < result[0] < result[1] else result
 
 
 class _Flattener:
@@ -301,10 +331,13 @@ class _Flattener:
 
     def own(self, rule, path: str):
         try:
-            return self.translator.conditions(rule.filterExpression())[0]
+            condition = self.translator.conditions(rule.filterExpression())[0]
         except NotRepresentable as error:
             self.result.problems[path] = str(error)
             return UNKNOWN
+        if self.translator.notes:
+            self.result.approximations[path] = "; ".join(self.translator.notes)
+        return condition
 
     def visit(
         self, rule, path: str, outer, condition, depth: int, scale, needed=False
@@ -314,9 +347,12 @@ class _Flattener:
         The result is relative to the parent having matched, and complete only
         when `needed`, that is when an ELSE rule depends on it.
         """
-        scale = _narrow(scale, rule)
+        if rule.dependsOnScale():
+            scale = _narrow(scale, rule.minimumScale(), rule.maximumScale())
         matched = all_of(outer, condition)
-        if rule.symbol() is not None:
+        if rule.symbol() is not None and scale is None:
+            self.result.never_visible.append(path)
+        elif rule.symbol() is not None:
             self.result.leaves.append(Leaf(rule, path, matched, depth, scale))
         children = rule.children()
         has_else = any(child.isElse() and child.active() for child in children)
@@ -372,8 +408,12 @@ def flatten(renderer, layer) -> Flattened:
     children, so a later leaf covers an earlier one.
     """
     walker = _Flattener(layer)
+    base = (0.0, 0.0)
+    if layer.hasScaleBasedVisibility():
+        base = _narrow(base, layer.minimumScale(), layer.maximumScale()) or base
+    walker.result.base = base
     root = renderer.rootRule()
-    walker.visit(root, "", True, walker.own(root, "rules"), 0, (0.0, 0.0))
+    walker.visit(root, "", True, walker.own(root, "rules"), 0, base)
     return walker.result
 
 

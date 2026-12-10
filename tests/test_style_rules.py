@@ -107,6 +107,9 @@ def evaluate(expression, properties):
     if op == "match":
         subject = value[0]()
         for label, output in zip(args[1:-1:2], args[2:-1:2]):
+            # MapLibre refuses any label but a string or an integer.
+            for item in label if isinstance(label, list) else [label]:
+                assert isinstance(item, str) or float(item).is_integer(), label
             if subject in (label if isinstance(label, list) else [label]):
                 return output
         return args[-1]
@@ -436,6 +439,121 @@ def test_a_conversion_leaves_no_cycle_holding_rules():
     assert [item["kind"] for item in losses] == ["rule_style"]
     assert "Rule" not in kept
     assert "Leaf" not in kept
+
+
+def test_a_fractional_value_is_an_equality_test_not_a_match_label():
+    layer = make_layer("Point", (("value", "d"),))
+    root = QgsRuleBasedRenderer.Rule(None)
+    rule(root, '"value" = 1.5', RED)
+    rule(root, '"value" = 2', BLUE)
+    rule(root, "ELSE", GREEN)
+    layer.setRenderer(QgsRuleBasedRenderer(root))
+    entry, losses = convert(layer)
+    assert entry["style_config"]["mode"] == "categorical"
+    color = entry["paint"]["circle-color"]
+    assert color == [
+        "case",
+        ["==", ["get", "value"], 1.5],
+        RED,
+        ["==", ["get", "value"], 2],
+        BLUE,
+        GREEN,
+    ]
+    for value, expected in ((1.5, RED), (2.0, BLUE), (3.25, GREEN), (None, GREEN)):
+        assert evaluate(color, {"value": value}) == expected
+    exact = "equality on decimal field value is exact, without QGIS's tolerance"
+    assert losses == [
+        loss("rule_style", "renderer.rules[0]", exact),
+        loss("rule_style", "renderer.rules[1]", exact),
+    ]
+    assert analyze_code(losses[0]["kind"], losses[0]["path"]) == "A060"
+
+
+def test_a_negated_equality_on_a_decimal_field_is_reported():
+    layer = make_layer("Point", (("value", "d"),))
+    root = QgsRuleBasedRenderer.Rule(None)
+    rule(root, 'NOT "value" = 1', RED)
+    layer.setRenderer(QgsRuleBasedRenderer(root))
+    _, losses = convert(layer)
+    assert (
+        loss(
+            "rule_style",
+            "renderer.rules[0]",
+            "equality on decimal field value is exact, without QGIS's tolerance",
+        )
+        in losses
+    )
+
+
+def test_rules_that_are_all_switched_off_draw_nothing():
+    entry, losses = assert_draws_like_qgis(
+        lambda root: rule(root, "\"kind\" = 'a'", RED, active=False)
+    )
+    assert entry["filter"] == ["any"]
+    assert RED not in str(entry["paint"])
+    assert losses == [
+        loss("rule_style", "renderer", "every rule is switched off: nothing is drawn")
+    ]
+
+
+def test_children_of_an_else_rule_draw_over_it_and_under_a_later_else():
+    def build(root):
+        first = rule(root, "ELSE", GREEN)
+        rule(first, "", RED)
+        rule(root, "ELSE", BLUE)
+
+    assert_draws_like_qgis(build)
+
+
+def test_the_later_rule_wins_for_one_number_written_two_ways():
+    entry, _ = assert_draws_like_qgis(
+        lambda root: (
+            rule(root, '"value" = 20', RED),
+            rule(root, '"value" = 20.0', BLUE),
+            rule(root, "ELSE", GREEN),
+            rule(root, "ELSE", GOLD),
+        )
+    )
+    assert entry["paint"]["circle-color"][1:3] == [["==", ["get", "value"], 20], BLUE]
+
+
+def test_a_rule_no_zoom_shows_is_not_drawn():
+    def build(root):
+        group = rule(root, "", scales=(50000, 20000))
+        rule(group, "\"kind\" = 'a'", RED, scales=(5000, 1000))
+        rule(root, "\"kind\" = 'b'", BLUE)
+
+    entry, losses = assert_draws_like_qgis(build)
+    assert RED not in str(entry["paint"])
+    assert (
+        loss(
+            "rule_style",
+            "renderer.rules[0].rules[0]",
+            "zoom range outside its parents' or the layer's: never drawn",
+        )
+        in losses
+    )
+    assert not [item for item in losses if "zoom range dropped" in item["detail"]]
+
+
+def test_a_rule_range_outside_the_layer_range_draws_nothing():
+    layer = rule_layer(lambda root: rule(root, "", RED, scales=(50000, 20000)))
+    layer.setScaleBasedVisibility(True)
+    layer.setMinimumScale(5000)
+    layer.setMaximumScale(1000)
+    entry, losses = convert(layer)
+    assert entry["filter"] == ["any"]
+    assert entry["min_zoom"] <= entry["max_zoom"]
+    assert losses == [
+        loss(
+            "rule_style",
+            "renderer.rules[0]",
+            "zoom range outside its parents' or the layer's: never drawn",
+        ),
+        loss(
+            "rule_style", "renderer", "no rule is drawn at any zoom: nothing is drawn"
+        ),
+    ]
 
 
 # The filter translator, against QGIS's own evaluation
