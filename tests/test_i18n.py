@@ -38,7 +38,12 @@ def _texts(plugin):
 def test_menu_text_is_translated_for_a_language_with_a_catalog(plugin, monkeypatch):
     monkeypatch.setattr(plugin_module, "user_language", lambda: "es")
     plugin.initGui()
-    assert _texts(plugin) == ["Catálogo de GeoLens", "Acerca de GeoLens"]
+    assert _texts(plugin) == [
+        "Catálogo de GeoLens",
+        "Compartir como mapa web…",
+        "Compartir como capa web…",
+        "Acerca de GeoLens",
+    ]
     assert plugin.translator is not None
     plugin.unload()
     assert plugin.translator is None
@@ -50,14 +55,24 @@ def test_unload_restores_the_source_language(plugin, monkeypatch):
     plugin.unload()
     monkeypatch.setattr(plugin_module, "user_language", lambda: "xx")
     plugin.initGui()
-    assert _texts(plugin) == ["GeoLens Catalog", "About GeoLens"]
+    assert _texts(plugin) == [
+        "GeoLens Catalog",
+        "Share as Web Map…",
+        "Share as Web Layer…",
+        "About GeoLens",
+    ]
 
 
 def test_no_translator_for_an_unknown_language(plugin, monkeypatch):
     monkeypatch.setattr(plugin_module, "user_language", lambda: "xx")
     plugin.initGui()
     assert plugin.translator is None
-    assert _texts(plugin) == ["GeoLens Catalog", "About GeoLens"]
+    assert _texts(plugin) == [
+        "GeoLens Catalog",
+        "Share as Web Map…",
+        "Share as Web Layer…",
+        "About GeoLens",
+    ]
 
 
 def test_about_box_shows_the_version_and_links(plugin, monkeypatch):

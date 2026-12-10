@@ -11,6 +11,7 @@ from geolens_qgis.client import (
     refresh_delay_seconds,
     same_origin,
     same_server,
+    server_identity,
 )
 
 
@@ -201,6 +202,12 @@ class ClientTests(unittest.TestCase):
                 self.assertFalse(same_origin("https://gis.example.org", other))
         self.assertFalse(same_origin("", ""))
         self.assertFalse(same_server("https://[::1", "https://[::1"))
+
+    def test_ipv6_hosts_and_ports_do_not_collapse_into_one_identity(self):
+        self.assertNotEqual(
+            server_identity("http://[::1]:8080"), server_identity("http://[::1:8080]")
+        )
+        self.assertEqual(server_identity("http://[::1]:8080"), "http://[::1]:8080")
 
     def test_parses_tile_scopes(self):
         self.assertEqual(parse_tile_scope("roads:p3"), ("roads", "3"))

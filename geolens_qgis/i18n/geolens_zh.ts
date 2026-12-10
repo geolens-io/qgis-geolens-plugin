@@ -4,6 +4,42 @@
 <context>
     <name>GeoLens</name>
     <message>
+        <source>&amp;Analyze</source>
+        <translation>分析(&amp;A)</translation>
+    </message>
+    <message>
+        <source>&amp;Cancel Analyze</source>
+        <translation>取消分析(&amp;C)</translation>
+    </message>
+    <message>
+        <source>&amp;Groups:</source>
+        <translation>组(&amp;G)：</translation>
+    </message>
+    <message>
+        <source>&amp;Name:</source>
+        <translation>名称(&amp;N)：</translation>
+    </message>
+    <message>
+        <source>&amp;Publish</source>
+        <translation>发布(&amp;P)</translation>
+    </message>
+    <message>
+        <source>&amp;Run fix</source>
+        <translation>执行修复(&amp;R)</translation>
+    </message>
+    <message>
+        <source>&amp;Server:</source>
+        <translation>服务器(&amp;S)：</translation>
+    </message>
+    <message>
+        <source>&amp;Tags:</source>
+        <translation>标签(&amp;T)：</translation>
+    </message>
+    <message>
+        <source>A Publish API key can't make anything public.</source>
+        <translation>发布范围的 API 密钥不能将任何内容设为公开。</translation>
+    </message>
+    <message>
         <source>A QGIS authentication configuration that sends X-Api-Key, saved for this server. Leave it empty for anonymous access.</source>
         <translation>为此服务器保存的、发送 X-Api-Key 的 QGIS 认证配置。留空则匿名访问。</translation>
     </message>
@@ -36,6 +72,10 @@
         <translation>关于 GeoLens QGIS 插件</translation>
     </message>
     <message>
+        <source>Action</source>
+        <translation>操作</translation>
+    </message>
+    <message>
         <source>Add Features (Editable)</source>
         <translation>添加要素（可编辑）</translation>
     </message>
@@ -52,6 +92,10 @@
         <translation>添加 GeoLens 连接</translation>
     </message>
     <message>
+        <source>Add a GeoLens connection in the GeoLens panel first.</source>
+        <translation>请先在 GeoLens 面板中添加 GeoLens 连接。</translation>
+    </message>
+    <message>
         <source>Add a public GeoLens server as an anonymous connection</source>
         <translation>将公共 GeoLens 服务器添加为匿名连接</translation>
     </message>
@@ -66,6 +110,14 @@
     <message>
         <source>Add features downloads only what is visible on the map canvas.</source>
         <translation>“添加要素”只会下载地图画布上可见的部分。</translation>
+    </message>
+    <message>
+        <source>Add or enable a layer</source>
+        <translation>添加或启用图层</translation>
+    </message>
+    <message>
+        <source>Add the dataset again with Add features</source>
+        <translation>请使用“添加要素”重新添加该数据集</translation>
     </message>
     <message>
         <source>Add the selected dataset to the map as a tile layer.</source>
@@ -120,6 +172,26 @@
         <translation>旧版 GeoLens 保存的 API 密钥没有记录所属服务器，因此不会自动填入。请为对应的服务器重新粘贴。</translation>
     </message>
     <message>
+        <source>Analyze messages</source>
+        <translation>分析消息</translation>
+    </message>
+    <message>
+        <source>Analyze progress</source>
+        <translation>分析进度</translation>
+    </message>
+    <message>
+        <source>Analyze was cancelled.</source>
+        <translation>分析已取消。</translation>
+    </message>
+    <message>
+        <source>Analyzing…</source>
+        <translation>正在分析…</translation>
+    </message>
+    <message>
+        <source>Ask an admin</source>
+        <translation>请联系管理员</translation>
+    </message>
+    <message>
         <source>Authentication</source>
         <translation>认证</translation>
     </message>
@@ -144,16 +216,64 @@
         <translation>浏览、可视化和编辑托管在 GeoLens 服务器上的数据集。</translation>
     </message>
     <message>
+        <source>C&amp;ollection:</source>
+        <translation>集合(&amp;O)：</translation>
+    </message>
+    <message>
+        <source>Cancel Analyze</source>
+        <translation>取消分析</translation>
+    </message>
+    <message>
+        <source>Change the renderer, or accept</source>
+        <translation>更改渲染器，或接受</translation>
+    </message>
+    <message>
+        <source>Check a publish with GeoLens</source>
+        <translation>使用 GeoLens 检查发布</translation>
+    </message>
+    <message>
+        <source>Check what would be published. The files uploaded for the check are removed afterwards.</source>
+        <translation>检查将要发布的内容。为检查而上传的文件随后会被删除。</translation>
+    </message>
+    <message>
         <source>Choose a GeoLens connection, or add one with New.</source>
         <translation>选择一个 GeoLens 连接，或用“新建”添加一个。</translation>
+    </message>
+    <message>
+        <source>Choose who can open it</source>
+        <translation>选择谁可以打开</translation>
+    </message>
+    <message>
+        <source>Choose who can open it under Sharing level first.</source>
+        <translation>请先在“共享级别”中选择谁可以打开。</translation>
     </message>
     <message>
         <source>Click OK again to save the connection without it.</source>
         <translation>再次点击“确定”即可在不含它的情况下保存连接。</translation>
     </message>
     <message>
+        <source>Close</source>
+        <translation>关闭</translation>
+    </message>
+    <message>
+        <source>Code</source>
+        <translation>代码</translation>
+    </message>
+    <message>
+        <source>Comma-separated</source>
+        <translation>以逗号分隔</translation>
+    </message>
+    <message>
         <source>Commit the QGIS layer edits before synchronizing.</source>
         <translation>请先提交 QGIS 图层的编辑，再进行同步。</translation>
+    </message>
+    <message>
+        <source>Compare</source>
+        <translation>对比</translation>
+    </message>
+    <message>
+        <source>Configuration</source>
+        <translation>配置</translation>
     </message>
     <message>
         <source>Connect</source>
@@ -164,8 +284,16 @@
         <translation>连接到 GeoLens 服务器以浏览其数据集。</translation>
     </message>
     <message>
+        <source>Connect to list the groups you can share with.</source>
+        <translation>连接后可列出您可以共享的组。</translation>
+    </message>
+    <message>
         <source>Connect to the selected GeoLens server</source>
         <translation>连接到所选的 GeoLens 服务器</translation>
+    </message>
+    <message>
+        <source>Connect with an API key</source>
+        <translation>使用 API 密钥连接</translation>
     </message>
     <message>
         <source>Connected to {server}.</source>
@@ -192,8 +320,16 @@
         <translation>连接：{name}</translation>
     </message>
     <message>
+        <source>Content</source>
+        <translation>内容</translation>
+    </message>
+    <message>
         <source>Couldn't reach the server. Check the address and your connection.</source>
         <translation>无法连接到服务器。请检查地址和网络连接。</translation>
+    </message>
+    <message>
+        <source>Create a key with the Publish scope in Settings &gt; API keys</source>
+        <translation>在“设置 &gt; API 密钥”中创建具有发布范围的密钥</translation>
     </message>
     <message>
         <source>Datasets</source>
@@ -256,6 +392,30 @@
         <translation>请输入服务器的 HTTP(S) 地址。</translation>
     </message>
     <message>
+        <source>Error</source>
+        <translation>错误</translation>
+    </message>
+    <message>
+        <source>Errors: {errors}. Warnings: {warnings}. Information: {infos}.</source>
+        <translation>错误：{errors}。警告：{warnings}。信息：{infos}。</translation>
+    </message>
+    <message>
+        <source>Everyone (public)</source>
+        <translation>所有人（公开）</translation>
+    </message>
+    <message>
+        <source>Export layers for GeoLens</source>
+        <translation>为 GeoLens 导出图层</translation>
+    </message>
+    <message>
+        <source>Exporting layers…</source>
+        <translation>正在导出图层…</translation>
+    </message>
+    <message>
+        <source>Feature editing on the server:</source>
+        <translation>服务器上的要素编辑：</translation>
+    </message>
+    <message>
         <source>Feature limit</source>
         <translation>要素上限</translation>
     </message>
@@ -268,12 +428,32 @@
         <translation>按类型筛选</translation>
     </message>
     <message>
+        <source>Filter features, simplify, or ask the admin</source>
+        <translation>筛选要素、简化，或联系管理员</translation>
+    </message>
+    <message>
         <source>Find out how to run your own GeoLens server.</source>
         <translation>了解如何运行自己的 GeoLens 服务器。</translation>
     </message>
     <message>
+        <source>Fix</source>
+        <translation>修复</translation>
+    </message>
+    <message>
+        <source>Fix the errors Analyze found first.</source>
+        <translation>请先修复分析发现的错误。</translation>
+    </message>
+    <message>
+        <source>General</source>
+        <translation>常规</translation>
+    </message>
+    <message>
         <source>GeoLens Catalog</source>
         <translation>GeoLens 目录</translation>
+    </message>
+    <message>
+        <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
+        <translation>GeoLens 无法确认此图层的编辑已同步，因此不会将其作为引用发布。</translation>
     </message>
     <message>
         <source>GeoLens connection</source>
@@ -292,6 +472,10 @@
         <translation>GeoLens 数据集页面</translation>
     </message>
     <message>
+        <source>GeoLens didn't accept the credentials.</source>
+        <translation>GeoLens 未接受凭据。</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens for QGIS</translation>
     </message>
@@ -300,20 +484,80 @@
         <translation>GeoLens 将请求重定向到了 {target}。请相应更新服务器地址。</translation>
     </message>
     <message>
+        <source>GeoLens refused the map.</source>
+        <translation>GeoLens 拒绝了该地图。</translation>
+    </message>
+    <message>
         <source>GeoLens returned a catalog QGIS can't list: {error}</source>
         <translation>GeoLens 返回了 QGIS 无法列出的目录：{error}</translation>
+    </message>
+    <message>
+        <source>GeoLens takes at most 100 datasets and 200 map layers in one publish.</source>
+        <translation>GeoLens 一次发布最多接受 100 个数据集和 200 个地图图层。</translation>
     </message>
     <message>
         <source>Help</source>
         <translation>帮助</translation>
     </message>
     <message>
+        <source>If Everyone is refused, use Organization</source>
+        <translation>如果“所有人”被拒绝，则使用“组织”</translation>
+    </message>
+    <message>
+        <source>Include in map</source>
+        <translation>包含在地图中</translation>
+    </message>
+    <message>
+        <source>Include in map: {layer}</source>
+        <translation>包含在地图中：{layer}</translation>
+    </message>
+    <message>
+        <source>Information</source>
+        <translation>信息</translation>
+    </message>
+    <message>
+        <source>Item</source>
+        <translation>项目</translation>
+    </message>
+    <message>
+        <source>Keep styling edited in GeoLens</source>
+        <translation>保留在 GeoLens 中编辑的样式</translation>
+    </message>
+    <message>
+        <source>Key</source>
+        <translation>键</translation>
+    </message>
+    <message>
+        <source>Layer</source>
+        <translation>图层</translation>
+    </message>
+    <message>
+        <source>Layers to share</source>
+        <translation>要共享的图层</translation>
+    </message>
+    <message>
         <source>Line layer</source>
         <translation>线图层</translation>
     </message>
     <message>
+        <source>Loaded from this GeoLens, so the map references its dataset and nothing is uploaded.</source>
+        <translation>从此 GeoLens 加载，因此地图引用其数据集，不会上传任何内容。</translation>
+    </message>
+    <message>
         <source>Loading a dataset preview</source>
         <translation>正在加载数据集预览</translation>
+    </message>
+    <message>
+        <source>Map</source>
+        <translation>地图</translation>
+    </message>
+    <message>
+        <source>Message</source>
+        <translation>消息</translation>
+    </message>
+    <message>
+        <source>Messages</source>
+        <translation>消息</translation>
     </message>
     <message>
         <source>Metadata</source>
@@ -372,6 +616,26 @@
         <translation>未连接。</translation>
     </message>
     <message>
+        <source>Not connected. Choose or add a GeoLens connection.</source>
+        <translation>未连接。请选择或添加 GeoLens 连接。</translation>
+    </message>
+    <message>
+        <source>Not connected. Publishing needs an API key or a QGIS authentication configuration.</source>
+        <translation>未连接。发布需要 API 密钥或 QGIS 身份验证配置。</translation>
+    </message>
+    <message>
+        <source>Nothing to publish: every layer is skipped or empty.</source>
+        <translation>没有可发布的内容：所有图层都被跳过或为空。</translation>
+    </message>
+    <message>
+        <source>Off</source>
+        <translation>关闭</translation>
+    </message>
+    <message>
+        <source>On</source>
+        <translation>开启</translation>
+    </message>
+    <message>
         <source>Only features in the current map extent</source>
         <translation>仅限当前地图范围内的要素</translation>
     </message>
@@ -408,6 +672,14 @@
         <translation>对列表中的数据集排序。</translation>
     </message>
     <message>
+        <source>Organization</source>
+        <translation>组织</translation>
+    </message>
+    <message>
+        <source>Owner (only you)</source>
+        <translation>所有者（仅您）</translation>
+    </message>
+    <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>粘贴 GeoLens API 密钥，将其保存到此服务器的 QGIS 认证数据库中。密钥会用 QGIS 主密码加密。</translation>
     </message>
@@ -424,6 +696,30 @@
         <translation>在数据集上按 Enter 键，即可将其作为瓦片添加到地图。</translation>
     </message>
     <message>
+        <source>Print layouts have no GeoLens equivalent and aren't published.</source>
+        <translation>打印布局在 GeoLens 中没有对应项，不会发布。</translation>
+    </message>
+    <message>
+        <source>Publish fewer layers, or split into several maps</source>
+        <translation>发布更少的图层，或拆分为多个地图</translation>
+    </message>
+    <message>
+        <source>Publish the selected layers to GeoLens</source>
+        <translation>将所选图层发布到 GeoLens</translation>
+    </message>
+    <message>
+        <source>Publish this project's layers and a map to GeoLens</source>
+        <translation>将此项目的图层和一个地图发布到 GeoLens</translation>
+    </message>
+    <message>
+        <source>Publishing a map needs the edit_metadata permission.</source>
+        <translation>发布地图需要 edit_metadata 权限。</translation>
+    </message>
+    <message>
+        <source>Publishing from QGIS isn't available in this version of the plugin yet. Analyze shows what would be published.</source>
+        <translation>此版本的插件尚不支持从 QGIS 发布。分析会显示将要发布的内容。</translation>
+    </message>
+    <message>
         <source>QGIS could not create the GeoLens feature layer</source>
         <translation>QGIS 无法创建 GeoLens 要素图层</translation>
     </message>
@@ -438,6 +734,10 @@
     <message>
         <source>Raster</source>
         <translation>栅格</translation>
+    </message>
+    <message>
+        <source>Reading the server's capabilities…</source>
+        <translation>正在读取服务器功能…</translation>
     </message>
     <message>
         <source>Refresh</source>
@@ -464,6 +764,14 @@
         <translation>移除连接</translation>
     </message>
     <message>
+        <source>Remove datasets or ask the admin</source>
+        <translation>删除数据集或联系管理员</translation>
+    </message>
+    <message>
+        <source>Remove it, or accept the skip</source>
+        <translation>移除它，或接受跳过</translation>
+    </message>
+    <message>
         <source>Remove the connection {name}? Any API key it uses stays in the QGIS authentication database.</source>
         <translation>要移除连接 {name} 吗？它使用的 API 密钥仍会保留在 QGIS 认证数据库中。</translation>
     </message>
@@ -480,8 +788,40 @@
         <translation>正在续期瓦片访问：{title}</translation>
     </message>
     <message>
+        <source>Replace styling with this project's</source>
+        <translation>用此项目的样式替换</translation>
+    </message>
+    <message>
+        <source>Replacing this data needs review: {reasons}</source>
+        <translation>替换这些数据需要审核：{reasons}</translation>
+    </message>
+    <message>
         <source>Report an issue</source>
         <translation>报告问题</translation>
+    </message>
+    <message>
+        <source>Run Analyze first.</source>
+        <translation>请先运行分析。</translation>
+    </message>
+    <message>
+        <source>Run Analyze to list what would be published.</source>
+        <translation>运行分析以列出将要发布的内容。</translation>
+    </message>
+    <message>
+        <source>Run fix</source>
+        <translation>执行修复</translation>
+    </message>
+    <message>
+        <source>Run the fix of the selected message.</source>
+        <translation>执行所选消息的修复。</translation>
+    </message>
+    <message>
+        <source>S&amp;haring level:</source>
+        <translation>共享级别(&amp;H)：</translation>
+    </message>
+    <message>
+        <source>S&amp;ummary:</source>
+        <translation>摘要(&amp;U)：</translation>
     </message>
     <message>
         <source>Sample server</source>
@@ -524,12 +864,48 @@
         <translation>请选择从 GeoLens 加载的可编辑要素图层。</translation>
     </message>
     <message>
+        <source>Select the layers to share in the Layers panel first.</source>
+        <translation>请先在“图层”面板中选择要共享的图层。</translation>
+    </message>
+    <message>
+        <source>Selected features only</source>
+        <translation>仅所选要素</translation>
+    </message>
+    <message>
+        <source>Selected features only: {layer}</source>
+        <translation>仅所选要素：{layer}</translation>
+    </message>
+    <message>
         <source>Send edits to the selected layer back to GeoLens. Works for feature layers added with Add features in this QGIS session.</source>
         <translation>将所选图层的编辑发回 GeoLens。适用于在本次 QGIS 会话中用“添加要素”添加的要素图层。</translation>
     </message>
     <message>
         <source>Server URL</source>
         <translation>服务器地址</translation>
+    </message>
+    <message>
+        <source>Share as Web Layer</source>
+        <translation>共享为 Web 图层</translation>
+    </message>
+    <message>
+        <source>Share as Web Layer…</source>
+        <translation>共享为 Web 图层…</translation>
+    </message>
+    <message>
+        <source>Share as Web Map</source>
+        <translation>共享为 Web 地图</translation>
+    </message>
+    <message>
+        <source>Share as Web Map…</source>
+        <translation>共享为 Web 地图…</translation>
+    </message>
+    <message>
+        <source>Share settings</source>
+        <translation>共享设置</translation>
+    </message>
+    <message>
+        <source>Share to GeoLens…</source>
+        <translation>共享到 GeoLens…</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>
@@ -540,6 +916,10 @@
         <translation>显示 GeoLens 面板以连接服务器</translation>
     </message>
     <message>
+        <source>Size</source>
+        <translation>大小</translation>
+    </message>
+    <message>
         <source>Sort datasets</source>
         <translation>数据集排序</translation>
     </message>
@@ -548,12 +928,28 @@
         <translation>源代码</translation>
     </message>
     <message>
+        <source>St&amp;yling on republish:</source>
+        <translation>重新发布时的样式(&amp;Y)：</translation>
+    </message>
+    <message>
         <source>Status</source>
         <translation>状态</translation>
     </message>
     <message>
+        <source>Styling on republish</source>
+        <translation>重新发布时的样式</translation>
+    </message>
+    <message>
+        <source>Styling will be simplified: {kind}{detail}.</source>
+        <translation>样式将被简化：{kind}{detail}。</translation>
+    </message>
+    <message>
         <source>Sync selected GeoLens layer edits</source>
         <translation>同步所选 GeoLens 图层的编辑</translation>
+    </message>
+    <message>
+        <source>Sync your edits to GeoLens first</source>
+        <translation>请先将您的编辑同步到 GeoLens</translation>
     </message>
     <message>
         <source>Synchronized {count} change to GeoLens.</source>
@@ -592,6 +988,10 @@
         <translation>表</translation>
     </message>
     <message>
+        <source>Table without geometry: published as a table, not shown on the map.</source>
+        <translation>无几何的表：作为表发布，不在地图上显示。</translation>
+    </message>
+    <message>
         <source>The API key could not be saved in the QGIS authentication database. Cancel and paste it in the GeoLens panel to use it for this session only.</source>
         <translation>无法将 API 密钥保存到 QGIS 认证数据库。请取消，并将其粘贴到 GeoLens 面板中，仅在本次会话中使用。</translation>
     </message>
@@ -620,12 +1020,20 @@
         <translation>数据集在加载期间被服务器上的新数据替换，因此此图层已禁用同步。请重新添加后再编辑。</translation>
     </message>
     <message>
+        <source>The exported file is larger than the server accepts.</source>
+        <translation>导出的文件超过服务器接受的大小。</translation>
+    </message>
+    <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>密钥会用 QGIS 主密码加密，并与所选连接一起保存。不勾选时，它只在本次会话中保留在内存里。</translation>
     </message>
     <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>“添加要素”最多下载的要素数量。瓦片不受此限制。</translation>
+    </message>
+    <message>
+        <source>The renderer isn't supported, so a single symbol is published.</source>
+        <translation>不支持该渲染器，因此发布为单一符号。</translation>
     </message>
     <message>
         <source>The selected QGIS authentication configuration can't be used with GeoLens. Choose an API Header configuration that sends X-Api-Key.</source>
@@ -672,6 +1080,18 @@
         <translation>服务器发来的响应 GeoLens 无法读取，它运行的版本可能不兼容。</translation>
     </message>
     <message>
+        <source>This API key's scope can't publish.</source>
+        <translation>此 API 密钥的范围不能发布。</translation>
+    </message>
+    <message>
+        <source>This GeoLens server is too old to publish to. Version 1.35.0 or later is needed.</source>
+        <translation>此 GeoLens 服务器版本过旧，无法发布。需要 1.35.0 或更高版本。</translation>
+    </message>
+    <message>
+        <source>This GeoLens server lets only admins make items public.</source>
+        <translation>此 GeoLens 服务器仅允许管理员将项目设为公开。</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>此数据集在图层加载后被 GeoLens 服务器上的新数据替换，因此您的编辑没有发送。请用“添加要素”重新加载数据集，并在新图层中重做编辑。此图层会保留这些编辑以供参考。</translation>
     </message>
@@ -684,12 +1104,28 @@
         <translation>此图层来自 {origin}。请连接到该服务器以同步其编辑。</translation>
     </message>
     <message>
+        <source>This layer can't be published and will be skipped.</source>
+        <translation>此图层无法发布，将被跳过。</translation>
+    </message>
+    <message>
         <source>This layer doesn't record which GeoLens server it came from, so its edits can't be synchronized.</source>
         <translation>此图层没有记录它来自哪个 GeoLens 服务器，因此无法同步其编辑。</translation>
     </message>
     <message>
+        <source>This layer has edits that aren't synced to GeoLens.</source>
+        <translation>此图层有尚未同步到 GeoLens 的编辑。</translation>
+    </message>
+    <message>
+        <source>This layer is empty and will be skipped.</source>
+        <translation>此图层为空，将被跳过。</translation>
+    </message>
+    <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>
         <translation>此列表按标题显示前 {count} 个数据集。要找到其他数据集，请在 GeoLens 面板中搜索。</translation>
+    </message>
+    <message>
+        <source>This publish creates {count} datasets, and your quota allows {quota} more.</source>
+        <translation>此次发布将创建 {count} 个数据集，而您的配额仅允许再创建 {quota} 个。</translation>
     </message>
     <message>
         <source>This server has no datasets you can see yet.</source>
@@ -700,8 +1136,24 @@
         <translation>标题 A-Z</translation>
     </message>
     <message>
+        <source>Type</source>
+        <translation>类型</translation>
+    </message>
+    <message>
         <source>Type words from a dataset's title or description.</source>
         <translation>输入数据集标题或描述中的词语。</translation>
+    </message>
+    <message>
+        <source>Unknown until connected.</source>
+        <translation>连接前未知。</translation>
+    </message>
+    <message>
+        <source>Upgrade GeoLens</source>
+        <translation>升级 GeoLens</translation>
+    </message>
+    <message>
+        <source>Uploading layers for the check…</source>
+        <translation>正在上传图层以进行检查…</translation>
     </message>
     <message>
         <source>Vector</source>
@@ -716,12 +1168,64 @@
         <translation>版本 {version}</translation>
     </message>
     <message>
+        <source>Warning</source>
+        <translation>警告</translation>
+    </message>
+    <message>
+        <source>What will be published</source>
+        <translation>将要发布的内容</translation>
+    </message>
+    <message>
+        <source>You aren't a member of any sharing group on this server.</source>
+        <translation>您不是此服务器上任何共享组的成员。</translation>
+    </message>
+    <message>
         <source>Your GeoLens API key could not be moved into the QGIS authentication database, so it stays in the QGIS profile settings for now. GeoLens will try again in your next QGIS session.</source>
         <translation>无法将您的 GeoLens API 密钥移入 QGIS 认证数据库，因此它暂时仍保存在 QGIS 配置文件设置中。GeoLens 会在您下次使用 QGIS 时再试一次。</translation>
     </message>
     <message>
         <source>Your GeoLens API key is now in the QGIS authentication database, and the plain-text copy was removed.</source>
         <translation>您的 GeoLens API 密钥现已保存在 QGIS 认证数据库中，明文副本已删除。</translation>
+    </message>
+    <message>
+        <source>Your GeoLens account doesn't have the upload permission.</source>
+        <translation>您的 GeoLens 账户没有上传权限。</translation>
+    </message>
+    <message>
+        <source>held for review</source>
+        <translation>待审核</translation>
+    </message>
+    <message>
+        <source>map</source>
+        <translation>地图</translation>
+    </message>
+    <message>
+        <source>new</source>
+        <translation>新建</translation>
+    </message>
+    <message>
+        <source>reference</source>
+        <translation>引用</translation>
+    </message>
+    <message>
+        <source>refused</source>
+        <translation>已拒绝</translation>
+    </message>
+    <message>
+        <source>replace</source>
+        <translation>替换</translation>
+    </message>
+    <message>
+        <source>unchanged</source>
+        <translation>未更改</translation>
+    </message>
+    <message>
+        <source>update</source>
+        <translation>更新</translation>
+    </message>
+    <message>
+        <source>upload</source>
+        <translation>上传</translation>
     </message>
     <message>
         <source>{count} band</source>

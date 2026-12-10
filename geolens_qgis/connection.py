@@ -17,7 +17,14 @@ from qgis.core import (
     QgsNetworkAccessManager,
     QgsNetworkReplyContent,
 )
-from qgis.PyQt.QtCore import QByteArray, QCoreApplication, QEventLoop, QUrl
+from qgis.PyQt.QtCore import (
+    QByteArray,
+    QCoreApplication,
+    QEventLoop,
+    QFile,
+    QIODevice,
+    QUrl,
+)
 from qgis.PyQt.QtNetwork import QNetworkReply, QNetworkRequest
 
 from .client import (
@@ -104,7 +111,17 @@ class QgisTransport:
             network_request.setTransferTimeout(int(timeout * 1000))
         feedback = self._feedback = QgsFeedback()
         method = request.get_method()
-        payload = QByteArray(request.data or b"")
+        device = None
+        if hasattr(request.data, "fileno"):
+            # A file body is posted from disk; QFile reads it in chunks.
+            if method != "POST":
+                raise ValueError(f"A file body can't be sent with {method}")
+            device = QFile(request.data.name)
+            if not device.open(QIODevice.OpenModeFlag.ReadOnly):
+                raise GeoLensError(device.errorString())
+            payload = QByteArray()
+        else:
+            payload = QByteArray(request.data or b"")
         failure = ""
         if method == "PATCH":
             reply = self._send_patch(network_request, payload, feedback)
@@ -120,7 +137,10 @@ class QgisTransport:
                     QgsBlockingNetworkRequest.RequestFlag.EmptyResponseIsValid,
                 )
             elif method == "POST":
-                error = blocking.post(network_request, payload, True, feedback)
+                body = device if device is not None else payload
+                error = blocking.post(network_request, body, True, feedback)
+                if device is not None:
+                    device.close()
             elif method == "PUT":
                 error = blocking.put(network_request, payload, feedback)
             elif method == "DELETE":

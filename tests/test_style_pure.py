@@ -36,7 +36,7 @@ def test_units_without_a_pixel_size_keep_the_number_and_say_so(unit):
         [
             {
                 "path": "layers[0].style.renderer",
-                "kind": "unit_not_representable",
+                "kind": "symbol_style",
                 "detail": f"{unit} kept as pixels",
             }
         ],
@@ -50,19 +50,17 @@ def test_scale_denominators_become_zooms():
 
 
 def test_every_loss_kind_maps_to_an_analyze_row():
-    assert analyze_code("unsupported_renderer") == "A061"
+    assert analyze_code("symbol_style", "layers.0.renderer") == "A061"
+    assert analyze_code("symbol_style", "layers.0.symbol") == "A060"
     assert analyze_code("external_layer") == "A030"
-    assert analyze_code("unsupported_layer_type") == "A030"
+    assert analyze_code("unsupported_layer") == "A030"
     assert analyze_code("non_spatial_layer") == "A032"
     assert analyze_code("file_too_large") == "A010"
-    assert analyze_code("public_blocked_by_policy") == "A020"
     assert {analyze_code(kind) for kind in LOSS_KINDS} == {
         "A010",
-        "A020",
         "A030",
         "A032",
         "A060",
-        "A061",
     }
 
 
@@ -75,12 +73,12 @@ def test_a_kind_outside_the_published_list_is_refused():
 
 def test_identical_loss_items_are_reported_once():
     losses = LossLog("layers[0].style")
-    losses.add("effect_dropped", "renderer", "draw effect")
-    losses.add("effect_dropped", "renderer", "draw effect")
+    losses.add("symbol_style", "renderer", "draw effect")
+    losses.add("symbol_style", "renderer", "draw effect")
     assert losses.items == [
         {
             "path": "layers[0].style.renderer",
-            "kind": "effect_dropped",
+            "kind": "symbol_style",
             "detail": "draw effect",
         }
     ]

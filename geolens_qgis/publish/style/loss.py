@@ -6,46 +6,41 @@ from typing import Any
 
 LOSS_KINDS = frozenset(
     {
-        "unsupported_renderer",
-        "rule_based_approximated",
-        "expression_not_representable",
-        "expression_materialized",
+        "symbol_style",
+        "label_style",
+        "rule_style",
+        "raster_style",
+        "computed_fields",
+        "excluded_field",
         "filter_not_representable",
-        "unit_not_representable",
-        "symbol_layer_dropped",
-        "effect_dropped",
-        "label_approximated",
-        "icon_not_uploaded",
         "nested_group",
         "external_layer",
-        "basemap_replaced",
-        "unsupported_layer_type",
+        "basemap",
+        "unsupported_layer",
         "non_spatial_layer",
         "file_too_large",
-        "public_blocked_by_policy",
-        "raster_renderer_approximated",
         "scale_range_clamped",
-        "class_edge_shifted",
-        "null_class_changed",
-        "marker_shape_approximated",
-        "blend_mode_dropped",
     }
 )
 
 _ANALYZE_CODES = {
-    "unsupported_renderer": "A061",
     "external_layer": "A030",
-    "unsupported_layer_type": "A030",
+    "unsupported_layer": "A030",
     "non_spatial_layer": "A032",
     "file_too_large": "A010",
-    "public_blocked_by_policy": "A020",
 }
 
 
-def analyze_code(kind: str) -> str:
-    """Return the Analyze row code a loss kind raises."""
+def analyze_code(kind: str, path: str = "") -> str:
+    """Return the Analyze row code a loss item raises.
+
+    A symbol-style loss at the layer's renderer is the unsupported-renderer
+    fallback (A061); every other styling loss is A060.
+    """
     if kind not in LOSS_KINDS:
         raise ValueError(f"unknown loss kind: {kind}")
+    if kind == "symbol_style" and path.endswith(".renderer"):
+        return "A061"
     return _ANALYZE_CODES.get(kind, "A060")
 
 
