@@ -95,11 +95,11 @@ def item_sharing(
     if rank > shown_rank or (rank == shown_rank and compared and groups - wanted):
         return _send(shown, bool(groups), removed), bool(removed)
     if rank < shown_rank or missing:
-        if removed or (
-            rank < shown_rank and _level(level) not in {_level(k) for k in known}
-        ):
+        if rank < shown_rank and _level(level) not in {_level(k) for k in known}:
             return Sharing(), True
-        return _send(shown, bool(groups)), False
+        if removed and not missing - removed:
+            return Sharing(), True
+        return _send(shown, bool(groups), removed), bool(removed)
     same_level = sent and _level(sent.get("visibility", level)) == _level(level)
     if same_level and frozenset(sent.get("groups", groups) or ()) == groups:
         repeated = Sharing(

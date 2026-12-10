@@ -1301,6 +1301,24 @@ def test_a_group_the_dialog_loaded_and_geolens_removed_is_not_added_back():
     assert sent.fields() == {"visibility": "private", "groups": [GROUP]}
 
 
+def test_a_group_added_in_the_dialog_is_sent_without_one_removed_in_geolens():
+    added = "0dd0dd00-0000-4000-8000-000000000002"
+    shown_now = shown("private", [GROUP, added])
+    current = ("private", frozenset())
+    sent, kept = item_sharing(
+        current,
+        ("restricted",),
+        {"visibility": "private", "groups": [GROUP]},
+        shown_now,
+    )
+    assert sent.fields() == {"visibility": "private", "groups": [added]}
+    assert kept
+    row = publish_module.kept_message(
+        "parks", current, shown_now, sent, {GROUP: "Parks staff", added: "Rangers"}
+    )
+    assert row.message.endswith("These groups won't see it: Parks staff.")
+
+
 def test_narrowing_leaves_off_a_group_removed_in_geolens():
     sent, kept = item_sharing(
         ("restricted", frozenset({HIDDEN})),
