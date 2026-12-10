@@ -244,6 +244,7 @@ def test_keys_are_not_written_when_the_apply_is_refused(make_dialog):
     publish(dialog)
     assert identity.layer_entry(parks, SERVER) == {}
     assert identity.map_entry(QgsProject.instance(), SERVER) == {}
+    assert identity.remembered_sharing(QgsProject.instance(), SERVER) == {}
     assert "A099" in [m.code for m in dialog.messages]
     # The refused publish's upload is cancelled with Analyze's.
     assert server.cancelled == server.uploads
@@ -817,3 +818,67 @@ def test_keys_stay_out_of_a_project_opened_while_publishing(make_dialog):
     assert identity.map_entry(QgsProject.instance(), SERVER) == {}
     assert identity.remembered_sharing(QgsProject.instance(), SERVER) == {}
     assert VIEWER in dock.messages_text(run)
+
+
+def test_a_job_still_running_at_the_deadline_leaves_the_map_for_later(
+    make_dialog, monkeypatch
+):
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0.3)
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    publish(dialog)
+    (run,) = dialog.jobs.runs
+    assert run.outcome.map_waiting
+    assert not run.outcome.map_written
+    assert identity.map_entry(QgsProject.instance(), SERVER) == {}
+    assert len(applies(server)) == 1
+
+
+def test_a_cancel_during_the_apply_waits_for_its_answer(make_dialog):
+    parks = point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    answer = server.response
+
+    def cancel_while_applying(manifest):
+        if not manifest["dry_run"]:
+            dialog._publish_task.cancel()
+        return answer(manifest)
+
+    server.response = cancel_while_applying
+    server.aborted = False
+    publish(dialog)
+    (run,) = dialog.jobs.runs
+    assert not server.aborted
+    assert run.outcome.applied and run.outcome.cancelled
+    # What the server took is recorded, so a later publish updates it.
+    assert identity.layer_entry(parks, SERVER)["manifest_key"]
+
+
+def test_a_cancel_between_uploads_cancels_those_already_sent(make_dialog):
+    parks, lakes = point_layer("parks"), point_layer("lakes")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    analyzed = len(server.uploads)
+
+    def cancel_on_the_second():
+        if len(server.uploads) == analyzed + 1:
+            dialog._publish_task.cancel()
+
+    server.on_upload = cancel_on_the_second
+    server.cancelled.clear()
+    publish(dialog)
+    sent = server.uploads[analyzed:]
+    assert len(sent) == 2
+    assert server.cancelled == sent
+    assert applies(server) == []
+    assert identity.layer_entry(parks, SERVER) == {}
+    assert identity.layer_entry(lakes, SERVER) == {}
