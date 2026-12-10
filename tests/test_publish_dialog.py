@@ -310,7 +310,7 @@ def test_a_duplicated_layer_gets_a_fresh_key(make_dialog):
         dialog.content_tree.topLevelItem(i)
         for i in range(dialog.content_tree.topLevelItemCount())
     ]
-    keys = [row.text(1) for row in rows if row.text(0) in ("parks", "parks copy")]
+    keys = [row.text(4) for row in rows if row.text(0) in ("parks", "parks copy")]
     assert len(keys) == 2
     assert len(set(keys)) == 2
     assert "parks-key" in keys
@@ -685,3 +685,92 @@ def test_a_public_prior_map_is_republished_as_public_with_a_publish_key(make_dia
     run_analyze(dialog)
     sent = server.manifests[-1]["maps"][0]
     assert "visibility" not in sent and "groups" not in sent
+
+
+def test_the_content_tab_lists_action_size_and_compare_before_the_key(make_dialog):
+    point_layer("parks")
+    dialog, _ = make_dialog()
+    headers = [
+        dialog.content_tree.headerItem().text(i)
+        for i in range(dialog.content_tree.columnCount())
+    ]
+    assert headers == ["Item", "Action", "Size", "Compare", "Key"]
+    run_analyze(dialog)
+    tree = dialog.content_tree
+    row = tree.topLevelItem(tree.topLevelItemCount() - 1)
+    dialog.resize(420, 592)
+    dialog.tabs.setCurrentWidget(dialog.tabs.widget(2))
+    QApplication.processEvents()
+    assert tree.horizontalScrollBar().maximum() == 0
+    assert row.text(1) in ("upload", "update", "replace", "reference")
+
+
+def test_the_placeholder_spans_the_item_column_and_the_checkbox_columns_fit(
+    make_dialog,
+):
+    point_layer("parks")
+    dialog, _ = make_dialog()
+    placeholder = dialog.content_tree.topLevelItem(0)
+    assert placeholder.isFirstColumnSpanned()
+    header = dialog.layers_table.horizontalHeader()
+    for column in (1, 2):
+        assert (
+            header.sectionResizeMode(column) == type(header).ResizeMode.ResizeToContents
+        )
+
+
+LONG_NAME = (
+    "A deliberately long layer name for the municipal wastewater collection network"
+)
+
+
+def test_a_long_layer_name_elides_and_the_other_columns_stay_visible(make_dialog):
+    point_layer("parks")
+    point_layer(LONG_NAME)
+    dialog, _ = make_dialog()
+    dialog.resize(640, 592)
+    run_analyze(dialog)
+    dialog.tabs.setCurrentWidget(dialog.tabs.widget(2))
+    QApplication.processEvents()
+    tree = dialog.content_tree
+    cap = int(0.4 * dialog.width())
+    assert tree.columnWidth(0) <= cap
+    fixed = sum(tree.columnWidth(column) for column in range(4))
+    assert fixed <= tree.viewport().width()
+    rows = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    long_row = next(row for row in rows if row.text(0) == LONG_NAME)
+    assert long_row.toolTip(0) == LONG_NAME
+
+
+def test_the_item_column_grows_back_when_the_dialog_is_widened_again(make_dialog):
+    point_layer("parks")
+    point_layer(LONG_NAME)
+    dialog, _ = make_dialog()
+    dialog.resize(640, 592)
+    run_analyze(dialog)
+    tree = dialog.content_tree
+    natural = dialog._item_natural
+    cap = int(0.4 * dialog.width())
+    assert natural > cap
+    assert tree.columnWidth(0) == cap
+    dialog.resize(420, 592)
+    narrow = int(0.4 * dialog.width())
+    assert tree.columnWidth(0) == narrow
+    dialog.resize(1400, 592)
+    assert dialog.width() > 640
+    assert tree.columnWidth(0) == min(natural, int(0.4 * dialog.width()))
+    assert tree.columnWidth(0) > narrow
+    tree.setColumnWidth(0, 120)
+    dialog.resize(1000, 592)
+    assert tree.columnWidth(0) == 120
+
+
+def test_the_item_column_is_not_collapsed_before_analyze(make_dialog):
+    point_layer("parks")
+    dialog, _ = make_dialog()
+    dialog.resize(700, 592)
+    dialog.tabs.setCurrentWidget(dialog.tabs.widget(2))
+    QApplication.processEvents()
+    tree = dialog.content_tree
+    header_text = tree.fontMetrics().horizontalAdvance(tree.headerItem().text(0))
+    assert tree.columnWidth(0) >= header_text

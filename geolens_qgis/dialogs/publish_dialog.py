@@ -52,6 +52,8 @@ from ..publish.manifest import (
 INSTALL_URL = "https://docs.getgeolens.com/guides/quickstart/install/"
 LOG_TAG = "GeoLens"
 LEVELS = ("private", "internal", "public")
+# Share of the dialog the Content tab's Item column may take; longer names elide.
+ITEM_COLUMN_SHARE = 0.4
 SEVERITY_ORDER = {analyze.ERROR: 0, analyze.WARNING: 1, analyze.INFO: 2}
 
 
@@ -186,6 +188,9 @@ class PublishDialog(QDialog):
         self.plugin_version = plugin_version
         self.project = project or QgsProject.instance()
         self.layers = list(layers) if layers is not None else self._project_layers()
+        # Item column: its width fitted to the rows, and the width last set here.
+        self._item_natural = 0
+        self._item_auto: int | None = None
         self.connection: GeoLensConnection | None = None
         self.document: dict = {}
         self.messages: list[analyze.Message] = []
@@ -343,9 +348,10 @@ class PublishDialog(QDialog):
         self.layers_table.verticalHeader().setVisible(False)
         self.layers_table.setTabKeyNavigation(False)
         self.layers_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.layers_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
+        header = self.layers_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.selected_only: dict[str, QCheckBox] = {}
         self.in_map: dict[str, QCheckBox] = {}
         for row, layer in enumerate(self.layers):
@@ -392,13 +398,14 @@ class PublishDialog(QDialog):
         layout = QVBoxLayout(page)
         self.content_tree = QTreeWidget()
         self.content_tree.setHeaderLabels(
-            [tr("Item"), tr("Key"), tr("Action"), tr("Size"), tr("Compare")]
+            [tr("Item"), tr("Action"), tr("Size"), tr("Compare"), tr("Key")]
         )
         self.content_tree.setAccessibleName(tr("What will be published"))
         placeholder = QTreeWidgetItem(
             [tr("Run Analyze to list what would be published.")]
         )
         self.content_tree.addTopLevelItem(placeholder)
+        placeholder.setFirstColumnSpanned(True)
         layout.addWidget(self.content_tree)
         return page
 
@@ -1009,30 +1016,55 @@ class PublishDialog(QDialog):
                 action = tr("upload")
             size = sizes.get(choice.key)
             compare = compared.get(choice.key, "")
-            tree.addTopLevelItem(
-                QTreeWidgetItem(
-                    [
-                        choice.layer.name(),
-                        choice.key,
-                        action,
-                        locale.formattedDataSize(size) if size else "",
-                        compare,
-                    ]
-                )
+            row = QTreeWidgetItem(
+                [
+                    choice.layer.name(),
+                    action,
+                    locale.formattedDataSize(size) if size else "",
+                    compare,
+                    choice.key,
+                ]
             )
+            row.setToolTip(0, choice.layer.name())
+            tree.addTopLevelItem(row)
         if map_key:
             item = QTreeWidgetItem(
                 [
                     self.name_edit.text() or tr("Map"),
-                    map_key,
                     tr("map"),
                     "",
                     compared.get(map_key, ""),
+                    map_key,
                 ]
             )
+            item.setToolTip(0, item.text(0))
             tree.insertTopLevelItem(0, item)
-        for column in range(tree.columnCount()):
+        for column in range(tree.columnCount() - 1):
             tree.resizeColumnToContents(column)
+        # Key is not resized to its contents: it is last, and elides when long.
+        self._item_natural = tree.columnWidth(0)
+        self._item_auto = None
+        self._cap_item_column()
+
+    def _cap_item_column(self):
+        # The dialog's width, not the tree's: the tree is hidden while Analyze runs.
+        tree = self.content_tree
+        if self._item_natural == 0:
+            return
+        cap = int(ITEM_COLUMN_SHARE * self.width())
+        width = tree.columnWidth(0)
+        if self._item_auto is None or width == self._item_auto:
+            target = min(self._item_natural, cap)
+        else:
+            # The user dragged it: a narrower width stays, a wider one snaps to the cap.
+            target = min(width, cap)
+        if target != width:
+            tree.setColumnWidth(0, target)
+        self._item_auto = target
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._cap_item_column()
 
     def _show_messages(self, rows):
         rows = sorted(rows, key=lambda row: SEVERITY_ORDER.get(row.severity, 3))
