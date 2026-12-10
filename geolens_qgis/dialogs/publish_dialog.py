@@ -1330,6 +1330,8 @@ class PublishDialog(QDialog):
         # What Analyze found no longer describes the server.
         self.analyzed = False
         self._dry_run = None
+        if outcome.applied:
+            self._rebase(outcome)
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
         if outcome.cancelled and not outcome.applied:
@@ -1346,6 +1348,39 @@ class PublishDialog(QDialog):
             text = tr("Published to {server}.").format(server=run.server)
         self.status.setText(text)
         self._update_publish()
+
+    def _rebase(self, outcome):
+        """Take what an applied publish left on the server as the sharing that
+        the next publish from this dialog compares with."""
+        ids = {
+            g.get("name"): g.get("id")
+            for g in (self.document.get("me") or {}).get("groups") or ()
+            if isinstance(g, dict)
+        }
+
+        def group_ids(names):
+            # Results name groups; the dialog compares them by id.
+            return frozenset(ids.get(name, name) for name in names or ())
+
+        kept = [
+            d
+            for d in outcome.datasets
+            if d.visibility and d.state != publish_run.FAILED
+        ]
+        for dataset in kept:
+            if dataset.dataset_id:
+                self._dataset_states[dataset.dataset_id] = (
+                    dataset.visibility,
+                    group_ids(dataset.groups),
+                )
+        level, groups = None, None
+        if self.mode == "map" and outcome.map_written:
+            level, groups = outcome.map.get("visibility"), outcome.map.get("groups")
+        elif self.mode == "layer" and kept:
+            level, groups = kept[0].visibility, kept[0].groups
+        if level:
+            level = "private" if level == "restricted" else level
+            self._initial_sharing = (level, group_ids(groups))
 
     def _show_result(self, card):
         if self.result_tab is not None:

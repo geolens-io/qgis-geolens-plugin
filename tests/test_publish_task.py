@@ -102,7 +102,7 @@ class PublishServer(FakeServer):
                 "dataset_id": None,
                 "message": "",
                 "messages": [],
-                "visibility": "internal",
+                "visibility": d.get("visibility", "internal"),
                 "groups": [],
                 "links": {"page": f"{SERVER}/datasets/{dataset_id(job_id)}"},
                 "job_pending": False,
@@ -135,7 +135,7 @@ class PublishServer(FakeServer):
                         "action": "create",
                         "map_id": MAP_ID,
                         "messages": [],
-                        "visibility": self.map_visibility,
+                        "visibility": m.get("visibility", self.map_visibility),
                         "groups": [],
                         "styling": "applied",
                         "links": dict(self.map_links),
@@ -759,3 +759,41 @@ def test_the_rule_legend_warning_depends_on_the_server_version(
     assert any("legend lists no rule classes" in t for t in texts) is warned
     report = json.dumps(server.manifests[-1]["maps"][0].get("loss_report"))
     assert ("legend lists no rule classes" in report) is warned
+
+
+def test_a_second_publish_compares_sharing_with_what_the_first_left(make_dialog):
+    # The first publish makes a private map internal; narrowing it back to
+    # private in the same dialog must send private again.
+    parks = point_layer("parks")
+    server = PublishServer(prior={"id": MAP_ID, "visibility": "private", "groups": []})
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    assert dialog.sharing_combo.currentData() == "private"
+    for level in ("internal", "private"):
+        before = len(applies(server))
+        dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+        run_analyze(dialog)
+        publish(dialog)
+        # The first apply holds the datasets; the map follows in a resend.
+        new = applies(server)[before:]
+        assert [d.get("visibility") for d in new[0]["datasets"]] == [level]
+        assert new[-1]["maps"][0].get("visibility") == level
+
+
+def test_a_second_unchanged_publish_repeats_what_the_first_sent(make_dialog):
+    # GeoLens skips only an entry identical to the one it applied, so data
+    # the first publish created is sent with the same sharing again.
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("internal"))
+    for _ in range(2):
+        before = len(applies(server))
+        run_analyze(dialog)
+        publish(dialog)
+        (entry,) = applies(server)[before]["datasets"]
+        assert entry.get("visibility") == "internal"
