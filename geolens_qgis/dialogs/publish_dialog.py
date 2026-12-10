@@ -200,6 +200,8 @@ class PublishDialog(QDialog):
         self._tasks: list[QgsTask] = []
         self._export_folder: Path | None = None
         self._generation = 0
+        # The Name Analyze submitted, which Content lists even if the field changes.
+        self._analyzed_name = ""
         # Keys given to layers and the map not yet published, per server URL,
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
@@ -844,6 +846,11 @@ class PublishDialog(QDialog):
                 tags=self.tags(),
                 collection=self.collection(),
                 sharing=self.sharing(),
+                description=(
+                    (self.summary_edit.toPlainText() if len(self.layers) == 1 else "")
+                    if self.mode == "layer"
+                    else ""
+                ),
             )
             datasets.append(entry)
             uploads.append((entry, item.path))
@@ -851,12 +858,13 @@ class PublishDialog(QDialog):
         if self.mode == "map":
             map_key = identity.map_entry(self.project, saved.url).get("manifest_key")
             map_key = map_key or fresh.setdefault("", identity.new_key("map"))
+        self._analyzed_name = self.name_edit.text()
         result_draft = draft(
             choices,
             project=self.project,
             canvas=self.iface.mapCanvas(),
             map_key=map_key,
-            name=self.name_edit.text(),
+            name=self._analyzed_name,
             summary=self.summary_edit.toPlainText(),
             sharing=self.sharing(),
             styling=self.styling_combo.currentData(),
@@ -1030,7 +1038,7 @@ class PublishDialog(QDialog):
         if map_key:
             item = QTreeWidgetItem(
                 [
-                    self.name_edit.text() or tr("Map"),
+                    self._analyzed_name or tr("Map"),
                     tr("map"),
                     "",
                     compared.get(map_key, ""),

@@ -315,7 +315,11 @@ def server_messages(
         if result.get("action") == "error" and not any(
             row.severity == ERROR for row in rows
         ):
-            rows.append(Message("A099", ERROR, tr("GeoLens refused the map."), key=""))
+            texts = [str(e) for e in result.get("errors") or () if e]
+            reason = "; ".join(texts) or str(result.get("message") or "")
+            rows.append(
+                Message("A099", ERROR, reason or tr("GeoLens refused the map."), key="")
+            )
         found.extend(rows)
     return found
 

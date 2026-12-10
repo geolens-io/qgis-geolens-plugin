@@ -811,3 +811,36 @@ def test_a_published_layer_is_listed_as_an_update(make_dialog):
     }
     assert rows["parks"] == "update"
     assert not hasattr(dialog, "overwrite")
+
+
+def test_content_lists_the_map_name_analyze_submitted(make_dialog):
+    point_layer("parks")
+    dialog, server = make_dialog()
+    dialog.name_edit.setText("Original")
+    started, release = threading.Event(), threading.Event()
+
+    def hold():
+        started.set()
+        # test-wait: the main thread edits Name while this upload is in flight.
+        release.wait(10)
+
+    server.on_upload = hold
+    dialog.analyze()
+    deadline = time.monotonic() + 20
+    while not started.is_set():
+        assert time.monotonic() < deadline
+        QTest.qWait(20)
+    dialog.name_edit.setText("Renamed")
+    release.set()
+    settle(dialog)
+    assert dialog.content_tree.topLevelItem(0).text(0) == "Original"
+    assert server.manifests[-1]["maps"][0]["name"] == "Original"
+
+
+def test_a_layer_summary_becomes_the_datasets_description(make_dialog, qgis_iface):
+    parks = point_layer("parks")
+    dialog, server = make_dialog(mode="layer", layers=[parks])
+    dialog.summary_edit.setPlainText("Park boundaries")
+    run_analyze(dialog)
+    (dataset,) = server.manifests[-1]["datasets"]
+    assert dataset["description"] == "Park boundaries"

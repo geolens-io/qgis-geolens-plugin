@@ -195,3 +195,11 @@ def test_compare_reads_actions_as_the_dialog_words_them():
         "c": "unchanged",
         "m": "replace",
     }
+
+
+def test_an_uncoded_map_refusal_keeps_the_servers_reason():
+    response = {"maps": [{"action": "error", "errors": ["map_busy"]}]}
+    (row,) = analyze.server_messages(response, {})
+    assert row.code == "A099" and "map_busy" in row.message
+    (row,) = analyze.server_messages({"maps": [{"action": "error"}]}, {})
+    assert row.message == "GeoLens refused the map."
