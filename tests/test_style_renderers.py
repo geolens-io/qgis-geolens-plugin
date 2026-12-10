@@ -1040,7 +1040,7 @@ def test_graduated_size_and_colour_together_keep_the_colour():
     entry, losses = convert(layer)
     assert "target" not in entry["style_config"]
     assert entry["paint"]["circle-radius"] == 3.78
-    assert losses == [loss("symbol_style", "renderer", "graduated size+color")]
+    assert losses == [loss("symbol_style", "renderer.ranges", "graduated size+color")]
 
 
 def test_a_switched_off_class_does_not_supply_the_shared_look():
@@ -1313,22 +1313,27 @@ def test_a_translucent_cluster_symbol_is_reported():
     ]
 
 
-def test_a_non_circle_or_icon_cluster_symbol_is_reported():
-    for symbol, kind in (
-        (marker(name="square", color="#0000ff"), "symbol_style"),
-        (QgsMarkerSymbol.createSimple({}), "symbol_style"),
-    ):
-        if kind == "symbol_style":
-            symbol.changeSymbolLayer(
-                0, QgsFontMarkerSymbolLayer("Arial", "A", 8, QColor("#0000ff"))
-            )
-        layer = pop_layer()
-        renderer = QgsPointClusterRenderer()
-        renderer.setEmbeddedRenderer(QgsSingleSymbolRenderer(colored("#ff0000")))
-        renderer.setClusterSymbol(symbol)
-        layer.setRenderer(renderer)
-        kinds = [item["kind"] for item in convert(layer)[1]]
-        assert kind in kinds
+@pytest.mark.parametrize(
+    "shape, detail",
+    [("square", "Square"), ("font", "FontMarker")],
+    ids=["non-circle", "icon"],
+)
+def test_a_non_circle_or_icon_cluster_symbol_is_reported(shape, detail):
+    symbol = marker(name="square", color="#0000ff")
+    if shape == "font":
+        symbol = QgsMarkerSymbol.createSimple({})
+        symbol.changeSymbolLayer(
+            0, QgsFontMarkerSymbolLayer("Arial", "A", 8, QColor("#0000ff"))
+        )
+    layer = pop_layer()
+    renderer = QgsPointClusterRenderer()
+    renderer.setEmbeddedRenderer(QgsSingleSymbolRenderer(colored("#ff0000")))
+    renderer.setClusterSymbol(symbol)
+    layer.setRenderer(renderer)
+    assert convert(layer)[1] == [
+        loss("symbol_style", "renderer.clusterSymbol", detail),
+        CLUSTER_SIZE,
+    ]
 
 
 def test_a_disabled_cluster_symbol_layer_is_ignored():
@@ -1490,3 +1495,20 @@ def test_an_unsupported_renderer_raises_the_fallback_row():
     _, losses = convert(layer)
     (item,) = losses
     assert analyze_code(item["kind"], item["path"]) == "A061"
+
+
+def test_a_single_symbol_fallback_keeps_its_symbol_losses_off_the_renderer_row():
+    layer = make_layer()
+    renderer = QgsPointDisplacementRenderer()
+    symbol = marker(size="2")
+    symbol.appendSymbolLayer(QgsSimpleMarkerSymbolLayer.create({"size": "4"}))
+    renderer.setEmbeddedRenderer(QgsSingleSymbolRenderer(symbol))
+    layer.setRenderer(renderer)
+    _, losses = convert(layer)
+    codes = {
+        item["path"].split(".", 2)[-1]: analyze_code(item["kind"], item["path"])
+        for item in losses
+    }
+    assert codes["renderer"] == "A061"
+    assert all(code == "A060" for path, code in codes.items() if path != "renderer")
+    assert len(codes) > 1

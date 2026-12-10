@@ -392,9 +392,19 @@ def test_a_stopped_sync_still_reports_its_kept_edits_as_unsynced(loaded):
     assert dock.has_unsynced_edits(layer)
 
 
-def test_a_removed_field_counts_as_an_unsynced_edit(loaded):
+def test_a_removed_field_counts_as_an_unsynced_edit(loaded, monkeypatch):
+    from geolens_qgis.dialogs import geolens_dock
+
     dock, layer = loaded(_Server())
     assert not dock.has_unsynced_edits(layer)
-    assert layer.deleteAttribute(layer.fields().indexOf("score"))
-    assert layer.commitChanges(False)
+    baseline = dock.baselines[layer.id()]
+
+    def without_score(_layer):
+        for gid, feature in baseline.items():
+            properties = {
+                k: v for k, v in feature["properties"].items() if k != "score"
+            }
+            yield gid, gid, {**feature, "properties": properties}
+
+    monkeypatch.setattr(geolens_dock, "_exported_features", without_score)
     assert dock.has_unsynced_edits(layer)

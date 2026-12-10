@@ -92,7 +92,7 @@ def _unsupported(renderer, losses: LossLog, detail: str) -> RenderedStyle:
     symbol = _first_symbol(renderer) if renderer is not None else None
     if symbol is None:
         return RenderedStyle()
-    return _base(convert_symbol(symbol, losses, "renderer"))
+    return _base(convert_symbol(symbol, losses, "renderer.symbol"))
 
 
 def _single(renderer, losses: LossLog) -> RenderedStyle:
@@ -344,7 +344,7 @@ def _graduated(layer, renderer, losses: LossLog) -> RenderedStyle:
         for entry in styles
     ]
     if size_varies and color_varies:
-        losses.add("symbol_style", "renderer", "graduated size+color")
+        losses.add("symbol_style", "renderer.ranges", "graduated size+color")
     result = _base(lead.style)
     config: dict[str, Any] = {
         **(result.style_config or {}),
