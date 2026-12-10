@@ -1405,6 +1405,24 @@ def test_a_zoom_range_outside_the_map_is_no_range_unless_it_hides_the_layer():
     ]
 
 
+def test_a_layer_with_an_empty_scale_range_draws_nothing():
+    layer = make_layer()
+    layer.setScaleBasedVisibility(True)
+    layer.setMinimumScale(1000)
+    layer.setMaximumScale(50000)
+    entry, losses = convert(layer)
+    assert (entry["min_zoom"], entry["max_zoom"]) == (None, None)
+    assert entry["filter"] == ["any"]
+    assert losses == [
+        loss(
+            "scale_range_clamped",
+            "min_zoom",
+            "the scale range is empty, so QGIS draws the layer at no scale: "
+            "nothing is drawn",
+        )
+    ]
+
+
 def test_layer_opacity_visibility_and_blend_mode():
     layer = make_layer()
     layer.setOpacity(0.8)

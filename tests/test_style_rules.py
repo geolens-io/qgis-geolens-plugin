@@ -536,6 +536,17 @@ def test_a_rule_no_zoom_shows_is_not_drawn():
     assert not [item for item in losses if "zoom range dropped" in item["detail"]]
 
 
+def test_a_rule_no_zoom_shows_still_keeps_the_else_rule_off_its_features():
+    # A minimum scale below the maximum is a range QGIS shows at no scale.
+    entry, _ = assert_draws_like_qgis(
+        lambda root: (
+            rule(root, "\"kind\" = 'a'", RED, scales=(1000, 50000)),
+            rule(root, "ELSE", BLUE),
+        )
+    )
+    assert entry["filter"] == ["!", ["==", ["get", "kind"], "a"]]
+
+
 def test_a_rule_range_outside_the_layer_range_draws_nothing():
     layer = rule_layer(lambda root: rule(root, "", RED, scales=(50000, 20000)))
     layer.setScaleBasedVisibility(True)

@@ -47,6 +47,14 @@ def zoom_range(
     )
 
 
+def shows_no_scale(layer) -> bool:
+    """Whether the layer's scale range is empty, its zoomed-out limit below its
+    zoomed-in one, so QGIS draws it at no scale."""
+    return layer.hasScaleBasedVisibility() and 0 < layer.minimumScale() < (
+        layer.maximumScale()
+    )
+
+
 def popup_config(layer, losses: LossLog) -> dict[str, Any]:
     """Show the fields the layer's form doesn't hide."""
     fields = layer.fields()
@@ -96,7 +104,17 @@ def convert_layer(
     normal = QPainter.CompositionMode.CompositionMode_SourceOver
     if layer.blendMode() != normal or layer.featureBlendMode() != normal:
         losses.add("symbol_style", "blendMode")
-    min_zoom, max_zoom = zoom_range(layer, losses, style.scale_range)
+    if shows_no_scale(layer):
+        losses.add(
+            "scale_range_clamped",
+            "min_zoom",
+            "the scale range is empty, so QGIS draws the layer at no scale: "
+            "nothing is drawn",
+        )
+        min_zoom, max_zoom = None, None
+        style.filter = ["any"]
+    else:
+        min_zoom, max_zoom = zoom_range(layer, losses, style.scale_range)
     entry: dict[str, Any] = {"key": key}
     if dataset_key is not None:
         entry["dataset_key"] = dataset_key
