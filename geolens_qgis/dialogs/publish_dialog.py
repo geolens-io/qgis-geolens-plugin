@@ -209,6 +209,7 @@ class PublishDialog(QDialog):
         self.setObjectName("GeoLensPublishDialog")
         self._build_ui()
         self._fill_connections()
+        self.project.layersWillBeRemoved.connect(self._layers_removed)
 
     # Layout
 
@@ -355,7 +356,9 @@ class PublishDialog(QDialog):
         self.selected_only: dict[str, QCheckBox] = {}
         self.in_map: dict[str, QCheckBox] = {}
         for row, layer in enumerate(self.layers):
-            self.layers_table.setItem(row, 0, QTableWidgetItem(layer.name()))
+            name_item = QTableWidgetItem(layer.name())
+            name_item.setData(Qt.ItemDataRole.UserRole, layer.id())
+            self.layers_table.setItem(row, 0, name_item)
             selected = QCheckBox()
             selected.setAccessibleName(
                 tr("Selected features only: {layer}").format(layer=layer.name())
@@ -895,6 +898,9 @@ class PublishDialog(QDialog):
 
         def finished(*_):
             self._tasks.remove(task)
+            # Also the path of a task cancelled before it ran, which skips run().
+            if task.folder is not None:
+                shutil.rmtree(task.folder, ignore_errors=True)
             if task.uncancelled:
                 QgsMessageLog.logMessage(
                     "Couldn't cancel the uploads made for Analyze: "
@@ -1149,7 +1155,23 @@ class PublishDialog(QDialog):
             self.tabs.setCurrentWidget(self.general_tab)
             self.sharing_combo.setFocus()
 
+    def _layers_removed(self, layer_ids):
+        """Forget layers the project is about to delete; their wrappers die with them."""
+        gone = set(layer_ids)
+        self.layers = [layer for layer in self.layers if layer.id() not in gone]
+        for layer_id in gone:
+            self.selected_only.pop(layer_id, None)
+            self.in_map.pop(layer_id, None)
+        for row in reversed(range(self.layers_table.rowCount())):
+            item = self.layers_table.item(row, 0)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) in gone:
+                self.layers_table.removeRow(row)
+
     def done(self, result):
+        try:
+            self.project.layersWillBeRemoved.disconnect(self._layers_removed)
+        except TypeError:
+            pass
         self._generation += 1
         # Each task still cancels its own uploads as it stops.
         self.cancel_analyze()

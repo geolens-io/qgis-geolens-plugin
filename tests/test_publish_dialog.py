@@ -774,3 +774,26 @@ def test_the_item_column_is_not_collapsed_before_analyze(make_dialog):
     tree = dialog.content_tree
     header_text = tree.fontMetrics().horizontalAdvance(tree.headerItem().text(0))
     assert tree.columnWidth(0) >= header_text
+
+
+def test_a_layer_removed_after_the_dialog_opened_is_left_out_of_analyze(make_dialog):
+    point_layer("parks")
+    trails = point_layer("trails")
+    dialog, server = make_dialog()
+    assert dialog.layers_table.rowCount() == 2
+    QgsProject.instance().removeMapLayer(trails.id())
+    assert dialog.layers_table.rowCount() == 1
+    run_analyze(dialog)
+    assert server.uploads == ["job-1"]
+    assert len(server.manifests[-1]["datasets"]) == 1
+
+
+def test_cancelling_a_dry_run_that_never_started_removes_its_export(
+    make_dialog, monkeypatch
+):
+    point_layer("trails")
+    before = export_folders()
+    monkeypatch.setattr(publish_module.DryRunTask, "run", lambda self: False)
+    dialog, _ = make_dialog()
+    run_analyze(dialog)
+    assert export_folders() <= before
