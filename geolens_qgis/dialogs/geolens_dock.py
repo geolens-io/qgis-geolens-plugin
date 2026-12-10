@@ -599,21 +599,26 @@ class GeoLensDock(QDockWidget):
     def session_key_for(self, connection) -> str:
         """The key pasted in the panel for `connection` this session, or ""."""
         if connection is not None and connection == self._key_owner:
-            typed = self.key_edit.text().strip()
-            if typed:
-                return typed
+            # The field is the owner's key, empty when the user cleared it.
+            return self.key_edit.text().strip()
         return self._key_for(connection)
 
     def has_unsynced_edits(self, layer) -> bool:
         """Whether `layer` holds edits that weren't synchronized to GeoLens yet."""
         baseline = self.baselines.get(layer.id())
-        if baseline is None:
-            return False
         if layer.isModified():
             return True
+        if baseline is None:
+            # A stopped sync drops its baseline but keeps the edits, so an
+            # editable layer without one can't be verified as synchronized.
+            return layer.customProperty("geolens/editable") is True
         seen = set()
         for _fid, gid, feature in _exported_features(layer):
-            if not isinstance(gid, int) or _changes(baseline.get(gid), feature):
+            if (
+                not isinstance(gid, int)
+                or _changes(baseline.get(gid), feature)
+                or _removed_properties(baseline.get(gid), feature)
+            ):
                 return True
             seen.add(gid)
         return seen != set(baseline)
@@ -1843,6 +1848,12 @@ def _changes(previous, feature):
     if previous.get("geometry") != feature.get("geometry"):
         changes["geometry"] = feature.get("geometry")
     return changes
+
+
+def _removed_properties(previous, feature):
+    """The properties `previous` had that `feature` no longer has."""
+    before = (previous or {}).get("properties") or {}
+    return set(before) - set(feature["properties"])
 
 
 def _table_id_probe(client, dataset_id):

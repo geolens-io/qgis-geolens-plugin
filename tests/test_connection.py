@@ -1720,3 +1720,21 @@ def test_add_features_in_view_sends_no_bbox_while_the_map_is_empty(
         QgsProject.instance().clear()
         canvas.setDestinationCrs(QgsCoordinateReferenceSystem())
         canvas.setExtent(QgsRectangle())
+
+
+def test_a_cleared_key_field_is_not_refilled_from_the_session(
+    qgis_iface, clean_profile_settings
+):
+    from geolens_qgis.dialogs import GeoLensDock
+
+    dock = GeoLensDock(qgis_iface, opener=_FakeGeoLens())
+    try:
+        first = dock.use_server("https://a.example.org")
+        dock.key_edit.setText(TEST_KEY)
+        dock.use_server("https://b.example.org")
+        dock.use_server("https://a.example.org")
+        assert dock.key_edit.text() == TEST_KEY
+        dock.key_edit.setText("")
+        assert dock.session_key_for(first) == ""
+    finally:
+        dock.cleanup()

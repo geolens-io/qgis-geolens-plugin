@@ -116,6 +116,8 @@ def server_identity(url: str) -> str:
     if key is None:
         raise ValueError("GeoLens URL must be an HTTP(S) server URL")
     scheme, host, port, path = key
+    # A bare IPv6 host would read as host:port, and so equal another server's.
+    host = f"[{host}]" if ":" in host else host
     return f"{scheme}://{host}{f':{port}' if port else ''}{path}"
 
 

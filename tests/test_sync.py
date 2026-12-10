@@ -381,3 +381,20 @@ def test_a_layer_removed_during_the_sync_still_gets_a_report(loaded):
     settle(dock)
     assert [method for method, *_ in server.writes] == ["POST"]
     assert "Synchronized 1 change" in _shown(dock)
+
+
+def test_a_stopped_sync_still_reports_its_kept_edits_as_unsynced(loaded):
+    dock, layer = loaded(_Server(replaced=True))
+    _rename(layer, 1, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert layer.id() not in dock.baselines
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_a_removed_field_counts_as_an_unsynced_edit(loaded):
+    dock, layer = loaded(_Server())
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.deleteAttribute(layer.fields().indexOf("score"))
+    assert layer.commitChanges(False)
+    assert dock.has_unsynced_edits(layer)
