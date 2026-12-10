@@ -64,39 +64,42 @@ def item_sharing(
     known: tuple,
     sent: dict | None,
     shown: Sharing,
-    mine: frozenset,
+    known_groups: frozenset = frozenset(),
 ) -> tuple[Sharing, bool]:
     """What an existing item's entry sends, so it is never shared more widely
     than `shown`, and whether it keeps narrower sharing set in GeoLens.
 
     `current` is the item's (level, group ids) read just now, None when it is
-    new or unknown. `known` holds the levels this project already knew it at:
-    the one its last publish left, and for the map the one the dialog showed.
-    `sent` holds the fields that publish sent. A level the server holds that
-    is broader than `shown` is narrowed, even one the owner set in GeoLens. A
-    narrower one set in GeoLens since, which nobody chose here, is kept.
-    Otherwise `sent` is repeated while it still describes the item, since
-    GeoLens skips an entry identical to the one it last applied. Groups the
-    publisher isn't in (`mine`) can't be removed by them, so they are kept.
+    new or unknown. `known` holds the levels, and `known_groups` with the
+    groups `sent` names the group ids, this project already knew it at: what
+    its last publish sent or left, and for the map what the dialog showed.
+    An item shared more widely than `shown`, by its level or by any group
+    `shown` leaves off, is narrowed, even one the owner widened in GeoLens:
+    GeoLens removes every group an entry leaves off, groups the publisher
+    isn't in included, and refuses a publish key's entry that would also add
+    one with error A056. A narrower level, or a group removed in GeoLens
+    since, which nobody chose here, is kept. Otherwise
+    `sent` is repeated while it still describes the item, since GeoLens skips
+    an entry identical to the one it last applied.
     """
     if current is None:
-        return _send(shown, frozenset()), False
+        return _send(shown, False), False
     level, groups = current
-    hidden, visible = groups - mine, groups & mine
     wanted = frozenset(shown.groups or ())
-    listed = shown.groups is not None
     rank = LEVEL_RANK.get(level, len(LEVEL_RANK))
     shown_rank = LEVEL_RANK.get(shown.level, len(LEVEL_RANK))
-    broader = rank > shown_rank or (
-        rank == shown_rank and listed and not visible <= wanted
-    )
-    narrower = not broader and (rank < shown_rank or (listed and not wanted <= visible))
-    if broader:
-        return _send(shown, hidden), False
-    if narrower:
-        if level not in known:
+    # A publisher in no group sees no group list, and a private item no group.
+    compared = shown.groups is not None or shown_rank == 0
+    missing = wanted - groups if compared else frozenset()
+    removed = missing & (known_groups | frozenset((sent or {}).get("groups") or ()))
+    if rank > shown_rank or (rank == shown_rank and compared and groups - wanted):
+        return _send(shown, bool(groups), removed), bool(removed)
+    if rank < shown_rank or missing:
+        if removed or (
+            rank < shown_rank and _level(level) not in {_level(k) for k in known}
+        ):
             return Sharing(), True
-        return _send(shown, hidden), False
+        return _send(shown, bool(groups)), False
     same_level = sent and _level(sent.get("visibility", level)) == _level(level)
     if same_level and frozenset(sent.get("groups", groups) or ()) == groups:
         repeated = Sharing(
@@ -108,11 +111,13 @@ def item_sharing(
     return Sharing(), False
 
 
-def _send(shown: Sharing, hidden: frozenset) -> Sharing:
-    groups = None if shown.groups is None else [*shown.groups, *sorted(hidden)]
+def _send(shown: Sharing, has_groups: bool, removed=frozenset()) -> Sharing:
+    groups = shown.groups
+    if groups is None and has_groups and LEVEL_RANK.get(shown.level) == 0:
+        groups = []
     return Sharing(
         level=shown.level,
-        groups=groups,
+        groups=None if groups is None else [g for g in groups if g not in removed],
         changed=True,
         public_fallback=shown.public_fallback,
     )

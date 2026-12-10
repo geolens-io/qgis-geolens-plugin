@@ -632,8 +632,8 @@
         <translation>In GeoLens bearbeitete Darstellung behalten</translation>
     </message>
     <message>
-        <source>Kept narrower sharing set in GeoLens: {item}</source>
-        <translation>In GeoLens festgelegte engere Freigabe beibehalten: {item}</translation>
+        <source>Kept narrower sharing set in GeoLens: {item}. {who}</source>
+        <translation>In GeoLens festgelegte engere Freigabe beibehalten: {item}. {who}</translation>
     </message>
     <message>
         <source>Key</source>
@@ -854,6 +854,10 @@
     <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>Fügen Sie einen GeoLens-API-Schlüssel ein, um ihn für diesen Server in der QGIS-Authentifizierungsdatenbank zu speichern. Er wird mit dem QGIS-Hauptpasswort verschlüsselt.</translation>
+    </message>
+    <message>
+        <source>People outside your organization won't see it.</source>
+        <translation>Personen außerhalb Ihrer Organisation sehen es nicht.</translation>
     </message>
     <message>
         <source>Point layer</source>
@@ -1120,6 +1124,10 @@
         <translation>Als Webkarte freigeben…</translation>
     </message>
     <message>
+        <source>Share it in GeoLens, or lower the Sharing level.</source>
+        <translation>Geben Sie es in GeoLens frei oder senken Sie die Freigabestufe.</translation>
+    </message>
+    <message>
         <source>Share link:</source>
         <translation>Freigabelink:</translation>
     </message>
@@ -1296,6 +1304,14 @@
         <translation>Der Renderer wird nicht unterstützt, daher wird ein Einzelsymbol veröffentlicht.</translation>
     </message>
     <message>
+        <source>The rest of your organization and people outside it won't see it.</source>
+        <translation>Der Rest Ihrer Organisation und Personen außerhalb sehen es nicht.</translation>
+    </message>
+    <message>
+        <source>The rest of your organization won't see it.</source>
+        <translation>Der Rest Ihrer Organisation sieht es nicht.</translation>
+    </message>
+    <message>
         <source>The selected QGIS authentication configuration can't be used with GeoLens. Choose an API Header configuration that sends X-Api-Key.</source>
         <translation>Die gewählte QGIS-Authentifizierungskonfiguration kann mit GeoLens nicht verwendet werden. Wählen Sie eine API-Header-Konfiguration, die X-Api-Key sendet.</translation>
     </message>
@@ -1338,6 +1354,10 @@
     <message>
         <source>The server sent a response GeoLens couldn't read. It may run an incompatible version.</source>
         <translation>Der Server hat eine Antwort gesendet, die GeoLens nicht lesen kann. Möglicherweise läuft dort eine inkompatible Version.</translation>
+    </message>
+    <message>
+        <source>These groups won't see it: {groups}.</source>
+        <translation>Diese Gruppen sehen es nicht: {groups}.</translation>
     </message>
     <message>
         <source>This API key's scope can't publish.</source>

@@ -294,7 +294,7 @@ class PublishRun:
         if self.refresh is not None:
             try:
                 self.refresh(self.manifest)
-            except GeoLensError as error:
+            except Exception as error:  # noqa: BLE001  # broad: Analyze's choice stands
                 QgsMessageLog.logMessage(
                     f"Sharing wasn't read again before the publish: {error}",
                     LOG_TAG,

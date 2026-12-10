@@ -632,8 +632,8 @@
         <translation>保留在 GeoLens 中编辑的样式</translation>
     </message>
     <message>
-        <source>Kept narrower sharing set in GeoLens: {item}</source>
-        <translation>保留了在 GeoLens 中设置的更窄共享范围：{item}</translation>
+        <source>Kept narrower sharing set in GeoLens: {item}. {who}</source>
+        <translation>保留了在 GeoLens 中设置的更窄共享范围：{item}。{who}</translation>
     </message>
     <message>
         <source>Key</source>
@@ -854,6 +854,10 @@
     <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>粘贴 GeoLens API 密钥，将其保存到此服务器的 QGIS 认证数据库中。密钥会用 QGIS 主密码加密。</translation>
+    </message>
+    <message>
+        <source>People outside your organization won't see it.</source>
+        <translation>组织外部的人员将看不到它。</translation>
     </message>
     <message>
         <source>Point layer</source>
@@ -1120,6 +1124,10 @@
         <translation>共享为 Web 地图…</translation>
     </message>
     <message>
+        <source>Share it in GeoLens, or lower the Sharing level.</source>
+        <translation>在 GeoLens 中共享它，或降低共享级别。</translation>
+    </message>
+    <message>
         <source>Share link:</source>
         <translation>共享链接：</translation>
     </message>
@@ -1296,6 +1304,14 @@
         <translation>不支持该渲染器，因此发布为单一符号。</translation>
     </message>
     <message>
+        <source>The rest of your organization and people outside it won't see it.</source>
+        <translation>组织中的其他人以及组织外部的人员将看不到它。</translation>
+    </message>
+    <message>
+        <source>The rest of your organization won't see it.</source>
+        <translation>组织中的其他人将看不到它。</translation>
+    </message>
+    <message>
         <source>The selected QGIS authentication configuration can't be used with GeoLens. Choose an API Header configuration that sends X-Api-Key.</source>
         <translation>所选的 QGIS 认证配置无法用于 GeoLens。请选择发送 X-Api-Key 的 API Header 配置。</translation>
     </message>
@@ -1338,6 +1354,10 @@
     <message>
         <source>The server sent a response GeoLens couldn't read. It may run an incompatible version.</source>
         <translation>服务器发来的响应 GeoLens 无法读取，它运行的版本可能不兼容。</translation>
+    </message>
+    <message>
+        <source>These groups won't see it: {groups}.</source>
+        <translation>这些组将看不到它：{groups}。</translation>
     </message>
     <message>
         <source>This API key's scope can't publish.</source>

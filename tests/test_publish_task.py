@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("pytest_qgis")
 
 from qgis.core import QgsProject  # noqa: E402
+from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
@@ -30,8 +31,9 @@ from test_publish_dialog import (  # noqa: E402
 from geolens_qgis.dialogs import publish_dialog as publish_module  # noqa: E402
 from geolens_qgis.dialogs.jobs_dock import JobsDock  # noqa: E402
 from geolens_qgis.dialogs.result_card import audience  # noqa: E402
-from geolens_qgis.publish import compare, identity, thumbnail  # noqa: E402
+from geolens_qgis.publish import analyze, compare, identity, thumbnail  # noqa: E402
 from geolens_qgis.publish import run as publish_run  # noqa: E402
+from geolens_qgis.publish.manifest import Sharing, item_sharing  # noqa: E402
 
 VIEWER = f"{SERVER}/maps/{MAP_ID}"
 EDITED = (
@@ -1223,8 +1225,30 @@ def test_data_shared_more_narrowly_in_geolens_is_kept_and_listed(make_dialog):
     run_analyze(dialog)
     assert sent_dataset(server) == {}
     (kept,) = [m for m in dialog.messages if m.code == "A056"]
-    assert kept.message == "Kept narrower sharing set in GeoLens: parks"
+    assert kept.message == (
+        "Kept narrower sharing set in GeoLens: parks. "
+        "The rest of your organization won't see it."
+    )
     assert kept.severity == "warning"
+    assert kept.action == analyze.FIX_SHARING
+
+
+def test_a_group_removed_in_geolens_is_kept_off_and_named(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "private", "groups": []},
+        "restricted",
+        {"visibility": "private", "groups": [GROUP]},
+    )
+    dialog.groups_list.item(0).setCheckState(Qt.CheckState.Checked)
+    run_analyze(dialog)
+    assert sent_dataset(server) == {}
+    (kept,) = [m for m in dialog.messages if m.code == "A056"]
+    assert kept.message == (
+        "Kept narrower sharing set in GeoLens: parks. "
+        "These groups won't see it: Parks staff."
+    )
+    assert kept.action == analyze.FIX_SHARING
 
 
 def test_a_public_level_geolens_fell_back_from_is_not_sent_again(make_dialog):
@@ -1240,17 +1264,81 @@ def test_a_public_level_geolens_fell_back_from_is_not_sent_again(make_dialog):
     assert sent_dataset(server).get("visibility") != "public"
 
 
-def test_groups_the_publisher_isnt_in_are_kept_when_narrowing(make_dialog):
-    hidden = "f00dfeed-0000-4000-8000-000000000001"
+HIDDEN = "f00dfeed-0000-4000-8000-000000000001"
+
+
+def test_groups_the_publisher_isnt_in_are_removed_when_narrowing(make_dialog):
     dialog, server = republish_with_dataset(
         make_dialog,
-        {"visibility": "restricted", "groups": [{"id": GROUP}, {"id": hidden}]},
+        {"visibility": "restricted", "groups": [{"id": GROUP}, {"id": HIDDEN}]},
         "restricted",
         {},
     )
     run_analyze(dialog)
-    # Parks staff is unchecked, so it is removed; the hidden group can't be.
-    assert sent_dataset(server) == {"visibility": "private", "groups": [hidden]}
+    # GeoLens removes any group an entry leaves off, the publisher's or not.
+    assert sent_dataset(server) == {"visibility": "private", "groups": []}
+
+
+def shown(level, groups=None):
+    return Sharing(level=level, groups=groups, changed=True)
+
+
+def test_a_publisher_in_no_group_still_removes_the_groups_of_a_private_item():
+    sent, kept = item_sharing(
+        ("restricted", frozenset({HIDDEN})), ("restricted",), {}, shown("private")
+    )
+    assert sent.fields() == {"visibility": "private", "groups": []}
+    assert not kept
+
+
+def test_a_group_the_dialog_loaded_and_geolens_removed_is_not_added_back():
+    current = ("private", frozenset())
+    sent, kept = item_sharing(
+        current, ("restricted",), None, shown("private", [GROUP]), frozenset({GROUP})
+    )
+    assert (sent.fields(), kept) == ({}, True)
+    sent, kept = item_sharing(current, ("restricted",), None, shown("private", [GROUP]))
+    assert sent.fields() == {"visibility": "private", "groups": [GROUP]}
+
+
+def test_narrowing_leaves_off_a_group_removed_in_geolens():
+    sent, kept = item_sharing(
+        ("restricted", frozenset({HIDDEN})),
+        ("restricted",),
+        {"visibility": "private", "groups": [GROUP]},
+        shown("private", [GROUP]),
+    )
+    assert sent.fields() == {"visibility": "private", "groups": []}
+    assert kept
+
+
+def test_restricted_and_private_are_the_same_known_level():
+    sent, kept = item_sharing(
+        ("restricted", frozenset({GROUP})), ("private",), {}, shown("internal", [])
+    )
+    assert sent.fields() == {"visibility": "internal", "groups": []}
+    assert not kept
+
+
+def test_a_malformed_answer_to_the_sharing_read_keeps_analyzes_decision(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+
+    def malform():
+        server.details["id-parks-key"] = {"visibility": "public", "groups": 7}
+
+    server.on_upload = malform
+    publish(dialog)
+    first, *_ = applies(server)
+    assert [d.get("visibility") for d in first["datasets"]] == ["internal"]
+    wait_for(lambda: dialog.jobs.runs[0].status != "running")
+    assert dialog.jobs.runs[0].status == "finished"
 
 
 def test_a_map_widened_in_geolens_after_the_dialog_opened_is_narrowed(make_dialog):
@@ -1265,6 +1353,56 @@ def test_a_map_widened_in_geolens_after_the_dialog_opened_is_narrowed(make_dialo
     server.prior = {**server.prior, "visibility": "public"}
     run_analyze(dialog)
     assert server.manifests[-1]["maps"][0].get("visibility") == "internal"
+
+
+def test_a_cancel_during_a_failed_sharing_read_cancels_the_uploads(
+    make_dialog, monkeypatch
+):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+    analyzed = len(server.uploads)
+
+    read = publish_module.read_sharing
+
+    def cancel_and_fail(*args):
+        if len(server.uploads) == analyzed:
+            return read(*args)
+        dialog._publish_task.cancel()
+        raise TypeError("malformed")
+
+    monkeypatch.setattr(publish_module, "read_sharing", cancel_and_fail)
+    server.cancelled.clear()
+    publish(dialog)
+    assert applies(server) == []
+    assert server.cancelled == server.uploads[analyzed:] != []
+
+
+def test_a_group_removed_from_the_map_after_the_dialog_opened_stays_off(
+    make_dialog,
+):
+    point_layer("parks")
+    identity.record_map(
+        QgsProject.instance(),
+        SERVER,
+        {"manifest_key": "map-key", "map_id": MAP_ID, "visibility": "restricted"},
+    )
+    server = PublishServer(
+        prior={"id": MAP_ID, "visibility": "restricted", "groups": [{"id": GROUP}]}
+    )
+    dialog, _ = make_dialog(server)
+    assert dialog.chosen_groups() == [GROUP]
+    server.prior = {**server.prior, "visibility": "private", "groups": []}
+    run_analyze(dialog)
+    map_entry = server.manifests[-1]["maps"][0]
+    assert "groups" not in map_entry and "visibility" not in map_entry
+    (kept,) = [m for m in dialog.messages if m.code == "A056"]
+    assert kept.message.endswith("These groups won't see it: Parks staff.")
 
 
 def test_sharing_is_read_again_just_before_the_apply(make_dialog):

@@ -44,6 +44,7 @@ from ..publish import analyze, compare, identity, thumbnail
 from ..publish import run as publish_run
 from ..publish.export import TABLE, ExportTask, plan_export
 from ..publish.manifest import (
+    LEVEL_RANK,
     LayerChoice,
     Sharing,
     client_block,
@@ -149,24 +150,49 @@ def raw_sharing(detail) -> tuple | None:
     return detail["visibility"], frozenset(groups)
 
 
-def kept_message(name: str, layer_id: str = "") -> analyze.Message:
+def kept_message(
+    name: str, current: tuple, shown: Sharing, sent: Sharing, names: dict, layer_id=""
+) -> analyze.Message:
+    """Warning A056: `name`, at `current` (level, group ids), keeps narrower
+    sharing set in GeoLens than `shown` while its entry sends `sent`; it says
+    who won't see the item, naming groups by `names`."""
+    level, groups = current
+    rank = LEVEL_RANK.get(level, 0)
+    shown_rank = LEVEL_RANK.get(shown.level, 0)
+    if not sent.changed and rank < shown_rank:
+        if rank == 1:
+            who = tr("People outside your organization won't see it.")
+        elif shown_rank == 1:
+            who = tr("The rest of your organization won't see it.")
+        else:
+            who = tr(
+                "The rest of your organization and people outside it won't see it."
+            )
+    else:
+        left_out = frozenset(shown.groups or ()) - groups - frozenset(sent.groups or ())
+        who = tr("These groups won't see it: {groups}.").format(
+            groups=", ".join(sorted(names.get(g, g) for g in left_out))
+        )
     return analyze.Message(
         "A056",
         analyze.WARNING,
-        tr("Kept narrower sharing set in GeoLens: {item}").format(item=name),
+        tr("Kept narrower sharing set in GeoLens: {item}. {who}").format(
+            item=name, who=who
+        ),
         layer=name,
         layer_id=layer_id,
+        fix=tr("Share it in GeoLens, or lower the Sharing level."),
+        action=analyze.FIX_SHARING,
     )
 
 
-def sharing_refresh(
-    client, mode, map_entry, layer_entries, specs, map_spec, shown, mine
-):
+def sharing_refresh(client, mode, map_entry, layer_entries, specs, map_spec, shown):
     """A function that decides a manifest's sharing fields again from a new
     read of the server, for the publish task to call just before its apply.
 
     `specs` holds each dataset entry's (dataset id, known levels, sent fields)
-    by key, and `map_spec` the map's (known levels, as new) or None.
+    by key, and `map_spec` the map's (known levels, known groups, as new) or
+    None.
     """
 
     def refresh(manifest):
@@ -177,12 +203,13 @@ def sharing_refresh(
                 continue
             dataset_id, known, sent = spec
             current = states.get(dataset_id) if dataset_id else None
-            set_sharing(entry, item_sharing(current, known, sent, shown, mine)[0])
+            set_sharing(entry, item_sharing(current, known, sent, shown)[0])
         if map_spec is not None:
-            known, as_new = map_spec
+            known, known_groups, as_new = map_spec
             current = None if as_new else raw_sharing(prior)
+            decided = item_sharing(current, known, None, shown, known_groups)[0]
             for entry in manifest.get("maps") or ():
-                set_sharing(entry, item_sharing(current, known, None, shown, mine)[0])
+                set_sharing(entry, decided)
         set_public_fallback(manifest, shown.public_fallback)
 
     return refresh
@@ -411,6 +438,7 @@ class PublishDialog(QDialog):
         # Analyze and publish; None when unknown.
         self._map_state: tuple | None = None
         self._loaded_level: str | None = None
+        self._loaded_groups: frozenset = frozenset()
         self._tasks: list[QgsTask] = []
         self._export_folder: Path | None = None
         self._generation = 0
@@ -702,6 +730,7 @@ class PublishDialog(QDialog):
         self.document = {}
         self._map_state = None
         self._loaded_level = None
+        self._loaded_groups = frozenset()
         self.analyzed = False
         saved = self._saved()
         if saved is None:
@@ -744,6 +773,7 @@ class PublishDialog(QDialog):
         self.document = document
         # The level the dialog showed: choosing another is deliberate.
         self._loaded_level = prior.get("visibility") if prior else None
+        self._loaded_groups = (raw_sharing(prior) or (None, frozenset()))[1]
         self.status.setText("")
         flags = document.get("flags") or {}
         self.editing_label.setText(
@@ -1092,11 +1122,11 @@ class PublishDialog(QDialog):
             self.layers, saved.url, fresh, ignore_stored=as_new
         )
         shown = self.sharing()
-        mine = frozenset(
-            g.get("id")
+        group_names = {
+            g["id"]: str(g.get("name") or g["id"])
             for g in (document.get("me") or {}).get("groups") or ()
-            if isinstance(g, dict)
-        )
+            if isinstance(g, dict) and g.get("id")
+        }
         choices = []
         visible = self._tree_visibility()
         for layer in self.layers:
@@ -1182,10 +1212,18 @@ class PublishDialog(QDialog):
                 self._dataset_states.get(dataset_id) if dataset_id else None,
                 *specs[choice.key][1:],
                 shown,
-                mine,
             )
             if kept:
-                rows.append(kept_message(choice.layer.name(), choice.layer.id()))
+                rows.append(
+                    kept_message(
+                        choice.layer.name(),
+                        self._dataset_states[dataset_id],
+                        shown,
+                        entry_sharing,
+                        group_names,
+                        choice.layer.id(),
+                    )
+                )
             entry = dataset_entry(
                 choice,
                 item,
@@ -1213,10 +1251,22 @@ class PublishDialog(QDialog):
                 map_spec = (stored_map.get("visibility"), self._loaded_level)
             map_key = map_key or fresh.setdefault("", identity.new_key("map"))
             map_sharing, kept = item_sharing(
-                None if as_new else self._map_state, map_spec or (), None, shown, mine
+                None if as_new else self._map_state,
+                map_spec or (),
+                None,
+                shown,
+                self._loaded_groups,
             )
             if kept:
-                rows.append(kept_message(self.name_edit.text() or tr("Map")))
+                rows.append(
+                    kept_message(
+                        self.name_edit.text() or tr("Map"),
+                        self._map_state,
+                        shown,
+                        map_sharing,
+                        group_names,
+                    )
+                )
         map_sharing.public_fallback = shown.public_fallback
         self._analyzed_name = self.name_edit.text()
         result_draft = draft(
@@ -1263,9 +1313,8 @@ class PublishDialog(QDialog):
                 identity.map_entry(self.project, saved.url),
                 [identity.layer_entry(layer, saved.url) for layer in self.layers],
                 specs,
-                (map_spec or (), as_new) if map_key else None,
+                (map_spec or (), self._loaded_groups, as_new) if map_key else None,
                 shown,
-                mine,
             )
             self._send_publish(
                 saved, choices, map_key, result_draft, uploads, shown, publish, refresh
