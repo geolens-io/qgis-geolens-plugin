@@ -76,6 +76,10 @@
         <translation>此连接在 GeoLens 面板中的名称</translation>
     </message>
     <message>
+        <source>A publish from this project to this server is still running. Publish again once it finishes in GeoLens Jobs.</source>
+        <translation>此项目发布到此服务器的操作仍在运行。请在 GeoLens 作业中完成后再次发布。</translation>
+    </message>
+    <message>
         <source>API key</source>
         <translation>API 密钥</translation>
     </message>

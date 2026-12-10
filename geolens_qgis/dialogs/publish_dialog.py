@@ -50,7 +50,7 @@ from ..publish.manifest import (
     dataset_entry,
     draft,
 )
-from .jobs_dock import JobsDock, Run
+from .jobs_dock import RUNNING, JobsDock, Run
 from .result_card import ResultCard, card_for
 
 INSTALL_URL = "https://docs.getgeolens.com/guides/quickstart/install/"
@@ -135,6 +135,34 @@ class DryRunTask(QgsTask):
                     self.uncancelled.append(job_id)
             if self.folder is not None:
                 shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def server_sharing(detail) -> tuple | None:
+    """(level, group ids) of a map or dataset `detail` as the Sharing controls
+    show it, or None without one."""
+    if not isinstance(detail, dict) or not detail.get("visibility"):
+        return None
+    level = detail["visibility"]
+    groups = [g.get("id") for g in detail.get("groups") or () if isinstance(g, dict)]
+    return ("private" if level == "restricted" else level), frozenset(groups)
+
+
+def read_sharing(client, mode, entry, layer_entries) -> tuple:
+    """The detail whose sharing the dialog shows (the map's, or in layer mode
+    the first published dataset's) and each published dataset's state."""
+    prior = None
+    try:
+        if mode == "map" and entry.get("map_id"):
+            prior = client.map_detail(entry["map_id"])
+        elif mode == "layer":
+            published = next((e for e in layer_entries if e.get("dataset_id")), None)
+            if published:
+                prior = client.dataset_detail(published["dataset_id"])
+    except GeoLensError as error:
+        # A deleted or no-longer-visible item just has no prior.
+        if getattr(error, "status", None) not in (403, 404):
+            raise
+    return prior, dataset_states(client, layer_entries)
 
 
 def dataset_states(client, entries) -> dict[str, tuple]:
@@ -328,7 +356,9 @@ class PublishDialog(QDialog):
         self.messages: list[analyze.Message] = []
         self.analyzed = False
         self.last_manifest: dict | None = None
-        self._initial_sharing: tuple | None = None
+        # The (level, group ids) the item has on the server, read just before
+        # each Analyze and publish; None when unknown, so the level is sent.
+        self._server_sharing: tuple | None = None
         self._tasks: list[QgsTask] = []
         self._export_folder: Path | None = None
         self._generation = 0
@@ -341,7 +371,7 @@ class PublishDialog(QDialog):
         self._fresh_keys: dict[str, dict[str, str]] = {}
         # The last dry run's answer, which the overwrite warning compares from.
         self._dry_run: dict | None = None
-        # Each published dataset's current (visibility, group ids) on the server.
+        # Each published dataset's (visibility, group ids), read with it.
         self._dataset_states: dict[str, tuple] = {}
         self._dry_names: dict[str, str] = {}
         self._publish_task: publish_run.PublishTask | None = None
@@ -618,7 +648,7 @@ class PublishDialog(QDialog):
         self._generation += 1
         self.connection = None
         self.document = {}
-        self._initial_sharing = None
+        self._server_sharing = None
         self.analyzed = False
         saved = self._saved()
         if saved is None:
@@ -644,21 +674,9 @@ class PublishDialog(QDialog):
         def load():
             document = client.capabilities(strict=True)["document"]
             collections = client.collections() if document.get("me") else []
-            states = dataset_states(client, layer_entries) if document.get("me") else {}
-            prior = None
-            try:
-                if mode == "map" and entry.get("map_id"):
-                    prior = client.map_detail(entry["map_id"])
-                elif mode == "layer":
-                    published = next(
-                        (e for e in layer_entries if e.get("dataset_id")), None
-                    )
-                    if published:
-                        prior = client.dataset_detail(published["dataset_id"])
-            except GeoLensError as error:
-                # A deleted or no-longer-visible item just has no prior.
-                if getattr(error, "status", None) not in (403, 404):
-                    raise
+            prior, states = None, {}
+            if document.get("me"):
+                prior, states = read_sharing(client, mode, entry, layer_entries)
             return document, collections, prior, states
 
         self._run(
@@ -669,9 +687,9 @@ class PublishDialog(QDialog):
         )
 
     def _loaded(self, value):
-        document, collections, prior, states = value
+        document, collections, prior, _states = value
         self.document = document
-        self._dataset_states = states
+        self._server_sharing = server_sharing(prior)
         self.status.setText("")
         flags = document.get("flags") or {}
         self.editing_label.setText(
@@ -718,14 +736,9 @@ class PublishDialog(QDialog):
         """Show the server's current sharing on a republish; else what this project chose."""
         saved = self._saved()
         level, groups = None, []
-        if isinstance(prior, dict) and prior.get("visibility"):
-            level = prior["visibility"]
-            groups = [
-                g.get("id") for g in prior.get("groups") or () if isinstance(g, dict)
-            ]
-            if level == "restricted":
-                level = "private"
-            self._initial_sharing = (level, frozenset(groups))
+        current = server_sharing(prior)
+        if current is not None:
+            level, groups = current[0], list(current[1])
         else:
             remembered = identity.remembered_sharing(self.project, saved.url)
             level = remembered.get("level")
@@ -763,7 +776,7 @@ class PublishDialog(QDialog):
         groups = self.chosen_groups()
         if groups and level is None:
             level = "private"
-        changed = self._initial_sharing != (level, frozenset(groups))
+        changed = self._server_sharing != (level, frozenset(groups))
         return Sharing(
             level=level,
             groups=groups if self.groups_list.count() else None,
@@ -778,11 +791,24 @@ class PublishDialog(QDialog):
         return self.sharing_combo.currentIndex() >= 0 or bool(self.chosen_groups())
 
     def publish_allowed(self) -> bool:
-        """Whether Publish could run: a Sharing choice and an Analyze without errors."""
+        """Whether Publish could run: a Sharing choice, an Analyze without
+        errors, and no other publish from this project to this server running."""
         return (
             self.sharing_chosen()
             and self.analyzed
             and not analyze.blocks_publish(self.messages)
+            and not self.publish_running()
+        )
+
+    def publish_running(self) -> bool:
+        """Whether the Jobs dock runs a publish from this project to this server:
+        a second one would race it for the same items."""
+        saved = self._saved()
+        return saved is not None and any(
+            run.status == RUNNING
+            and run.server_url == saved.url
+            and not getattr(run.record, "moved", False)
+            for run in self.jobs.runs
         )
 
     def _update_publish(self):
@@ -792,6 +818,11 @@ class PublishDialog(QDialog):
             reason = tr("Run Analyze first.")
         elif analyze.blocks_publish(self.messages):
             reason = tr("Fix the errors Analyze found first.")
+        elif self.publish_running():
+            reason = tr(
+                "A publish from this project to this server is still running. "
+                "Publish again once it finishes in GeoLens Jobs."
+            )
         else:
             reason = tr("Publish to GeoLens. Its progress shows in GeoLens Jobs.")
         self.publish_button.setEnabled(self.publish_allowed() and not self.busy)
@@ -903,15 +934,37 @@ class PublishDialog(QDialog):
             )
             return
         client = self.connection.client
+        mode = self.mode
+        entry = identity.map_entry(self.project, saved.url)
+        layer_entries = [
+            identity.layer_entry(layer, saved.url) for layer in self.layers
+        ]
+
+        def read():
+            document = client.capabilities(strict=True)["document"]
+            prior, states = None, {}
+            if document.get("me"):
+                try:
+                    prior, states = read_sharing(client, mode, entry, layer_entries)
+                except GeoLensError:
+                    # Unknown sharing: the level shown is sent.
+                    prior, states = None, {}
+            return document, prior, states
+
         self._run(
             tr("Analyzing…") if publish is None else tr("Preparing the publish…"),
-            lambda: client.capabilities(strict=True)["document"],
-            lambda document: self._checked_connection(saved, document, publish),
+            read,
+            lambda value: self._checked_connection(saved, value, publish),
             failed=lambda error: self._show_messages([analyze.error_message(error)]),
         )
 
-    def _checked_connection(self, saved, document, publish=None):
+    def _checked_connection(self, saved, value, publish=None):
+        document, prior, states = value
         self.document = document
+        # Compared with what the server holds now, not when the dialog opened:
+        # another publish, or one whose answer was lost, may have changed it.
+        self._server_sharing = server_sharing(prior)
+        self._dataset_states = states
         rows = analyze.connection_checks(document, map_publish=self.mode == "map")
         if any(row.code in ("A080", "A001") for row in rows):
             self._show_messages(rows)
@@ -1045,8 +1098,8 @@ class PublishDialog(QDialog):
             if item is None or choice.dataset_id is not None:
                 continue
             entry_sharing = sharing
-            if choice.published and not sharing.changed:
-                entry_sharing = self._repeated_sharing(choice.layer, saved) or sharing
+            if not sharing.changed:
+                entry_sharing = self._dataset_sharing(choice, saved, sharing)
             entry = dataset_entry(
                 choice,
                 item,
@@ -1290,7 +1343,13 @@ class PublishDialog(QDialog):
             folder=folder,
             transport=connection.transport,
         )
-        run = Run(title=title, server=saved.name, client=own_client(connection.client))
+        run = Run(
+            title=title,
+            server=saved.name,
+            client=own_client(connection.client),
+            server_url=saved.url,
+            record=record,
+        )
         project, url, server = self.project, saved.url, saved.name
 
         # Runs from the Jobs dock, so it writes the keys even after this
@@ -1310,6 +1369,8 @@ class PublishDialog(QDialog):
     @pyqtSlot(object)
     def _run_finished(self, run):
         if run is not getattr(self, "_publish_run", None):
+            # Another dialog's publish ended: this one may publish again.
+            self._update_publish()
             return
         self._publish_task = None
         self._publish_run = None
@@ -1334,8 +1395,6 @@ class PublishDialog(QDialog):
         # What Analyze found no longer describes the server.
         self.analyzed = False
         self._dry_run = None
-        if outcome.applied:
-            self._rebase(outcome)
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
         if outcome.cancelled and not outcome.applied:
@@ -1353,43 +1412,6 @@ class PublishDialog(QDialog):
         self.status.setText(text)
         self._update_publish()
 
-    def _rebase(self, outcome):
-        """Take what an applied publish left on the server as the sharing that
-        the next publish from this dialog compares with."""
-        ids = {
-            g.get("name"): g.get("id")
-            for g in (self.document.get("me") or {}).get("groups") or ()
-            if isinstance(g, dict)
-        }
-
-        def group_ids(names):
-            # Results name groups; the dialog compares them by id.
-            return frozenset(ids.get(name, name) for name in names or ())
-
-        kept = [
-            d
-            for d in outcome.datasets
-            if d.visibility and d.state != publish_run.FAILED
-        ]
-        for dataset in kept:
-            if dataset.dataset_id:
-                self._dataset_states[dataset.dataset_id] = (
-                    dataset.visibility,
-                    group_ids(dataset.groups),
-                )
-        level, groups = None, None
-        if self.mode == "map" and not outcome.map_written and kept:
-            # The data has the new sharing and the map the old: neither is a
-            # baseline, so the next publish sends the level shown.
-            self._initial_sharing = None
-        elif self.mode == "map" and outcome.map_written:
-            level, groups = outcome.map.get("visibility"), outcome.map.get("groups")
-        elif self.mode == "layer" and kept:
-            level, groups = kept[0].visibility, kept[0].groups
-        if level:
-            level = "private" if level == "restricted" else level
-            self._initial_sharing = (level, group_ids(groups))
-
     def _show_result(self, card):
         if self.result_tab is not None:
             index = self.tabs.indexOf(self.result_tab)
@@ -1401,24 +1423,32 @@ class PublishDialog(QDialog):
         self.tabs.addTab(self.result_tab, tr("Result"))
         self.tabs.setCurrentWidget(self.result_tab)
 
-    def _repeated_sharing(self, layer, saved) -> Sharing | None:
-        """The sharing fields a published dataset sent last time, while GeoLens
-        still has what they set.
+    def _dataset_sharing(self, choice, saved, sharing: Sharing) -> Sharing:
+        """The sharing a dataset entry sends when the map's sharing is unchanged.
 
-        GeoLens skips an entry identical to the one it last applied, so a
-        republish that leaves sharing unchanged repeats them. Changed in
-        GeoLens since, they are left out, and the server keeps its sharing.
+        Each dataset is compared with its own sharing, read just before this
+        publish. Unknown, or left by an earlier publish differing from the
+        level shown, the level shown is sent. Changed in GeoLens since this
+        project last published it, nothing is sent, and GeoLens keeps it.
+        Otherwise the fields the last publish sent are repeated: GeoLens skips
+        an entry identical to the one it last applied.
         """
-        entry = identity.layer_entry(layer, saved.url)
-        sent = entry.get("sent")
+        shown = Sharing(level=sharing.level, groups=sharing.groups, changed=True)
+        entry = identity.layer_entry(choice.layer, saved.url)
         current = self._dataset_states.get(entry.get("dataset_id") or "")
-        if not isinstance(sent, dict) or not sent or current is None:
-            return None
+        if current is None:
+            return shown
         visibility, groups = current
         if entry.get("visibility") != visibility:
-            return None
+            return sharing
+        level = "private" if visibility == "restricted" else visibility
+        if (level, groups) != (sharing.level, frozenset(sharing.groups or ())):
+            return shown
+        sent = entry.get("sent")
+        if not isinstance(sent, dict) or not sent:
+            return sharing
         if "groups" in sent and frozenset(sent["groups"] or ()) != groups:
-            return None
+            return sharing
         return Sharing(
             level=sent.get("visibility"), groups=sent.get("groups"), changed=True
         )

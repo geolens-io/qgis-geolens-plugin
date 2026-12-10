@@ -76,6 +76,10 @@
         <translation>Un nom pour cette connexion dans le panneau GeoLens</translation>
     </message>
     <message>
+        <source>A publish from this project to this server is still running. Publish again once it finishes in GeoLens Jobs.</source>
+        <translation>Une publication de ce projet vers ce serveur est toujours en cours. Publiez de nouveau une fois qu'elle est terminée dans Tâches GeoLens.</translation>
+    </message>
+    <message>
         <source>API key</source>
         <translation>Clé API</translation>
     </message>

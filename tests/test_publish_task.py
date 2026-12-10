@@ -115,6 +115,14 @@ class PublishServer(FakeServer):
             if self.dataset_override:
                 result.update(self.dataset_override(d, job_id))
             results.append(result)
+            if result["action"] != "error":
+                # What the dataset's detail reads once its job has run.
+                held = result["dataset_id"] or dataset_id(job_id)
+                before = self.details.get(held, {"visibility": "internal"})
+                self.details[held] = {
+                    "visibility": d.get("visibility", before["visibility"]),
+                    "groups": [],
+                }
         maps = []
         for m in manifest.get("maps") or ():
             if datasets and any(r["action"] in ("create", "update") for r in results):
@@ -134,6 +142,8 @@ class PublishServer(FakeServer):
                     }
                 )
             else:
+                if self.prior is not None and "visibility" in m:
+                    self.prior = {**self.prior, "visibility": m["visibility"]}
                 maps.append(
                     {
                         "map_key": m["key"],
@@ -1041,7 +1051,8 @@ def test_sharing_is_sent_after_a_publish_that_left_the_map_unwritten(
     publish(dialog)
     new = applies(server)[before:]
     assert [d.get("visibility") for d in new[0]["datasets"]] == ["private"]
-    assert new[-1]["maps"][0].get("visibility") == "private"
+    # The map was never made internal, so it is left as it is.
+    assert server.prior["visibility"] == "private"
 
 
 def test_the_jobs_dock_gets_its_own_client(make_dialog):
@@ -1054,3 +1065,102 @@ def test_the_jobs_dock_gets_its_own_client(make_dialog):
     (run,) = dialog.jobs.runs
     assert run.client is not dialog.connection.client
     assert run.client.base_url == dialog.connection.client.base_url
+
+
+def private_map_republish(make_dialog, **kwargs):
+    point_layer("parks")
+    server = PublishServer(prior={"id": MAP_ID, "visibility": "private", "groups": []})
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    dialog, _ = make_dialog(server, **kwargs)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    return dialog, server
+
+
+def choose(dialog, level):
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+
+
+def test_a_dialog_opened_while_a_publish_runs_waits_and_sends_what_it_shows(
+    make_dialog,
+):
+    first, server = private_map_republish(make_dialog)
+    choose(first, "internal")
+    run_analyze(first)
+    server.stuck.add("job-2")
+    first.publish()
+    wait_for(lambda: first.jobs.runs and first.jobs.runs[0].jobs)
+    first.done(0)
+    second, _ = make_dialog(server, jobs=first.jobs)
+    second.overwrite_prompt = lambda info: publish_module.CONTINUE
+    assert second.sharing_combo.currentData() == "private"
+    run_analyze(second)
+    assert not second.publish_allowed()
+    assert not second.publish_button.isEnabled()
+    assert "still running" in second.publish_button.toolTip()
+    server.stuck.clear()
+    wait_for(lambda: first.jobs.runs[0].status != "running")
+    assert server.prior["visibility"] == "internal"
+    assert second.publish_button.isEnabled()
+    before = len(applies(server))
+    run_analyze(second)
+    publish(second)
+    new = applies(server)[before:]
+    assert new[-1]["maps"][0].get("visibility") == "private"
+    assert server.prior["visibility"] == "private"
+
+
+def test_sharing_is_sent_after_an_apply_whose_answer_was_lost(make_dialog):
+    dialog, server = private_map_republish(make_dialog)
+    choose(dialog, "internal")
+    run_analyze(dialog)
+    answer = server.response
+
+    def applied_then_dropped(manifest):
+        if manifest["dry_run"]:
+            return answer(manifest)
+        server.response = answer
+        server.prior = {**server.prior, "visibility": "internal"}
+        raise OSError("Connection reset by peer")
+
+    server.response = applied_then_dropped
+    publish(dialog)
+    assert not dialog.jobs.runs[0].outcome.applied
+    before = len(applies(server))
+    choose(dialog, "private")
+    run_analyze(dialog)
+    publish(dialog)
+    new = applies(server)[before:]
+    assert [d.get("visibility") for d in new[0]["datasets"]] == ["private"]
+    assert new[-1]["maps"][0].get("visibility") == "private"
+    assert server.prior["visibility"] == "private"
+
+
+def test_a_dataset_an_earlier_publish_left_wider_than_the_map_is_narrowed(
+    make_dialog,
+):
+    # A publish that wrote the data but not the map left the dataset internal
+    # under a private map; publishing at the map's level narrows it again.
+    parks = point_layer("parks")
+    identity.record_layer(
+        parks,
+        SERVER,
+        {
+            "manifest_key": "parks-key",
+            "dataset_id": "id-parks-key",
+            "sent": {"visibility": "internal"},
+            "visibility": "internal",
+        },
+    )
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    server = PublishServer(prior={"id": MAP_ID, "visibility": "private", "groups": []})
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
+    dialog, _ = make_dialog(server)
+    assert dialog.sharing_combo.currentData() == "private"
+    run_analyze(dialog)
+    (entry,) = server.manifests[-1]["datasets"]
+    assert entry.get("visibility") == "private"
+    assert "visibility" not in server.manifests[-1]["maps"][0]

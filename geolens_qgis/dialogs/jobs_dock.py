@@ -49,6 +49,9 @@ class Run:
     server: str
     client: Any
     task: Any = None
+    server_url: str = ""
+    # The publish's `Record`, which knows whether its project is still open.
+    record: Any = None
     status: str = RUNNING
     progress: float = 0.0
     jobs: dict[str, publish_run.JobState] = field(default_factory=dict)
