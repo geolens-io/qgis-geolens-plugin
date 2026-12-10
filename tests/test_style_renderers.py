@@ -1418,9 +1418,22 @@ def test_a_layer_with_an_empty_scale_range_draws_nothing():
             "scale_range_clamped",
             "min_zoom",
             "the scale range is empty, so QGIS draws the layer at no scale: "
-            "nothing is drawn",
+            "published switched off and filtered to nothing",
         )
     ]
+
+
+def test_a_cluster_layer_with_an_empty_scale_range_is_switched_off():
+    layer = pop_layer()
+    renderer = QgsPointClusterRenderer()
+    renderer.setEmbeddedRenderer(QgsSingleSymbolRenderer(colored("#ff0000")))
+    layer.setRenderer(renderer)
+    layer.setScaleBasedVisibility(True)
+    layer.setMinimumScale(1000)
+    layer.setMaximumScale(50000)
+    entry, _ = convert(layer)
+    assert entry["style_config"]["render_mode"] == "cluster"
+    assert entry["visible"] is False
 
 
 def test_layer_opacity_visibility_and_blend_mode():

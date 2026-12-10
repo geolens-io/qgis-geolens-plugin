@@ -109,10 +109,14 @@ def convert_layer(
             "scale_range_clamped",
             "min_zoom",
             "the scale range is empty, so QGIS draws the layer at no scale: "
-            "nothing is drawn",
+            "published switched off and filtered to nothing",
         )
         min_zoom, max_zoom = None, None
+        # A cluster layer draws its bubbles from every point whatever the
+        # filter, so the layer is also switched off; it stays in the map, as
+        # it stays in the QGIS layer tree.
         style.filter = ["any"]
+        visible = False
     else:
         min_zoom, max_zoom = zoom_range(layer, losses, style.scale_range)
     entry: dict[str, Any] = {"key": key}
