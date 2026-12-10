@@ -923,3 +923,15 @@ def test_a_whitespace_summary_sends_no_description(make_dialog):
     assert "description" not in manifest["catalog"]
     assert all(d.get("description") != "" for d in manifest["datasets"])
     assert "A099" not in codes(dialog)
+
+
+def test_a_whitespace_summary_lets_the_layers_own_description_through(make_dialog):
+    parks = point_layer("parks")
+    metadata = parks.metadata()
+    metadata.setAbstract("Boundaries of city parks")
+    parks.setMetadata(metadata)
+    dialog, server = make_dialog(mode="layer", layers=[parks])
+    dialog.summary_edit.setPlainText("   ")
+    run_analyze(dialog)
+    (dataset,) = server.manifests[-1]["datasets"]
+    assert dataset["description"] == "Boundaries of city parks"
