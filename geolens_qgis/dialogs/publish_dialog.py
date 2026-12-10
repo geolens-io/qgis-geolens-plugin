@@ -15,6 +15,7 @@ from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -39,7 +40,8 @@ from ..client import GeoLensError
 from ..connection import GeoLensConnection
 from ..connections import current_connection_name, saved_connections
 from ..i18n import tr
-from ..publish import analyze, identity
+from ..publish import analyze, compare, identity, thumbnail
+from ..publish import run as publish_run
 from ..publish.export import TABLE, ExportTask, plan_export
 from ..publish.manifest import (
     LayerChoice,
@@ -48,6 +50,8 @@ from ..publish.manifest import (
     dataset_entry,
     draft,
 )
+from .jobs_dock import JobsDock, Run
+from .result_card import ResultCard, card_for
 
 INSTALL_URL = "https://docs.getgeolens.com/guides/quickstart/install/"
 LOG_TAG = "GeoLens"
@@ -55,6 +59,10 @@ LEVELS = ("private", "internal", "public")
 # Share of the dialog the Content tab's Item column may take; longer names elide.
 ITEM_COLUMN_SHARE = 0.4
 SEVERITY_ORDER = {analyze.ERROR: 0, analyze.WARNING: 1, analyze.INFO: 2}
+# The overwrite warning's answers.
+CONTINUE = "continue"
+AS_NEW = "as_new"
+CANCEL = "cancel"
 
 
 class DryRunTask(QgsTask):
@@ -129,6 +137,27 @@ class DryRunTask(QgsTask):
                 shutil.rmtree(self.folder, ignore_errors=True)
 
 
+def dataset_states(client, entries) -> dict[str, tuple]:
+    """(visibility, group ids) of each published dataset in `entries`."""
+    found = {}
+    for entry in entries:
+        dataset_id = entry.get("dataset_id")
+        if not dataset_id or entry.get("reference") or dataset_id in found:
+            continue
+        try:
+            detail = client.dataset_detail(dataset_id)
+        except GeoLensError as error:
+            # A deleted or no-longer-visible dataset just has no state.
+            if getattr(error, "status", None) not in (403, 404):
+                raise
+            continue
+        groups = frozenset(
+            g.get("id") for g in detail.get("groups") or () if isinstance(g, dict)
+        )
+        found[dataset_id] = (detail.get("visibility"), groups)
+    return found
+
+
 class MessagesTable(QTableWidget):
     """Analyze rows; Enter or a double-click runs the row's fix."""
 
@@ -162,12 +191,109 @@ class MessagesTable(QTableWidget):
         super().keyPressEvent(event)
 
 
+def change_text(kind: str) -> str:
+    return {
+        compare.ADDED: tr("Layer added to the map"),
+        compare.REMOVED: tr("Layer removed from the map; its data stays on the server"),
+        compare.RESTYLED: tr("Layer styling changed"),
+        compare.REPLACED: tr("Data replaced"),
+        compare.NEW: tr("New data"),
+    }.get(kind, kind)
+
+
+class OverwriteDialog(QDialog):
+    """Warns before a publish replaces what is on the server, as Pro does.
+
+    `choice` is CONTINUE, AS_NEW or CANCEL once the dialog closes.
+    """
+
+    def __init__(self, info: compare.Overwrite, server: str, parent=None):
+        super().__init__(parent)
+        self.choice = CANCEL
+        self.setWindowTitle(tr("Overwrite on GeoLens?"))
+        layout = QVBoxLayout(self)
+        lines = [tr("This publish replaces items on {server}:").format(server=server)]
+        if info.map_name:
+            lines.append("• " + tr("Map: {name}").format(name=info.map_name))
+        for name in info.datasets:
+            lines.append("• " + tr("Data: {name}").format(name=name))
+        lines += ["• " + text for text in info.edited]
+        if info.styling == "replace_if_unedited":
+            lines.append(
+                tr(
+                    "Styling edited in GeoLens since the last publish is kept. "
+                    "The rest of the map's styling is replaced with this project's."
+                )
+            )
+        elif info.styling == "replace":
+            lines.append(
+                tr(
+                    "The map's styling is replaced with this project's, "
+                    "including edits made in GeoLens."
+                )
+            )
+        lines.append(
+            tr(
+                "Publish as new keeps those items as they are and publishes "
+                "new ones instead."
+            )
+        )
+        self.summary = QLabel("\n".join(lines))
+        self.summary.setWordWrap(True)
+        self.summary.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(self.summary)
+        self.changes = QTreeWidget()
+        self.changes.setHeaderLabels([tr("Change"), tr("Item")])
+        self.changes.setAccessibleName(tr("What changes"))
+        self.changes.setRootIsDecorated(False)
+        for kind, name in info.changes:
+            self.changes.addTopLevelItem(QTreeWidgetItem([change_text(kind), name]))
+        if not info.changes:
+            empty = QTreeWidgetItem([tr("Run Analyze to compare.")])
+            self.changes.addTopLevelItem(empty)
+            empty.setFirstColumnSpanned(True)
+        self.changes.resizeColumnToContents(0)
+        self.changes.hide()
+        layout.addWidget(self.changes, 1)
+        box = QDialogButtonBox()
+        self.compare_button = box.addButton(
+            tr("C&ompare"), QDialogButtonBox.ButtonRole.ActionRole
+        )
+        self.new_button = box.addButton(
+            tr("Publish as &new"), QDialogButtonBox.ButtonRole.ActionRole
+        )
+        self.continue_button = box.addButton(
+            tr("&Continue"), QDialogButtonBox.ButtonRole.AcceptRole
+        )
+        self.cancel_button = box.addButton(QDialogButtonBox.StandardButton.Cancel)
+        for button in (self.compare_button, self.new_button, self.continue_button):
+            button.setAccessibleName(button.text().replace("&", ""))
+        self.compare_button.setCheckable(True)
+        self.compare_button.toggled.connect(self.changes.setVisible)
+        self.new_button.clicked.connect(lambda *_: self._close(AS_NEW))
+        self.continue_button.clicked.connect(lambda *_: self._close(CONTINUE))
+        box.rejected.connect(self.reject)
+        layout.addWidget(box)
+        self.continue_button.setDefault(True)
+
+    def _close(self, choice):
+        self.choice = choice
+        self.accept()
+
+    def ask(self) -> str:
+        self.exec()
+        return self.choice
+
+
 class PublishDialog(QDialog):
     """Share a project as a web map, or layers as web layers, to GeoLens.
 
     `mode` is "map" or "layer". `layers` are the layers to share, top to
-    bottom; a map shares the project's layers when it is None. `opener`
-    replaces the QGIS transport in tests.
+    bottom; a map shares the project's layers when it is None. `jobs` is the
+    Jobs dock that follows a publish once it starts. `opener` replaces the
+    QGIS transport in tests.
     """
 
     def __init__(
@@ -179,11 +305,17 @@ class PublishDialog(QDialog):
         opener=None,
         plugin_version="",
         project=None,
+        jobs=None,
     ):
         super().__init__(iface.mainWindow())
         self.iface = iface
         self.mode = mode
         self.dock = dock
+        if jobs is None:
+            jobs = JobsDock(iface)
+            iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, jobs)
+            jobs.hide()
+        self.jobs = jobs
         self._opener = opener
         self.plugin_version = plugin_version
         self.project = project or QgsProject.instance()
@@ -207,6 +339,18 @@ class PublishDialog(QDialog):
         # Keys given to layers and the map not yet published, per server URL,
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
+        # The last dry run's answer, which the overwrite warning compares from.
+        self._dry_run: dict | None = None
+        # Each published dataset's current (visibility, group ids) on the server.
+        self._dataset_states: dict[str, tuple] = {}
+        self._dry_names: dict[str, str] = {}
+        self._publish_task: publish_run.PublishTask | None = None
+        self._publish_run: Run | None = None
+        self._thumbnail_job = None
+        self.result_card: ResultCard | None = None
+        self.result_tab: QWidget | None = None
+        # Asks before a publish replaces anything; tests replace it.
+        self.overwrite_prompt = self._ask_overwrite
         self.setWindowTitle(
             tr("Share as Web Map") if mode == "map" else tr("Share as Web Layer")
         )
@@ -214,6 +358,7 @@ class PublishDialog(QDialog):
         self._build_ui()
         self._fill_connections()
         self.project.layersWillBeRemoved.connect(self._layers_removed)
+        self.jobs.run_finished.connect(self._run_finished)
 
     # Layout
 
@@ -256,7 +401,7 @@ class PublishDialog(QDialog):
         self.progress.setAccessibleName(tr("Analyze progress"))
         self.cancel_button = QPushButton(tr("&Cancel Analyze"))
         self.cancel_button.setAccessibleName(tr("Cancel Analyze"))
-        self.cancel_button.clicked.connect(self.cancel_analyze)
+        self.cancel_button.clicked.connect(self.cancel_running)
         progress_row.addWidget(self.progress, 1)
         progress_row.addWidget(self.cancel_button)
         self.progress.hide()
@@ -275,10 +420,19 @@ class PublishDialog(QDialog):
         self.analyze_button.clicked.connect(self.analyze)
         self.publish_button = QPushButton(tr("&Publish"))
         self.publish_button.setEnabled(False)
+        self.publish_button.clicked.connect(self.publish)
+        self.jobs_button = QPushButton(tr("&Jobs"))
+        self.jobs_button.setToolTip(tr("Show the GeoLens Jobs panel."))
+        self.jobs_button.clicked.connect(self.show_jobs)
         self.close_button = QPushButton(tr("Close"))
         self.close_button.clicked.connect(self.reject)
         buttons.addStretch(1)
-        for button in (self.analyze_button, self.publish_button, self.close_button):
+        for button in (
+            self.analyze_button,
+            self.publish_button,
+            self.jobs_button,
+            self.close_button,
+        ):
             button.setAccessibleName(button.text().replace("&", ""))
             buttons.addWidget(button)
         root.addLayout(buttons)
@@ -490,6 +644,7 @@ class PublishDialog(QDialog):
         def load():
             document = client.capabilities(strict=True)["document"]
             collections = client.collections() if document.get("me") else []
+            states = dataset_states(client, layer_entries) if document.get("me") else {}
             prior = None
             try:
                 if mode == "map" and entry.get("map_id"):
@@ -504,7 +659,7 @@ class PublishDialog(QDialog):
                 # A deleted or no-longer-visible item just has no prior.
                 if getattr(error, "status", None) not in (403, 404):
                     raise
-            return document, collections, prior
+            return document, collections, prior, states
 
         self._run(
             tr("Reading the server's capabilities…"),
@@ -514,8 +669,9 @@ class PublishDialog(QDialog):
         )
 
     def _loaded(self, value):
-        document, collections, prior = value
+        document, collections, prior, states = value
         self.document = document
+        self._dataset_states = states
         self.status.setText("")
         flags = document.get("flags") or {}
         self.editing_label.setText(
@@ -637,11 +793,8 @@ class PublishDialog(QDialog):
         elif analyze.blocks_publish(self.messages):
             reason = tr("Fix the errors Analyze found first.")
         else:
-            reason = tr(
-                "Publishing from QGIS isn't available in this version of the "
-                "plugin yet. Analyze shows what would be published."
-            )
-        self.publish_button.setEnabled(False)
+            reason = tr("Publish to GeoLens. Its progress shows in GeoLens Jobs.")
+        self.publish_button.setEnabled(self.publish_allowed() and not self.busy)
         self.publish_button.setToolTip(reason)
 
     # Tasks
@@ -679,7 +832,11 @@ class PublishDialog(QDialog):
 
     @property
     def busy(self) -> bool:
-        return bool(self._tasks)
+        return (
+            bool(self._tasks)
+            or self._publish_task is not None
+            or self._thumbnail_job is not None
+        )
 
     def _set_busy(self, busy, text=""):
         self.analyze_button.setEnabled(not busy)
@@ -688,9 +845,16 @@ class PublishDialog(QDialog):
         else:
             self.progress.hide()
             self.cancel_button.hide()
+        self._update_publish()
 
-    def _track(self, task):
+    def _track(self, task, publishing=False):
         """Show `task`'s progress with a Cancel button while it runs."""
+        text = tr("&Cancel Publish") if publishing else tr("&Cancel Analyze")
+        self.cancel_button.setText(text)
+        self.cancel_button.setAccessibleName(text.replace("&", ""))
+        self.progress.setAccessibleName(
+            tr("Publish progress") if publishing else tr("Analyze progress")
+        )
         self.progress.setValue(0)
         # A bound slot, not a lambda: the task reports progress from its own
         # thread, and only a slot on this dialog is queued to the GUI thread.
@@ -706,12 +870,24 @@ class PublishDialog(QDialog):
         for task in self._tasks:
             task.cancel()
 
+    def cancel_running(self):
+        """Cancel Analyze, or the publish this dialog started."""
+        self.cancel_analyze()
+        if self._publish_task is not None:
+            self._publish_task.cancel()
+
     # Analyze
 
     def analyze(self):
+        self._start()
+
+    def _start(self, publish=None):
+        """Check the connection and export; then a dry run, or with `publish`
+        (`{"as_new": bool}`) the publish itself."""
         if self.busy:
             return
-        self.analyzed = False
+        if publish is None:
+            self.analyzed = False
         saved = self._saved()
         if saved is None or self.connection is None:
             self._show_messages(
@@ -728,13 +904,13 @@ class PublishDialog(QDialog):
             return
         client = self.connection.client
         self._run(
-            tr("Analyzing…"),
+            tr("Analyzing…") if publish is None else tr("Preparing the publish…"),
             lambda: client.capabilities(strict=True)["document"],
-            lambda document: self._checked_connection(saved, document),
+            lambda document: self._checked_connection(saved, document, publish),
             failed=lambda error: self._show_messages([analyze.error_message(error)]),
         )
 
-    def _checked_connection(self, saved, document):
+    def _checked_connection(self, saved, document, publish=None):
         self.document = document
         rows = analyze.connection_checks(document, map_publish=self.mode == "map")
         if any(row.code in ("A080", "A001") for row in rows):
@@ -759,29 +935,43 @@ class PublishDialog(QDialog):
             if generation != self._generation:
                 shutil.rmtree(task.folder, ignore_errors=True)
                 return
-            self._exported(saved, document, rows, plan, task)
+            self._exported(saved, document, rows, plan, task, publish)
 
         task.taskCompleted.connect(finished)
         task.taskTerminated.connect(finished)
         self._tasks.append(task)
         self._set_busy(True, tr("Exporting layers…"))
-        self._track(task)
+        self._track(task, publishing=publish is not None)
         QgsApplication.taskManager().addTask(task)
 
-    def _exported(self, saved, document, rows, plan, task):
+    def _exported(self, saved, document, rows, plan, task, publish=None):
         result = task.result
         if task.isCanceled():
             self._remove_export()
             self._set_busy(False)
-            self.status.setText(tr("Analyze was cancelled."))
+            self.status.setText(
+                tr("Analyze was cancelled.")
+                if publish is None
+                else tr("The publish was cancelled. Nothing was sent.")
+            )
             return
         if task.error:
             rows.append(analyze.Message("A099", analyze.ERROR, task.error))
         rows += analyze.issue_messages(result.issues)
         exported = {item.layer_id: item for item in result.exported}
         references = {ref.layer_id: ref for ref in result.references}
-        fresh = self._fresh_keys.setdefault(saved.url, {})
-        keys, copies = identity.assign_keys(self.layers, saved.url, fresh)
+        as_new = bool(publish and publish.get("as_new"))
+        if as_new:
+            fresh = publish.setdefault("keys", {})
+        else:
+            fresh = self._fresh_keys.setdefault(saved.url, {})
+        keys, copies = identity.assign_keys(
+            self.layers, saved.url, fresh, ignore_stored=as_new
+        )
+        sharing = self.sharing()
+        if as_new:
+            # New items get the level shown, whatever the old ones had.
+            sharing.changed = True
         choices = []
         visible = self._tree_visibility()
         for layer in self.layers:
@@ -797,6 +987,7 @@ class PublishDialog(QDialog):
                     kind=item.kind if item else None,
                     dataset_id=reference.dataset_id if reference else None,
                     published=bool(entry.get("dataset_id"))
+                    and not as_new
                     and layer.id() not in copies
                     and reference is None,
                     in_map=self.in_map[layer.id()].isChecked(),
@@ -853,6 +1044,9 @@ class PublishDialog(QDialog):
             item = exported.get(choice.layer.id())
             if item is None or choice.dataset_id is not None:
                 continue
+            entry_sharing = sharing
+            if choice.published and not sharing.changed:
+                entry_sharing = self._repeated_sharing(choice.layer, saved) or sharing
             entry = dataset_entry(
                 choice,
                 item,
@@ -861,7 +1055,7 @@ class PublishDialog(QDialog):
                 intent=update_intent if choice.published else intent,
                 tags=self.tags(),
                 collection=self.collection(),
-                sharing=self.sharing(),
+                sharing=entry_sharing,
                 description=(
                     self.summary_edit.toPlainText().strip()
                     if self.mode == "layer"
@@ -872,7 +1066,10 @@ class PublishDialog(QDialog):
             uploads.append((entry, item.path))
         map_key = None
         if self.mode == "map":
-            map_key = identity.map_entry(self.project, saved.url).get("manifest_key")
+            if not as_new:
+                map_key = identity.map_entry(self.project, saved.url).get(
+                    "manifest_key"
+                )
             map_key = map_key or fresh.setdefault("", identity.new_key("map"))
         self._analyzed_name = self.name_edit.text()
         result_draft = draft(
@@ -882,11 +1079,18 @@ class PublishDialog(QDialog):
             map_key=map_key,
             name=self._analyzed_name,
             summary=self.summary_edit.toPlainText(),
-            sharing=self.sharing(),
+            sharing=sharing,
             styling=self.styling_combo.currentData(),
             client=client_block(self.project, self.plugin_version, Qgis.version()),
             datasets=datasets,
+            dry_run=publish is None,
         )
+        if map_key:
+            # The server names a layer the map no longer lists by its key.
+            previous = identity.map_entry(self.project, saved.url).get("layers")
+            for key, layer in (previous if isinstance(previous, dict) else {}).items():
+                if isinstance(layer, dict) and layer.get("name"):
+                    result_draft.names.setdefault(key, str(layer["name"]))
         by_key = {choice.key: choice.layer for choice in choices}
         for key, items in result_draft.losses.items():
             layer = by_key[key]
@@ -903,6 +1107,9 @@ class PublishDialog(QDialog):
         ):
             self._remove_export()
             self._finish(rows, choices, map_key, {}, sizes)
+            return
+        if publish is not None:
+            self._send_publish(saved, choices, map_key, result_draft, uploads, sharing)
             return
         folder, self._export_folder = self._export_folder, None
         task = DryRunTask(
@@ -931,6 +1138,8 @@ class PublishDialog(QDialog):
             if generation != self._generation:
                 return
             self._set_busy(False)
+            self._dry_run = task.response
+            self._dry_names = dict(result_draft.names)
             if task.response is not None:
                 response = task.response
                 self._finish(
@@ -957,6 +1166,218 @@ class PublishDialog(QDialog):
         self._set_busy(True, tr("Uploading layers for the check…"))
         self._track(task)
         QgsApplication.taskManager().addTask(task)
+
+    # Publish
+
+    def publish(self):
+        """Publish what Analyze checked, after warning when it replaces anything."""
+        if self.busy or not self.publish_allowed():
+            return
+        saved = self._saved()
+        if saved is None or self.connection is None:
+            return
+        info = self.overwrite_info(saved)
+        as_new = False
+        if info is not None:
+            choice = self.overwrite_prompt(info)
+            if choice not in (CONTINUE, AS_NEW):
+                return
+            as_new = choice == AS_NEW
+        self._start({"as_new": as_new})
+
+    def overwrite_info(self, saved) -> compare.Overwrite | None:
+        """What a publish to `saved` would replace, or None when nothing."""
+        published = []
+        for layer in self.layers:
+            entry = identity.layer_entry(layer, saved.url)
+            if (
+                entry.get("dataset_id")
+                and entry.get("manifest_key")
+                and not entry.get("reference")
+            ):
+                published.append(entry["manifest_key"])
+        return compare.overwrite(
+            manifest=self.last_manifest,
+            response=self._dry_run,
+            names=self._dry_names or self._choice_names,
+            map_entry=(
+                identity.map_entry(self.project, saved.url)
+                if self.mode == "map"
+                else {}
+            ),
+            published_keys=list(dict.fromkeys(published)),
+            styling=self.styling_combo.currentData() or "",
+        )
+
+    def _ask_overwrite(self, info) -> str:
+        saved = self._saved()
+        return OverwriteDialog(info, saved.name if saved else "", self).ask()
+
+    def show_jobs(self):
+        self.jobs.show()
+        self.jobs.raise_()
+
+    def _send_publish(self, saved, choices, map_key, result_draft, uploads, sharing):
+        manifest = result_draft.manifest
+        has_map = bool(manifest.get("maps"))
+        sent = {
+            entry["key"]: {
+                name: entry[name] for name in ("visibility", "groups") if name in entry
+            }
+            for entry in manifest.get("datasets") or ()
+        }
+        record = publish_run.Record(
+            project=self.project,
+            server_url=saved.url,
+            layer_ids={c.key: c.layer.id() for c in choices if c.dataset_id is None},
+            references={
+                c.key: (c.layer.id(), c.dataset_id)
+                for c in choices
+                if c.dataset_id and not c.published
+            },
+            map_key=map_key if has_map else None,
+            map_name=self._analyzed_name,
+            map_layers=compare.published_layers(manifest, result_draft.names),
+            sent=sent,
+            sharing_level=sharing.level,
+            sharing_groups=list(sharing.groups or ()),
+        )
+        folder, self._export_folder = self._export_folder, None
+        names = dict(result_draft.names)
+        title = self._analyzed_name or (
+            next(iter(names.values()), "") if names else tr("Map")
+        )
+
+        drawn = []
+
+        def start(uri=None):
+            drawn.append(True)
+            self._thumbnail_job = None
+            if generation != self._generation:
+                if folder is not None:
+                    shutil.rmtree(folder, ignore_errors=True)
+                self._set_busy(False)
+                return
+            if uri:
+                manifest["maps"][0]["thumbnail"] = uri
+            self._start_publish(saved, manifest, uploads, names, folder, record, title)
+
+        generation = self._generation
+        if has_map and self.mode == "map":
+            layers = [
+                c.layer for c in choices if c.in_map and c.kind != TABLE and c.visible
+            ]
+            self._set_busy(True, tr("Drawing the map thumbnail…"))
+            job = thumbnail.render(
+                thumbnail.map_settings(self.iface.mapCanvas(), layers), start
+            )
+            if not drawn:
+                self._thumbnail_job = job
+        else:
+            start()
+
+    def _start_publish(self, saved, manifest, uploads, names, folder, record, title):
+        connection = self.connection
+        task = publish_run.PublishTask(
+            publish_run.PublishRun(connection.client, manifest, uploads, names),
+            tr("Publish to GeoLens"),
+            folder=folder,
+            transport=connection.transport,
+        )
+        run = Run(title=title, server=saved.name, client=connection.client)
+        project, url, server = self.project, saved.url, saved.name
+
+        # Runs from the Jobs dock, so it writes the keys even after this
+        # dialog has closed.
+        def finished(run):
+            record.write(run.outcome)
+            run.card = card_for(
+                server, title, run.outcome, identity.map_entry(project, url), names
+            )
+
+        self._publish_task = task
+        self._publish_run = run
+        self.jobs.add_run(run, task, finished)
+        self._set_busy(True, tr("Publishing…"))
+        self._track(task, publishing=True)
+        QgsApplication.taskManager().addTask(task)
+
+    @pyqtSlot(object)
+    def _run_finished(self, run):
+        if run is not getattr(self, "_publish_run", None):
+            return
+        self._publish_task = None
+        self._publish_run = None
+        outcome = run.outcome
+        rows = list(outcome.messages)
+        if outcome.error is not None:
+            rows.append(analyze.error_message(outcome.error))
+        for dataset in outcome.datasets:
+            if dataset.state == publish_run.FAILED and dataset.reason:
+                if not any(r.key == dataset.key for r in rows):
+                    rows.append(
+                        analyze.Message(
+                            "A099",
+                            analyze.ERROR,
+                            dataset.reason,
+                            layer=dataset.name,
+                            key=dataset.key,
+                        )
+                    )
+        self._set_busy(False)
+        self._show_messages(rows)
+        # What Analyze found no longer describes the server.
+        self.analyzed = False
+        self._dry_run = None
+        if run.card is not None and outcome.applied:
+            self._show_result(run.card)
+        if outcome.cancelled and not outcome.applied:
+            text = tr("The publish was cancelled. Nothing was published.")
+        elif not outcome.applied:
+            text = tr("Nothing was published. See Messages.")
+        elif outcome.map_waiting:
+            text = outcome.map_waiting
+        elif any(d.state == publish_run.FAILED for d in outcome.datasets) or (
+            outcome.map is not None and not outcome.map_written
+        ):
+            text = tr("Published with problems. See Messages.")
+        else:
+            text = tr("Published to {server}.").format(server=run.server)
+        self.status.setText(text)
+        self._update_publish()
+
+    def _show_result(self, card):
+        if self.result_tab is not None:
+            index = self.tabs.indexOf(self.result_tab)
+            if index >= 0:
+                self.tabs.removeTab(index)
+            self.result_tab.deleteLater()
+        self.result_card = ResultCard(card)
+        self.result_tab = self.result_card
+        self.tabs.addTab(self.result_tab, tr("Result"))
+        self.tabs.setCurrentWidget(self.result_tab)
+
+    def _repeated_sharing(self, layer, saved) -> Sharing | None:
+        """The sharing fields a published dataset sent last time, while GeoLens
+        still has what they set.
+
+        GeoLens skips an entry identical to the one it last applied, so a
+        republish that leaves sharing unchanged repeats them. Changed in
+        GeoLens since, they are left out, and the server keeps its sharing.
+        """
+        entry = identity.layer_entry(layer, saved.url)
+        sent = entry.get("sent")
+        current = self._dataset_states.get(entry.get("dataset_id") or "")
+        if not isinstance(sent, dict) or not sent or current is None:
+            return None
+        visibility, groups = current
+        if entry.get("visibility") != visibility:
+            return None
+        if "groups" in sent and frozenset(sent["groups"] or ()) != groups:
+            return None
+        return Sharing(
+            level=sent.get("visibility"), groups=sent.get("groups"), changed=True
+        )
 
     def tags(self) -> list[str]:
         return [tag.strip() for tag in self.tags_edit.text().split(",") if tag.strip()]

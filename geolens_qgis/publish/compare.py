@@ -1,0 +1,144 @@
+"""What a republish replaces, for the warning shown before it overwrites anything.
+
+ArcGIS Pro warns before an overwrite and lists what changes. Here the
+changes come from the last dry run (data replaced or new, layers the server
+removes) and from what the project last published to the server (layers
+added, restyled).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+EDITED_SINCE_PUBLISH = "A053"
+REMOVED_LAYER = "A059"
+
+ADDED = "added"
+REMOVED = "removed"
+RESTYLED = "restyled"
+REPLACED = "replaced"
+NEW = "new"
+
+# Fields of a map layer that say which data it shows, not how it looks.
+_IDENTITY_FIELDS = {"key", "dataset_key", "dataset_id"}
+
+
+def style_print(layer: dict[str, Any]) -> str:
+    """A short fingerprint of how a manifest map layer looks."""
+    look = {k: v for k, v in layer.items() if k not in _IDENTITY_FIELDS}
+    text = json.dumps(look, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def map_layers(manifest: dict[str, Any] | None) -> list[dict[str, Any]]:
+    maps = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
+    return [layer for layer in maps[0].get("layers") or ()] if maps else []
+
+
+def published_layers(manifest, names: dict[str, str]) -> dict[str, dict[str, str]]:
+    """The map entry's record of each layer sent: its name and fingerprint."""
+    return {
+        layer["key"]: {
+            "name": names.get(layer["key"], layer["key"]),
+            "style": style_print(layer),
+        }
+        for layer in map_layers(manifest)
+    }
+
+
+@dataclass
+class Overwrite:
+    """What a publish would replace on one server."""
+
+    map_name: str = ""
+    datasets: list[str] = field(default_factory=list)
+    # The server's A053 warnings: data edited in GeoLens since the last publish.
+    edited: list[str] = field(default_factory=list)
+    styling: str = ""
+    changes: list[tuple[str, str]] = field(default_factory=list)
+
+
+def overwrite(
+    *,
+    manifest: dict[str, Any] | None,
+    response: dict[str, Any] | None,
+    names: dict[str, str],
+    map_entry: dict[str, Any],
+    published_keys: list[str],
+    styling: str,
+) -> Overwrite | None:
+    """What publishing `manifest` replaces, or None when it replaces nothing.
+
+    `response` is the dry run of `manifest`; `map_entry` is what the project
+    last published to the server; `published_keys` are the dataset keys the
+    project already published there.
+    """
+    response = response or {}
+    results = [r for r in response.get("results") or () if isinstance(r, dict)]
+    edited = [
+        str(m.get("message") or "")
+        for r in results
+        for m in r.get("messages") or ()
+        if isinstance(m, dict) and m.get("code") == EDITED_SINCE_PUBLISH
+    ]
+    maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
+    replaces_map = bool(map_entry.get("map_id")) and bool(map_layers(manifest))
+    if not (replaces_map or published_keys or edited):
+        return None
+    found = Overwrite(edited=edited, styling=styling if replaces_map else "")
+    if replaces_map:
+        sent = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
+        found.map_name = str(sent[0].get("name") or map_entry.get("name") or "")
+    updated = {
+        str(r.get("dataset_key")) for r in results if r.get("action") == "update"
+    }
+    found.datasets = [
+        names.get(key, key) for key in published_keys if key in updated or not results
+    ]
+    found.changes = changes(manifest, results, maps, names, map_entry)
+    return found
+
+
+def changes(manifest, results, maps, names, map_entry) -> list[tuple[str, str]]:
+    """(kind, name) for each layer added, removed or restyled and data changed."""
+    found: list[tuple[str, str]] = []
+    for result in results:
+        key = str(result.get("dataset_key") or "")
+        action = result.get("action")
+        if action == "update":
+            found.append((REPLACED, names.get(key, key)))
+        elif action == "create":
+            found.append((NEW, names.get(key, key)))
+    before = map_entry.get("layers") if map_entry.get("map_id") else None
+    if not isinstance(before, dict):
+        before = None
+    current = {layer["key"]: layer for layer in map_layers(manifest)}
+    removed: dict[str, str] = {}
+    for result in maps:
+        for message in result.get("messages") or ():
+            if isinstance(message, dict) and message.get("code") == REMOVED_LAYER:
+                key = str(message.get("layer") or "")
+                removed[key] = _name(before, key) or str(message.get("message") or key)
+        for layer in result.get("removed_layers") or ():
+            if isinstance(layer, dict) and layer.get("key"):
+                removed.setdefault(layer["key"], _name(before, layer["key"]))
+    if before is not None:
+        for key, layer in current.items():
+            if key not in before:
+                found.append((ADDED, names.get(key, key)))
+            elif before[key].get("style") != style_print(layer):
+                found.append((RESTYLED, names.get(key, key)))
+        for key in before:
+            if key not in current:
+                removed.setdefault(key, _name(before, key))
+    found += [(REMOVED, name or key) for key, name in removed.items()]
+    return found
+
+
+def _name(before, key) -> str:
+    if isinstance(before, dict) and isinstance(before.get(key), dict):
+        return str(before[key].get("name") or "")
+    return ""

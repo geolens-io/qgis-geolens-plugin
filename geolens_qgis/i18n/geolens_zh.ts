@@ -8,12 +8,28 @@
         <translation>分析(&amp;A)</translation>
     </message>
     <message>
+        <source>&amp;Cancel</source>
+        <translation>取消(&amp;C)</translation>
+    </message>
+    <message>
         <source>&amp;Cancel Analyze</source>
         <translation>取消分析(&amp;C)</translation>
     </message>
     <message>
+        <source>&amp;Cancel Publish</source>
+        <translation>取消发布(&amp;C)</translation>
+    </message>
+    <message>
+        <source>&amp;Continue</source>
+        <translation>继续(&amp;C)</translation>
+    </message>
+    <message>
         <source>&amp;Groups:</source>
         <translation>组(&amp;G)：</translation>
+    </message>
+    <message>
+        <source>&amp;Jobs</source>
+        <translation>作业(&amp;J)</translation>
     </message>
     <message>
         <source>&amp;Name:</source>
@@ -22,6 +38,10 @@
     <message>
         <source>&amp;Publish</source>
         <translation>发布(&amp;P)</translation>
+    </message>
+    <message>
+        <source>&amp;Retry</source>
+        <translation>重试(&amp;R)</translation>
     </message>
     <message>
         <source>&amp;Run fix</source>
@@ -188,6 +208,10 @@
         <translation>正在分析…</translation>
     </message>
     <message>
+        <source>Anyone with the link can open it.</source>
+        <translation>任何拥有链接的人都可以打开。</translation>
+    </message>
+    <message>
         <source>Ask an admin</source>
         <translation>请联系管理员</translation>
     </message>
@@ -220,12 +244,24 @@
         <translation>集合(&amp;O)：</translation>
     </message>
     <message>
+        <source>C&amp;ompare</source>
+        <translation>对比(&amp;O)</translation>
+    </message>
+    <message>
         <source>Cancel Analyze</source>
         <translation>取消分析</translation>
     </message>
     <message>
+        <source>Change</source>
+        <translation>更改</translation>
+    </message>
+    <message>
         <source>Change the renderer, or accept</source>
         <translation>更改渲染器，或接受</translation>
+    </message>
+    <message>
+        <source>Check GeoLens jobs</source>
+        <translation>检查 GeoLens 作业</translation>
     </message>
     <message>
         <source>Check a publish with GeoLens</source>
@@ -324,12 +360,40 @@
         <translation>内容</translation>
     </message>
     <message>
+        <source>Copy</source>
+        <translation>复制</translation>
+    </message>
+    <message>
+        <source>Copy {item}</source>
+        <translation>复制{item}</translation>
+    </message>
+    <message>
+        <source>Couldn't cancel the job for {job}: {error}</source>
+        <translation>无法取消 {job} 的作业：{error}</translation>
+    </message>
+    <message>
         <source>Couldn't reach the server. Check the address and your connection.</source>
         <translation>无法连接到服务器。请检查地址和网络连接。</translation>
     </message>
     <message>
+        <source>Couldn't retry the job for {job}: {error}</source>
+        <translation>无法重试 {job} 的作业：{error}</translation>
+    </message>
+    <message>
         <source>Create a key with the Publish scope in Settings &gt; API keys</source>
         <translation>在“设置 &gt; API 密钥”中创建具有发布范围的密钥</translation>
+    </message>
+    <message>
+        <source>Data replaced</source>
+        <translation>数据已替换</translation>
+    </message>
+    <message>
+        <source>Data:</source>
+        <translation>数据：</translation>
+    </message>
+    <message>
+        <source>Data: {name}</source>
+        <translation>数据：{name}</translation>
     </message>
     <message>
         <source>Datasets</source>
@@ -360,6 +424,10 @@
         <translation>将所选矢量数据集的要素下载为可编辑图层。</translation>
     </message>
     <message>
+        <source>Drawing the map thumbnail…</source>
+        <translation>正在绘制地图缩略图…</translation>
+    </message>
+    <message>
         <source>Edit</source>
         <translation>编辑</translation>
     </message>
@@ -384,6 +452,10 @@
         <translation>编辑已启用。</translation>
     </message>
     <message>
+        <source>Embed code:</source>
+        <translation>嵌入代码：</translation>
+    </message>
+    <message>
         <source>Enter a name for the connection, without / or \.</source>
         <translation>请输入连接名称，不能包含 / 或 \。</translation>
     </message>
@@ -402,6 +474,10 @@
     <message>
         <source>Everyone (public)</source>
         <translation>所有人（公开）</translation>
+    </message>
+    <message>
+        <source>Everyone in your organization can open it.</source>
+        <translation>您组织中的所有人都可以打开。</translation>
     </message>
     <message>
         <source>Export layers for GeoLens</source>
@@ -452,6 +528,10 @@
         <translation>GeoLens 目录</translation>
     </message>
     <message>
+        <source>GeoLens Jobs</source>
+        <translation>GeoLens 作业</translation>
+    </message>
+    <message>
         <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
         <translation>GeoLens 无法确认此图层的编辑已同步，因此不会将其作为引用发布。</translation>
     </message>
@@ -478,6 +558,22 @@
     <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens for QGIS</translation>
+    </message>
+    <message>
+        <source>GeoLens is still writing some of the data, so the map wasn't updated. Publish again once the jobs finish.</source>
+        <translation>GeoLens 仍在写入部分数据，因此地图未更新。请在作业完成后再次发布。</translation>
+    </message>
+    <message>
+        <source>GeoLens job messages</source>
+        <translation>GeoLens 作业消息</translation>
+    </message>
+    <message>
+        <source>GeoLens jobs</source>
+        <translation>GeoLens 作业</translation>
+    </message>
+    <message>
+        <source>GeoLens queued no job for it.</source>
+        <translation>GeoLens 没有为其排队任何作业。</translation>
     </message>
     <message>
         <source>GeoLens redirected the request to {target}. Update the server URL to match.</source>
@@ -532,6 +628,18 @@
         <translation>图层</translation>
     </message>
     <message>
+        <source>Layer added to the map</source>
+        <translation>图层已添加到地图</translation>
+    </message>
+    <message>
+        <source>Layer removed from the map; its data stays on the server</source>
+        <translation>图层已从地图中移除；其数据保留在服务器上</translation>
+    </message>
+    <message>
+        <source>Layer styling changed</source>
+        <translation>图层样式已更改</translation>
+    </message>
+    <message>
         <source>Layers to share</source>
         <translation>要共享的图层</translation>
     </message>
@@ -550,6 +658,14 @@
     <message>
         <source>Map</source>
         <translation>地图</translation>
+    </message>
+    <message>
+        <source>Map link:</source>
+        <translation>地图链接：</translation>
+    </message>
+    <message>
+        <source>Map: {name}</source>
+        <translation>地图：{name}</translation>
     </message>
     <message>
         <source>Message</source>
@@ -588,6 +704,10 @@
         <translation>新建连接</translation>
     </message>
     <message>
+        <source>New data</source>
+        <translation>新数据</translation>
+    </message>
+    <message>
         <source>Newest first</source>
         <translation>最新优先</translation>
     </message>
@@ -608,8 +728,20 @@
         <translation>没有需要同步的本地更改。</translation>
     </message>
     <message>
+        <source>No longer in the map, still on the server:</source>
+        <translation>已不在地图中，但仍在服务器上：</translation>
+    </message>
+    <message>
+        <source>No messages.</source>
+        <translation>没有消息。</translation>
+    </message>
+    <message>
         <source>No server yet?</source>
         <translation>还没有服务器？</translation>
+    </message>
+    <message>
+        <source>None of the map's layers could be published, so the map wasn't written.</source>
+        <translation>地图的所有图层都无法发布，因此未写入地图。</translation>
     </message>
     <message>
         <source>Not connected.</source>
@@ -628,6 +760,10 @@
         <translation>没有可发布的内容：所有图层都被跳过或为空。</translation>
     </message>
     <message>
+        <source>Nothing was published. See Messages.</source>
+        <translation>未发布任何内容。请查看消息。</translation>
+    </message>
+    <message>
         <source>Off</source>
         <translation>关闭</translation>
     </message>
@@ -638,6 +774,18 @@
     <message>
         <source>Only features in the current map extent</source>
         <translation>仅限当前地图范围内的要素</translation>
+    </message>
+    <message>
+        <source>Only you and these groups can open it: {groups}.</source>
+        <translation>只有您和这些组可以打开：{groups}。</translation>
+    </message>
+    <message>
+        <source>Only you can open it.</source>
+        <translation>只有您可以打开。</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>打开</translation>
     </message>
     <message>
         <source>Open GeoLens Panel</source>
@@ -660,6 +808,10 @@
         <translation>在浏览器中打开所选数据集在服务器上的页面。</translation>
     </message>
     <message>
+        <source>Open {item}</source>
+        <translation>打开{item}</translation>
+    </message>
+    <message>
         <source>Optional; kept for this session</source>
         <translation>可选；仅在本次会话中保留</translation>
     </message>
@@ -674,6 +826,10 @@
     <message>
         <source>Organization</source>
         <translation>组织</translation>
+    </message>
+    <message>
+        <source>Overwrite on GeoLens?</source>
+        <translation>在 GeoLens 上覆盖？</translation>
     </message>
     <message>
         <source>Owner (only you)</source>
@@ -692,6 +848,10 @@
         <translation>面图层</translation>
     </message>
     <message>
+        <source>Preparing the publish…</source>
+        <translation>正在准备发布…</translation>
+    </message>
+    <message>
         <source>Press Enter on a dataset to add it to the map as tiles.</source>
         <translation>在数据集上按 Enter 键，即可将其作为瓦片添加到地图。</translation>
     </message>
@@ -700,8 +860,28 @@
         <translation>打印布局在 GeoLens 中没有对应项，不会发布。</translation>
     </message>
     <message>
+        <source>Progress</source>
+        <translation>进度</translation>
+    </message>
+    <message>
+        <source>Publish as &amp;new</source>
+        <translation>作为新项目发布(&amp;N)</translation>
+    </message>
+    <message>
+        <source>Publish as new keeps those items as they are and publishes new ones instead.</source>
+        <translation>“作为新项目发布”会保留这些项目不变，并改为发布新项目。</translation>
+    </message>
+    <message>
         <source>Publish fewer layers, or split into several maps</source>
         <translation>发布更少的图层，或拆分为多个地图</translation>
+    </message>
+    <message>
+        <source>Publish progress</source>
+        <translation>发布进度</translation>
+    </message>
+    <message>
+        <source>Publish result</source>
+        <translation>发布结果</translation>
     </message>
     <message>
         <source>Publish the selected layers to GeoLens</source>
@@ -712,12 +892,28 @@
         <translation>将此项目的图层和一个地图发布到 GeoLens</translation>
     </message>
     <message>
+        <source>Publish to GeoLens</source>
+        <translation>发布到 GeoLens</translation>
+    </message>
+    <message>
+        <source>Publish to GeoLens. Its progress shows in GeoLens Jobs.</source>
+        <translation>发布到 GeoLens。进度显示在“GeoLens 作业”中。</translation>
+    </message>
+    <message>
+        <source>Published to {server}.</source>
+        <translation>已发布到 {server}。</translation>
+    </message>
+    <message>
+        <source>Published with problems. See Messages.</source>
+        <translation>已发布，但存在问题。请查看消息。</translation>
+    </message>
+    <message>
         <source>Publishing a map needs the edit_metadata permission.</source>
         <translation>发布地图需要 edit_metadata 权限。</translation>
     </message>
     <message>
-        <source>Publishing from QGIS isn't available in this version of the plugin yet. Analyze shows what would be published.</source>
-        <translation>此版本的插件尚不支持从 QGIS 发布。分析会显示将要发布的内容。</translation>
+        <source>Publishing…</source>
+        <translation>正在发布…</translation>
     </message>
     <message>
         <source>QGIS could not create the GeoLens feature layer</source>
@@ -800,8 +996,16 @@
         <translation>报告问题</translation>
     </message>
     <message>
+        <source>Result</source>
+        <translation>结果</translation>
+    </message>
+    <message>
         <source>Run Analyze first.</source>
         <translation>请先运行分析。</translation>
+    </message>
+    <message>
+        <source>Run Analyze to compare.</source>
+        <translation>运行分析以进行对比。</translation>
     </message>
     <message>
         <source>Run Analyze to list what would be published.</source>
@@ -900,6 +1104,10 @@
         <translation>共享为 Web 地图…</translation>
     </message>
     <message>
+        <source>Share link:</source>
+        <translation>共享链接：</translation>
+    </message>
+    <message>
         <source>Share settings</source>
         <translation>共享设置</translation>
     </message>
@@ -908,12 +1116,24 @@
         <translation>共享到 GeoLens…</translation>
     </message>
     <message>
+        <source>Shared to GeoLens</source>
+        <translation>已共享到 GeoLens</translation>
+    </message>
+    <message>
         <source>Show only vector or only raster datasets.</source>
         <translation>只显示矢量数据集或只显示栅格数据集。</translation>
     </message>
     <message>
+        <source>Show the GeoLens Jobs panel.</source>
+        <translation>显示“GeoLens 作业”面板。</translation>
+    </message>
+    <message>
         <source>Show the GeoLens panel to connect to a server</source>
         <translation>显示 GeoLens 面板以连接服务器</translation>
+    </message>
+    <message>
+        <source>Show what is being published to GeoLens</source>
+        <translation>显示正在发布到 GeoLens 的内容</translation>
     </message>
     <message>
         <source>Size</source>
@@ -934,6 +1154,10 @@
     <message>
         <source>Status</source>
         <translation>状态</translation>
+    </message>
+    <message>
+        <source>Styling edited in GeoLens since the last publish is kept. The rest of the map's styling is replaced with this project's.</source>
+        <translation>自上次发布以来在 GeoLens 中编辑的样式会保留。地图的其余样式将替换为此项目的样式。</translation>
     </message>
     <message>
         <source>Styling on republish</source>
@@ -1028,8 +1252,24 @@
         <translation>密钥会用 QGIS 主密码加密，并与所选连接一起保存。不勾选时，它只在本次会话中保留在内存里。</translation>
     </message>
     <message>
+        <source>The map's styling is replaced with this project's, including edits made in GeoLens.</source>
+        <translation>地图的样式将替换为此项目的样式，包括在 GeoLens 中所做的编辑。</translation>
+    </message>
+    <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>“添加要素”最多下载的要素数量。瓦片不受此限制。</translation>
+    </message>
+    <message>
+        <source>The publish was cancelled while GeoLens wrote the data, so the map wasn't updated. Publish again once the jobs finish.</source>
+        <translation>发布在 GeoLens 写入数据时被取消，因此地图未更新。请在作业完成后再次发布。</translation>
+    </message>
+    <message>
+        <source>The publish was cancelled. Nothing was published.</source>
+        <translation>发布已取消。未发布任何内容。</translation>
+    </message>
+    <message>
+        <source>The publish was cancelled. Nothing was sent.</source>
+        <translation>发布已取消。未发送任何内容。</translation>
     </message>
     <message>
         <source>The renderer isn't supported, so a single symbol is published.</source>
@@ -1128,6 +1368,10 @@
         <translation>此次发布将创建 {count} 个数据集，而您的配额仅允许再创建 {quota} 个。</translation>
     </message>
     <message>
+        <source>This publish replaces items on {server}:</source>
+        <translation>此次发布将替换 {server} 上的项目：</translation>
+    </message>
+    <message>
         <source>This server has no datasets you can see yet.</source>
         <translation>此服务器上暂时没有您可以查看的数据集。</translation>
     </message>
@@ -1146,6 +1390,10 @@
     <message>
         <source>Unknown until connected.</source>
         <translation>连接前未知。</translation>
+    </message>
+    <message>
+        <source>Update a GeoLens job</source>
+        <translation>更新 GeoLens 作业</translation>
     </message>
     <message>
         <source>Upgrade GeoLens</source>
@@ -1168,8 +1416,20 @@
         <translation>版本 {version}</translation>
     </message>
     <message>
+        <source>View &amp;messages</source>
+        <translation>查看消息(&amp;M)</translation>
+    </message>
+    <message>
+        <source>View r&amp;esult</source>
+        <translation>查看结果(&amp;E)</translation>
+    </message>
+    <message>
         <source>Warning</source>
         <translation>警告</translation>
+    </message>
+    <message>
+        <source>What changes</source>
+        <translation>变更内容</translation>
     </message>
     <message>
         <source>What will be published</source>
@@ -1192,6 +1452,22 @@
         <translation>您的 GeoLens 账户没有上传权限。</translation>
     </message>
     <message>
+        <source>cancelled</source>
+        <translation>已取消</translation>
+    </message>
+    <message>
+        <source>complete</source>
+        <translation>已完成</translation>
+    </message>
+    <message>
+        <source>failed</source>
+        <translation>失败</translation>
+    </message>
+    <message>
+        <source>finished</source>
+        <translation>已结束</translation>
+    </message>
+    <message>
         <source>held for review</source>
         <translation>待审核</translation>
     </message>
@@ -1204,6 +1480,18 @@
         <translation>新建</translation>
     </message>
     <message>
+        <source>not found</source>
+        <translation>未找到</translation>
+    </message>
+    <message>
+        <source>published</source>
+        <translation>已发布</translation>
+    </message>
+    <message>
+        <source>queued</source>
+        <translation>已排队</translation>
+    </message>
+    <message>
         <source>reference</source>
         <translation>引用</translation>
     </message>
@@ -1214,6 +1502,18 @@
     <message>
         <source>replace</source>
         <translation>替换</translation>
+    </message>
+    <message>
+        <source>running</source>
+        <translation>运行中</translation>
+    </message>
+    <message>
+        <source>split into several datasets</source>
+        <translation>已拆分为多个数据集</translation>
+    </message>
+    <message>
+        <source>still being written</source>
+        <translation>仍在写入</translation>
     </message>
     <message>
         <source>unchanged</source>
@@ -1272,12 +1572,24 @@
         <translation>{server}：{datasets}。</translation>
     </message>
     <message>
+        <source>{job} is queued again. Publish again once it finishes to update the map.</source>
+        <translation>{job} 已重新排队。完成后请再次发布以更新地图。</translation>
+    </message>
+    <message>
         <source>{message} QGIS will ask for its master password.</source>
         <translation>{message} QGIS 会要求输入主密码。</translation>
     </message>
     <message>
         <source>{shown} of {datasets} shown on {server}.</source>
         <translation>{server}：显示 {shown} 个，共 {datasets}。</translation>
+    </message>
+    <message>
+        <source>{title} ({server})</source>
+        <translation>{title}（{server}）</translation>
+    </message>
+    <message>
+        <source>{title} on {server}</source>
+        <translation>{server} 上的 {title}</translation>
     </message>
 </context>
 </TS>

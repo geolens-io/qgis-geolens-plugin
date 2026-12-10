@@ -318,6 +318,26 @@ class GeoLensClient:
     def cancel_job(self, job_id: str) -> None:
         self._request(f"/api/jobs/{quote(job_id, safe='')}/cancel", "POST")
 
+    def retry_job(self, job_id: str) -> str:
+        """Queue a failed job again; returns the id of the job to follow."""
+        body = self._request(f"/api/jobs/{quote(job_id, safe='')}/retry", "POST")
+        found = body.get("job_id") if isinstance(body, dict) else None
+        return found if isinstance(found, str) and found else job_id
+
+    def job_statuses(self, job_ids: Iterable[str]) -> list[dict[str, Any]]:
+        """The status entries of `job_ids`, asked 100 at a time."""
+        ids = list(dict.fromkeys(job_ids))
+        found: list[dict[str, Any]] = []
+        for start in range(0, len(ids), 100):
+            body = self._request(
+                "/api/jobs/status/", "POST", {"job_ids": ids[start : start + 100]}
+            )
+            jobs = body.get("jobs") if isinstance(body, dict) else None
+            if not isinstance(jobs, list):
+                raise GeoLensError("GeoLens job status response was malformed")
+            found.extend(job for job in jobs if isinstance(job, dict))
+        return found
+
     def collections(self) -> list[dict[str, Any]]:
         """The collections the caller can see, as `{id, name}`, sorted by name."""
         body = self._request("/api/catalog/collections/?limit=200")

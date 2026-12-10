@@ -1,0 +1,577 @@
+"""Publish: upload the layers, apply the manifest, wait for the jobs, write the map.
+
+GeoLens writes a map layer only once its dataset's job is complete, so a map
+whose datasets this publish creates or replaces answers A052 on the first
+apply and is sent again, maps only, when those jobs finish.
+"""
+
+from __future__ import annotations
+
+import copy
+import shutil
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from qgis.core import Qgis, QgsMessageLog, QgsTask
+from qgis.PyQt.QtCore import pyqtSignal
+
+from ..client import GeoLensError
+from ..i18n import tr
+from . import analyze, identity
+
+LOG_TAG = "GeoLens"
+POLL_SECONDS = 2.0
+DEADLINE_SECONDS = 15 * 60
+# Consecutive failed status requests after which waiting stops.
+MAX_POLL_FAILURES = 5
+ENDED = {"complete", "failed", "cancelled", "fanned_out", "not_found"}
+NOT_READY = "A052"
+
+# What became of a dataset entry.
+PUBLISHED = "published"
+UNCHANGED = "unchanged"
+FAILED = "failed"
+HELD = "held"
+PENDING = "pending"
+
+
+class Cancelled(Exception):
+    """The user cancelled the publish."""
+
+
+@dataclass
+class JobState:
+    """One server job the publish follows, as the Jobs dock shows it."""
+
+    job_id: str
+    key: str
+    name: str
+    status: str = "pending"
+    progress: float | None = None
+    step: str = ""
+    error: str = ""
+    can_retry: bool = False
+    held: bool = False
+    review_reasons: list[str] = field(default_factory=list)
+
+    @property
+    def ended(self) -> bool:
+        return self.status in ENDED or self.held
+
+
+@dataclass
+class DatasetOutcome:
+    key: str
+    name: str
+    action: str
+    state: str
+    dataset_id: str | None = None
+    page: str | None = None
+    job_id: str | None = None
+    reason: str = ""
+    visibility: str | None = None
+    groups: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Outcome:
+    """What a publish did, read once its task has finished."""
+
+    applied: bool = False
+    datasets: list[DatasetOutcome] = field(default_factory=list)
+    # The map's last result from the server, or None without a map.
+    map: dict[str, Any] | None = None
+    messages: list[analyze.Message] = field(default_factory=list)
+    # Why the map wasn't written, when it was waiting on its datasets.
+    map_waiting: str = ""
+    error: Exception | None = None
+    cancelled: bool = False
+
+    @property
+    def map_written(self) -> bool:
+        return bool(
+            self.map and self.map.get("action") != "error" and self.map.get("map_id")
+        )
+
+
+@dataclass
+class Record:
+    """What a publish writes to the project once it ends.
+
+    It holds no dialog, so it can write after the dialog has closed. Keys are
+    written only for what an accepted apply took: a dataset entry the server
+    didn't refuse, and the map once it was written.
+    """
+
+    project: Any
+    server_url: str
+    # Layer id by manifest key, for layers whose data was uploaded.
+    layer_ids: dict[str, str] = field(default_factory=dict)
+    # (layer id, dataset id) by map layer key, for layers loaded from GeoLens.
+    references: dict[str, tuple[str, str]] = field(default_factory=dict)
+    map_key: str | None = None
+    map_name: str = ""
+    # Name and style fingerprint by map layer key, as sent.
+    map_layers: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The sharing fields each dataset entry sent, by key.
+    sent: dict[str, dict[str, Any]] = field(default_factory=dict)
+    sharing_level: str | None = None
+    sharing_groups: list[str] = field(default_factory=list)
+
+    def _layer(self, layer_id):
+        return self.project.mapLayer(layer_id) if layer_id else None
+
+    def write(self, outcome: "Outcome") -> None:
+        if not outcome.applied:
+            return
+        url = self.server_url
+        for dataset in outcome.datasets:
+            layer = self._layer(self.layer_ids.get(dataset.key))
+            if layer is None or dataset.state == FAILED:
+                continue
+            before = identity.layer_entry(layer, url)
+            same = before.get("manifest_key") == dataset.key
+            identity.record_layer(
+                layer,
+                url,
+                {
+                    "manifest_key": dataset.key,
+                    "dataset_id": dataset.dataset_id
+                    or (before.get("dataset_id") if same else None),
+                    "link": dataset.page or (before.get("link") if same else None),
+                    # What it sent and what GeoLens made of it: a republish
+                    # repeats an unchanged entry exactly, so GeoLens skips it.
+                    "sent": self.sent.get(dataset.key, {}),
+                    "visibility": dataset.visibility,
+                },
+            )
+        if self.sharing_level:
+            identity.remember_sharing(
+                self.project, url, self.sharing_level, self.sharing_groups
+            )
+        if not (outcome.map_written and self.map_key):
+            return
+        for key, (layer_id, dataset_id) in self.references.items():
+            layer = self._layer(layer_id)
+            if layer is not None:
+                identity.record_layer(
+                    layer,
+                    url,
+                    {"manifest_key": key, "dataset_id": dataset_id, "reference": True},
+                )
+        result = outcome.map or {}
+        links = result.get("links") if isinstance(result.get("links"), dict) else {}
+        before = identity.map_entry(self.project, url)
+        same = before.get("manifest_key") == self.map_key
+        # Share and embed links come back once, from the publish that made them.
+        identity.record_map(
+            self.project,
+            url,
+            {
+                "manifest_key": self.map_key,
+                "map_id": str(result.get("map_id")),
+                "name": self.map_name,
+                "link": links.get("viewer"),
+                "share": links.get("share") or (before.get("share") if same else None),
+                "embed": links.get("embed") or (before.get("embed") if same else None),
+                "visibility": result.get("visibility"),
+                "groups": list(result.get("groups") or ()),
+                "layers": self.map_layers,
+            },
+        )
+
+
+def only_waiting_on_jobs(map_result: dict[str, Any]) -> bool:
+    """Whether the map failed only because datasets were still being written."""
+    errors = [
+        m
+        for m in map_result.get("messages") or ()
+        if isinstance(m, dict) and m.get("severity") == "error"
+    ]
+    return bool(errors) and all(m.get("code") == NOT_READY for m in errors)
+
+
+def _text(result: dict[str, Any]) -> str:
+    for message in result.get("messages") or ():
+        if isinstance(message, dict) and message.get("severity") == "error":
+            return str(message.get("message") or "")
+    errors = [str(e) for e in result.get("errors") or () if e]
+    return "; ".join(errors) or str(result.get("message") or "")
+
+
+class PublishRun:
+    """The steps of one publish, apart from the task that runs them.
+
+    `uploads` pairs each dataset entry in `manifest` with its exported file;
+    the entry's source gets the upload's job id. `names` maps manifest keys
+    to layer names.
+    """
+
+    def __init__(
+        self,
+        client,
+        manifest: dict[str, Any],
+        uploads: list[tuple[dict[str, Any], Path]],
+        names: dict[str, str],
+        *,
+        poll_seconds: float | None = None,
+        deadline_seconds: float | None = None,
+    ):
+        self.client = client
+        self.manifest = manifest
+        self.uploads = uploads
+        self.names = names
+        self.poll_seconds = POLL_SECONDS if poll_seconds is None else poll_seconds
+        self.deadline_seconds = (
+            DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
+        )
+        self.upload_jobs: dict[str, str] = {}
+        self.jobs: dict[str, JobState] = {}
+        self.outcome = Outcome()
+        # Held while an apply is in flight, which a cancel must not abort.
+        self.lock = threading.Lock()
+        self.applying = False
+
+    # Steps
+
+    def execute(
+        self,
+        canceled: Callable[[], bool],
+        progress: Callable[[float], None],
+        report: Callable[[list[JobState]], None],
+    ) -> Outcome:
+        outcome = self.outcome
+        total = max(1, len(self.uploads))
+        for index, (entry, path) in enumerate(self.uploads):
+            self._check(canceled)
+            job_id = self.client.upload(path)
+            self.upload_jobs[entry["key"]] = job_id
+            entry["sources"][0]["uri"] = f"upload:{job_id}"
+            progress(50 * (index + 1) / total)
+        self._check(canceled)
+        try:
+            response = self._apply(self.manifest, canceled)
+        except GeoLensError as error:
+            # An HTTP answer is a refusal, and nothing claimed the uploads.
+            # Without one the server may have taken them, so they stay.
+            if error.status is not None:
+                self.cancel_uploads(self.upload_jobs)
+            raise
+        outcome.applied = True
+        progress(55)
+        outcome.messages = analyze.server_messages(
+            {"results": response.get("results") or ()}, self.names
+        )
+        self._read_datasets(response)
+        maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
+        outcome.map = maps[0] if maps else None
+        report(self.snapshot())
+        try:
+            self._wait(canceled, progress, report)
+            self._send_map_again(canceled)
+        except Cancelled:
+            outcome.cancelled = True
+            if outcome.map is not None and only_waiting_on_jobs(outcome.map):
+                outcome.map_waiting = tr(
+                    "The publish was cancelled while GeoLens wrote the data, so "
+                    "the map wasn't updated. Publish again once the jobs finish."
+                )
+        if outcome.map is not None:
+            outcome.messages += analyze.server_messages(
+                {"maps": [outcome.map]}, self.names
+            )
+        progress(100)
+        return outcome
+
+    def _apply(self, manifest, canceled) -> dict[str, Any]:
+        with self.lock:
+            # Checked under the lock, so a cancel lands either before the
+            # apply starts or after its answer.
+            self._check(canceled)
+            self.applying = True
+        try:
+            return self.client.apply_manifest(manifest)
+        finally:
+            with self.lock:
+                self.applying = False
+
+    @staticmethod
+    def _check(canceled):
+        if canceled():
+            raise Cancelled()
+
+    def cancel_uploads(self, jobs: dict[str, str]) -> list[str]:
+        """Cancel `jobs`; returns the ids that couldn't be cancelled."""
+        failed = []
+        for job_id in jobs.values():
+            try:
+                self.client.cancel_job(job_id)
+            except Exception:  # broad: keep cancelling the others
+                failed.append(job_id)
+        return failed
+
+    def _read_datasets(self, response: dict[str, Any]) -> None:
+        unused: dict[str, str] = {}
+        answered = set()
+        for result in response.get("results") or ():
+            if not isinstance(result, dict) or not result.get("dataset_key"):
+                continue
+            key = str(result["dataset_key"])
+            answered.add(key)
+            ours = self.upload_jobs.get(key)
+            job_id = str(result["job_id"]) if result.get("job_id") else None
+            # The server answered with another job (an unchanged dataset, a
+            # refused entry, an earlier apply's job still running), so the
+            # upload staged for this entry is not needed.
+            if ours and job_id != ours:
+                unused[key] = ours
+            action = str(result.get("action") or "")
+            links = result.get("links") if isinstance(result.get("links"), dict) else {}
+            dataset = DatasetOutcome(
+                key=key,
+                name=self.names.get(key, key),
+                action=action,
+                state=PENDING,
+                dataset_id=(
+                    str(result["dataset_id"]) if result.get("dataset_id") else None
+                ),
+                page=links.get("page"),
+                job_id=job_id,
+                visibility=result.get("visibility"),
+                groups=[str(g) for g in result.get("groups") or ()],
+            )
+            if action == "error":
+                dataset.state = FAILED
+                dataset.reason = _text(result)
+            elif action == "blocked":
+                dataset.state = HELD
+                dataset.reason = ", ".join(
+                    str(r) for r in result.get("review_reasons") or ()
+                )
+            elif action == "skip" and not result.get("job_pending"):
+                dataset.state = UNCHANGED
+            elif job_id:
+                self.jobs[job_id] = JobState(job_id, key, dataset.name)
+            else:
+                # Every create and update queues a job; without one there is
+                # no proof the data landed.
+                dataset.state = PUBLISHED if dataset.dataset_id else FAILED
+                if not dataset.dataset_id:
+                    dataset.reason = tr("GeoLens queued no job for it.")
+            self.outcome.datasets.append(dataset)
+        for key, job_id in self.upload_jobs.items():
+            if key not in answered:
+                unused[key] = job_id
+        uncancelled = self.cancel_uploads(unused)
+        if uncancelled:
+            QgsMessageLog.logMessage(
+                "Couldn't cancel the uploads GeoLens didn't need: "
+                + ", ".join(uncancelled)
+                + ". GeoLens removes them in its daily cleanup.",
+                LOG_TAG,
+                Qgis.MessageLevel.Warning,
+            )
+
+    def snapshot(self) -> list[JobState]:
+        return [copy.copy(job) for job in self.jobs.values()]
+
+    def _wait(self, canceled, progress, report) -> None:
+        deadline = time.monotonic() + self.deadline_seconds
+        failures = 0
+        while True:
+            open_jobs = [job for job in self.jobs.values() if not job.ended]
+            if not open_jobs:
+                break
+            self._check(canceled)
+            if time.monotonic() >= deadline:
+                break
+            try:
+                entries = self.client.job_statuses([job.job_id for job in open_jobs])
+            except GeoLensError:
+                failures += 1
+                if failures >= MAX_POLL_FAILURES:
+                    break
+                entries = []
+            else:
+                failures = 0
+            for entry in entries:
+                self._update_job(entry)
+            done = sum(1 for job in self.jobs.values() if job.ended)
+            progress(55 + 40 * done / max(1, len(self.jobs)))
+            report(self.snapshot())
+            if all(job.ended for job in self.jobs.values()):
+                break
+            self._sleep(canceled)
+        for dataset in self.outcome.datasets:
+            job = self.jobs.get(dataset.job_id or "")
+            if job is None:
+                continue
+            if job.held:
+                dataset.state = HELD
+                dataset.reason = ", ".join(job.review_reasons)
+            elif job.status == "complete":
+                dataset.state = PUBLISHED
+                if not dataset.page and dataset.dataset_id:
+                    # A new dataset has no page link until its job completes.
+                    dataset.page = self.client.metadata_url(dataset.dataset_id)
+            elif job.status in ENDED:
+                dataset.state = FAILED
+                dataset.reason = job.error or job.status
+            # Anything else is still running on the server: PENDING.
+
+    def _sleep(self, canceled):
+        end = time.monotonic() + self.poll_seconds
+        while time.monotonic() < end:
+            self._check(canceled)
+            time.sleep(min(0.1, self.poll_seconds))
+
+    def _update_job(self, entry: dict[str, Any]) -> None:
+        job = self.jobs.get(str(entry.get("id") or ""))
+        if job is None:
+            return
+        following = entry.get("accepted_by_job_id")
+        if following and str(following) not in self.jobs:
+            # Someone accepted the held replacement: its new job publishes it.
+            del self.jobs[job.job_id]
+            job.job_id = str(following)
+            job.held = False
+            job.status = "pending"
+            self.jobs[job.job_id] = job
+            for dataset in self.outcome.datasets:
+                if dataset.key == job.key:
+                    dataset.job_id = job.job_id
+            return
+        job.status = str(entry.get("status") or job.status)
+        job.progress = entry.get("progress")
+        job.step = str(entry.get("current_step") or "")
+        job.error = str(entry.get("error_code") or "")
+        job.can_retry = entry.get("can_retry") is True
+        run = entry.get("refresh_run")
+        if isinstance(run, dict) and run.get("status") == "blocked":
+            job.held = True
+            job.review_reasons = [str(r) for r in run.get("review_reasons") or ()]
+        if entry.get("dataset_id"):
+            for dataset in self.outcome.datasets:
+                if dataset.key == job.key:
+                    dataset.dataset_id = str(entry["dataset_id"])
+
+    def _send_map_again(self, canceled) -> None:
+        outcome = self.outcome
+        result = outcome.map
+        sent = [m for m in self.manifest.get("maps") or () if isinstance(m, dict)]
+        if not result or not sent or result.get("action") != "error":
+            return
+        if not only_waiting_on_jobs(result):
+            return
+        states = {d.key: d for d in outcome.datasets}
+        if any(d.state == PENDING for d in outcome.datasets):
+            outcome.map_waiting = tr(
+                "GeoLens is still writing some of the data, so the map wasn't "
+                "updated. Publish again once the jobs finish."
+            )
+            return
+        # A layer whose dataset was never created has nothing to show.
+        layers = [
+            layer
+            for layer in sent[0].get("layers") or ()
+            if not (
+                layer.get("dataset_key") in states
+                and states[layer["dataset_key"]].state == FAILED
+                and not states[layer["dataset_key"]].dataset_id
+            )
+        ]
+        if not layers:
+            outcome.map_waiting = tr(
+                "None of the map's layers could be published, so the map wasn't "
+                "written."
+            )
+            return
+        self._check(canceled)
+        manifest = {
+            key: value
+            for key, value in self.manifest.items()
+            if key not in ("datasets", "maps")
+        }
+        manifest["maps"] = [{**sent[0], "layers": layers}]
+        response = self._apply(manifest, canceled)
+        maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
+        if maps:
+            outcome.map = maps[0]
+
+
+class PublishTask(QgsTask):
+    """Runs a `PublishRun` in the background; read `outcome` once it finishes.
+
+    `jobs_changed` carries a snapshot of the jobs followed, for the Jobs dock.
+    """
+
+    jobs_changed = pyqtSignal(object)
+
+    def __init__(self, run: PublishRun, description, folder=None, transport=None):
+        super().__init__(description, QgsTask.Flag.CanCancel)
+        self.publish = run
+        self.folder = folder
+        self._transport = transport
+
+    @property
+    def outcome(self) -> Outcome:
+        return self.publish.outcome
+
+    def cancel(self):
+        super().cancel()
+        abort = getattr(self._transport, "abort", None)
+        with self.publish.lock:
+            # The apply in flight is never stopped: only its answer says
+            # what the server took.
+            if abort is not None and not self.publish.applying:
+                abort()
+
+    def run(self) -> bool:
+        transport = self._transport
+        tracks_upload = transport is not None and hasattr(transport, "upload_progress")
+        restore = getattr(transport, "upload_progress", None)
+        total = max(1, len(self.publish.uploads))
+
+        def upload_progress(sent, size):
+            if size and size > 0:
+                share = (len(self.publish.upload_jobs) + min(1.0, sent / size)) / total
+                self.setProgress(50 * share)
+
+        if tracks_upload:
+            transport.upload_progress = upload_progress
+        try:
+            self.publish.execute(
+                self.isCanceled, self.setProgress, self.jobs_changed.emit
+            )
+            return True
+        except Cancelled:
+            self.outcome.cancelled = True
+            if not self.outcome.applied:
+                self.publish.cancel_uploads(self.publish.upload_jobs)
+            return False
+        except (GeoLensError, OSError, ValueError) as error:
+            if self.isCanceled() and not self.outcome.applied:
+                # A request stopped by Cancel is a cancellation, not a failure.
+                self.outcome.cancelled = True
+                self.publish.cancel_uploads(self.publish.upload_jobs)
+            else:
+                self.outcome.error = error
+            return False
+        except Exception as error:  # noqa: BLE001  # broad: run() must not raise
+            # An exception escaping a task's run() aborts QGIS.
+            QgsMessageLog.logMessage(
+                "".join(traceback.format_exception(error)),
+                LOG_TAG,
+                Qgis.MessageLevel.Critical,
+            )
+            self.outcome.error = error
+            return False
+        finally:
+            if tracks_upload:
+                transport.upload_progress = restore
+            if self.folder is not None:
+                shutil.rmtree(self.folder, ignore_errors=True)

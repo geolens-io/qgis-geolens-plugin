@@ -42,6 +42,7 @@ def test_menu_text_is_translated_for_a_language_with_a_catalog(plugin, monkeypat
         "Catálogo de GeoLens",
         "Compartir como mapa web…",
         "Compartir como capa web…",
+        "Trabajos de GeoLens",
         "Acerca de GeoLens",
     ]
     assert plugin.translator is not None
@@ -59,6 +60,7 @@ def test_unload_restores_the_source_language(plugin, monkeypatch):
         "GeoLens Catalog",
         "Share as Web Map…",
         "Share as Web Layer…",
+        "GeoLens Jobs",
         "About GeoLens",
     ]
 
@@ -71,6 +73,7 @@ def test_no_translator_for_an_unknown_language(plugin, monkeypatch):
         "GeoLens Catalog",
         "Share as Web Map…",
         "Share as Web Layer…",
+        "GeoLens Jobs",
         "About GeoLens",
     ]
 

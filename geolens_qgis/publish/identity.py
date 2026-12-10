@@ -85,7 +85,11 @@ def remember_sharing(project, server_url: str, level: str, groups: list[str]):
 
 
 def assign_keys(
-    layers: Iterable, server_url: str, fresh: dict[str, str] | None = None
+    layers: Iterable,
+    server_url: str,
+    fresh: dict[str, str] | None = None,
+    *,
+    ignore_stored: bool = False,
 ) -> tuple[dict[str, str], set[str]]:
     """The manifest key each layer publishes under on this server.
 
@@ -93,16 +97,21 @@ def assign_keys(
     original's key, so of two layers with one key the first keeps it and the
     other gets a fresh one, as does a layer never published here. `fresh`
     holds the fresh keys given so far by layer id, and is updated, so a
-    layer keeps one fresh key until it is published. Returns the keys by
-    layer id, and the ids of layers that got a fresh key because their key
-    was a copy.
+    layer keeps one fresh key until it is published. With `ignore_stored`
+    every layer gets a fresh key, for a publish as new items. Returns the
+    keys by layer id, and the ids of layers that got a fresh key because
+    their key was a copy.
     """
     fresh = {} if fresh is None else fresh
     keys: dict[str, str] = {}
     copies: set[str] = set()
     taken: set[str] = set()
     for layer in layers:
-        key = layer_entry(layer, server_url).get("manifest_key")
+        key = (
+            None
+            if ignore_stored
+            else layer_entry(layer, server_url).get("manifest_key")
+        )
         if isinstance(key, str) and key and key not in taken:
             keys[layer.id()] = key
         else:

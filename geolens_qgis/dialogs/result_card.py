@@ -1,0 +1,181 @@
+"""The link card a finished publish shows: where the map is and who can open it."""
+
+from __future__ import annotations
+
+import html
+from dataclasses import dataclass, field
+
+from qgis.PyQt.QtCore import QUrl
+from qgis.PyQt.QtGui import QDesktopServices, QGuiApplication
+from qgis.PyQt.QtWidgets import (
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..i18n import tr
+from ..publish import run as publish_run
+
+
+@dataclass
+class Card:
+    server: str
+    title: str
+    link: str | None = None
+    share: str | None = None
+    embed: str | None = None
+    visibility: str | None = None
+    groups: list[str] = field(default_factory=list)
+    # (name, page link, state, reason) per dataset.
+    datasets: list[tuple[str, str | None, str, str]] = field(default_factory=list)
+    # (name, dataset link) per layer no longer in the map.
+    removed: list[tuple[str, str | None]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def audience(visibility: str | None, groups: list[str]) -> str:
+    """Who can open an item, in one plain line."""
+    if visibility == "public":
+        return tr("Anyone with the link can open it.")
+    if visibility == "internal":
+        return tr("Everyone in your organization can open it.")
+    if groups:
+        return tr("Only you and these groups can open it: {groups}.").format(
+            groups=", ".join(groups)
+        )
+    if visibility in ("private", "restricted"):
+        return tr("Only you can open it.")
+    return ""
+
+
+STATE_TEXT = {
+    publish_run.PUBLISHED: lambda: tr("published"),
+    publish_run.UNCHANGED: lambda: tr("unchanged"),
+    publish_run.FAILED: lambda: tr("failed"),
+    publish_run.HELD: lambda: tr("held for review"),
+    publish_run.PENDING: lambda: tr("still being written"),
+}
+
+
+def card_for(
+    server: str, title: str, outcome, map_entry: dict, names: dict | None = None
+) -> Card:
+    """The card for `outcome`; `map_entry` holds the links kept from earlier,
+    and `names` the layer names by key, for layers no longer in the map."""
+    result = outcome.map or {}
+    links = result.get("links") if isinstance(result.get("links"), dict) else {}
+    card = Card(server=server, title=title)
+    if outcome.map_written:
+        card.link = links.get("viewer") or map_entry.get("link")
+        card.visibility = result.get("visibility")
+        card.groups = [str(g) for g in result.get("groups") or ()]
+        if card.visibility == "public":
+            card.share = links.get("share") or map_entry.get("share")
+            card.embed = links.get("embed") or map_entry.get("embed")
+        for layer in result.get("removed_layers") or ():
+            if isinstance(layer, dict):
+                key = str(layer.get("key") or "")
+                card.removed.append(((names or {}).get(key) or key, layer.get("link")))
+    elif outcome.datasets:
+        levels = {d.visibility for d in outcome.datasets if d.visibility}
+        if len(levels) == 1:
+            card.visibility = levels.pop()
+            card.groups = sorted({g for d in outcome.datasets for g in d.groups})
+    for dataset in outcome.datasets:
+        card.datasets.append(
+            (dataset.name, dataset.page, dataset.state, dataset.reason)
+        )
+    if outcome.map_waiting:
+        card.notes.append(outcome.map_waiting)
+    if outcome.error is not None:
+        card.notes.append(str(outcome.error))
+    return card
+
+
+class ResultCard(QWidget):
+    """Shows a `Card`, with Copy and Open for each link."""
+
+    def __init__(self, card: Card, parent=None):
+        super().__init__(parent)
+        self.card = card
+        self.setAccessibleName(tr("Publish result"))
+        layout = QVBoxLayout(self)
+        heading = QLabel(
+            "<b>{}</b>".format(
+                html.escape(
+                    tr("{title} on {server}").format(
+                        title=card.title, server=card.server
+                    )
+                )
+            )
+        )
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        form = QFormLayout()
+        self.link_edit = None
+        if card.link:
+            self.link_edit = self._link_row(form, tr("Map link:"), card.link, True)
+        who = audience(card.visibility, card.groups)
+        self.audience_label = QLabel(who)
+        self.audience_label.setWordWrap(True)
+        if who:
+            form.addRow(self.audience_label)
+        self.share_edit = self.embed_edit = None
+        if card.share:
+            self.share_edit = self._link_row(form, tr("Share link:"), card.share, True)
+        if card.embed:
+            self.embed_edit = self._link_row(form, tr("Embed code:"), card.embed, False)
+        layout.addLayout(form)
+        if card.datasets:
+            layout.addWidget(QLabel(tr("Data:")))
+            for name, page, state, reason in card.datasets:
+                text = STATE_TEXT.get(state, lambda: state)()
+                if reason:
+                    text = f"{text}: {reason}"
+                layout.addWidget(self._item_label(name, page, text))
+        if card.removed:
+            layout.addWidget(QLabel(tr("No longer in the map, still on the server:")))
+            for name, link in card.removed:
+                layout.addWidget(self._item_label(name, link, ""))
+        for note in card.notes:
+            label = QLabel(note)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        layout.addStretch(1)
+
+    def _item_label(self, name, link, text):
+        shown = html.escape(name)
+        if link:
+            shown = f'<a href="{html.escape(link, quote=True)}">{shown}</a>'
+        if text:
+            shown = f"{shown}: {html.escape(text)}"
+        label = QLabel(shown)
+        label.setWordWrap(True)
+        label.setOpenExternalLinks(True)
+        return label
+
+    def _link_row(self, form, caption, value, openable):
+        edit = QLineEdit(value)
+        edit.setReadOnly(True)
+        edit.setCursorPosition(0)
+        name = caption.rstrip(":")
+        edit.setAccessibleName(name)
+        label = QLabel(caption)
+        label.setBuddy(edit)
+        row = QHBoxLayout()
+        row.addWidget(edit, 1)
+        copy = QPushButton(tr("Copy"))
+        copy.setAccessibleName(tr("Copy {item}").format(item=name))
+        copy.clicked.connect(lambda *_: QGuiApplication.clipboard().setText(value))
+        row.addWidget(copy)
+        if openable:
+            button = QPushButton(tr("Open"))
+            button.setAccessibleName(tr("Open {item}").format(item=name))
+            button.clicked.connect(lambda *_: QDesktopServices.openUrl(QUrl(value)))
+            row.addWidget(button)
+        form.addRow(label, row)
+        return edit

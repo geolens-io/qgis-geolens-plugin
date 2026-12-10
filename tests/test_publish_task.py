@@ -1,0 +1,736 @@
+"""Publish against a real QGIS: the task, the overwrite warning, the Jobs dock."""
+
+import json
+import random
+import time
+from io import BytesIO
+from urllib.parse import urlparse
+
+import pytest
+
+pytest.importorskip("pytest_qgis")
+
+from qgis.core import QgsProject  # noqa: E402
+from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
+from qgis.PyQt.QtTest import QTest  # noqa: E402
+from test_publish_dialog import (  # noqa: E402
+    MAP_ID,
+    SERVER,
+    FakeServer,
+    make_dialog,  # noqa: F401  # a fixture used by the tests below
+    point_layer,
+    published,
+    run_analyze,
+    settle,
+)
+
+from geolens_qgis.dialogs import publish_dialog as publish_module  # noqa: E402
+from geolens_qgis.dialogs.jobs_dock import JobsDock  # noqa: E402
+from geolens_qgis.dialogs.result_card import audience  # noqa: E402
+from geolens_qgis.publish import compare, identity, thumbnail  # noqa: E402
+from geolens_qgis.publish import run as publish_run  # noqa: E402
+
+VIEWER = f"{SERVER}/maps/{MAP_ID}"
+EDITED = (
+    "Features in 'parks' were edited in GeoLens since the last publish. "
+    "Replacing discards those edits; the previous version stays restorable once."
+)
+
+
+@pytest.fixture(autouse=True)
+def fast_polling(monkeypatch):
+    monkeypatch.setattr(publish_run, "POLL_SECONDS", 0.05)
+
+
+def dataset_id(job_id):
+    return f"ds-{job_id}"
+
+
+class PublishServer(FakeServer):
+    """A FakeServer that also publishes: jobs, their status, and the map.
+
+    Each upload job runs for `runs` status requests, then completes, unless
+    `stuck` holds it. `dataset_action` decides each entry's apply action.
+    """
+
+    def __init__(self, *args, runs=1, dataset_action="create", **kwargs):
+        super().__init__(*args, response=self.answer, **kwargs)
+        self.runs = runs
+        self.dataset_action = dataset_action
+        self.polls: dict[str, int] = {}
+        self.stuck: set[str] = set()
+        self.job_status: dict[str, str] = {}
+        self.extra: dict[str, dict] = {}
+        self.dry_run_messages: dict[str, list] = {}
+        self.map_messages: list = []
+        self.map_links = {"viewer": VIEWER, "share": None, "embed": None}
+        self.map_visibility = "internal"
+        self.dataset_override = None
+        self.details: dict[str, dict] = {}
+
+    def answer(self, manifest):
+        datasets = manifest.get("datasets") or []
+        if manifest["dry_run"]:
+            return {
+                "accepted": True,
+                "dry_run": True,
+                "results": [
+                    {
+                        "dataset_key": d["key"],
+                        "action": self.dataset_action,
+                        "message": "",
+                        "messages": self.dry_run_messages.get(d["key"], []),
+                    }
+                    for d in datasets
+                ],
+                "maps": [
+                    {
+                        "map_key": m["key"],
+                        "action": "update" if m["key"] == "map-key" else "create",
+                        "messages": list(self.map_messages),
+                    }
+                    for m in manifest.get("maps") or ()
+                ],
+            }
+        results = []
+        for d in datasets:
+            job_id = d["sources"][0]["uri"].split(":", 1)[1]
+            result = {
+                "dataset_key": d["key"],
+                "action": self.dataset_action,
+                "job_id": job_id,
+                "dataset_id": None,
+                "message": "",
+                "messages": [],
+                "visibility": "internal",
+                "groups": [],
+                "links": {"page": f"{SERVER}/datasets/{dataset_id(job_id)}"},
+                "job_pending": False,
+            }
+            if self.dataset_override:
+                result.update(self.dataset_override(d, job_id))
+            results.append(result)
+        maps = []
+        for m in manifest.get("maps") or ():
+            if datasets and any(r["action"] in ("create", "update") for r in results):
+                maps.append(
+                    {
+                        "map_key": m["key"],
+                        "action": "error",
+                        "messages": [
+                            {
+                                "code": "A052",
+                                "severity": "error",
+                                "message": "The dataset isn't ready yet.",
+                                "layer": layer["key"],
+                            }
+                            for layer in m["layers"]
+                        ],
+                    }
+                )
+            else:
+                maps.append(
+                    {
+                        "map_key": m["key"],
+                        "action": "create",
+                        "map_id": MAP_ID,
+                        "messages": [],
+                        "visibility": self.map_visibility,
+                        "groups": [],
+                        "styling": "applied",
+                        "links": dict(self.map_links),
+                        "removed_layers": [],
+                    }
+                )
+        return {"accepted": True, "dry_run": False, "results": results, "maps": maps}
+
+    def status_of(self, job_id):
+        if job_id in self.job_status:
+            return self.job_status[job_id]
+        self.polls[job_id] = self.polls.get(job_id, 0) + 1
+        if job_id in self.stuck or self.polls[job_id] <= self.runs:
+            return "running"
+        return "complete"
+
+    def __call__(self, request, timeout=0):
+        path = urlparse(request.full_url).path
+        if path == "/api/jobs/status/":
+            ids = json.loads(request.data)["job_ids"]
+            jobs = []
+            for job_id in ids:
+                status = self.status_of(job_id)
+                entry = {
+                    "id": job_id,
+                    "status": status,
+                    "dataset_id": dataset_id(job_id) if status == "complete" else None,
+                    "progress": 1.0 if status == "complete" else 0.5,
+                    "can_retry": status == "failed",
+                }
+                entry.update(self.extra.get(job_id, {}))
+                jobs.append(entry)
+            return BytesIO(json.dumps({"jobs": jobs}).encode())
+        if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+            self.job_status[path.split("/")[3]] = "cancelled"
+        if path.startswith("/api/datasets/") and path.split("/")[3] in self.details:
+            body = self.details[path.split("/")[3]]
+            return BytesIO(json.dumps(body).encode())
+        return super().__call__(request, timeout)
+
+
+def wait_for(condition, timeout=20):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        QTest.qWait(20)
+
+
+def publish(dialog):
+    assert dialog.publish_allowed(), dialog.publish_button.toolTip()
+    dialog.publish()
+    settle(dialog)
+
+
+def applies(server):
+    return [m for m in server.manifests if not m["dry_run"]]
+
+
+def test_publish_uploads_applies_waits_and_sends_the_map_again(make_dialog):
+    parks = point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    analyze_uploads = list(server.uploads)
+    publish(dialog)
+    first, second = applies(server)
+    (entry,) = first["datasets"]
+    job_id = entry["sources"][0]["uri"].split(":", 1)[1]
+    assert job_id not in analyze_uploads
+    assert first["maps"][0]["thumbnail"].startswith("data:image/png;base64,")
+    # The map is sent again alone, once its dataset's job is complete.
+    assert "datasets" not in second
+    assert second["maps"][0]["key"] == first["maps"][0]["key"]
+    assert [layer["dataset_key"] for layer in second["maps"][0]["layers"]] == [
+        entry["key"]
+    ]
+    assert server.polls[job_id] >= 2
+    # Only Analyze's uploads were cancelled; the publish claimed its own.
+    assert server.cancelled == analyze_uploads
+    layer_entry = identity.layer_entry(parks, SERVER)
+    assert layer_entry["manifest_key"] == entry["key"]
+    assert layer_entry["dataset_id"] == dataset_id(job_id)
+    map_entry = identity.map_entry(QgsProject.instance(), SERVER)
+    assert map_entry["map_id"] == MAP_ID
+    assert map_entry["link"] == VIEWER
+    assert dialog.result_card.link_edit.text() == VIEWER
+    assert dialog.result_card.audience_label.text() == (
+        "Everyone in your organization can open it."
+    )
+    assert dialog.tabs.currentWidget() is dialog.result_tab
+    (run,) = dialog.jobs.runs
+    assert run.status == "finished"
+    assert [job.status for job in run.jobs.values()] == ["complete"]
+    # A publish leaves Analyze to be run again before the next one.
+    assert not dialog.publish_allowed()
+
+
+def test_keys_are_not_written_when_the_apply_is_refused(make_dialog):
+    parks = point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    server.apply_status = 422
+    publish(dialog)
+    assert identity.layer_entry(parks, SERVER) == {}
+    assert identity.map_entry(QgsProject.instance(), SERVER) == {}
+    assert "A099" in [m.code for m in dialog.messages]
+    # The refused publish's upload is cancelled with Analyze's.
+    assert server.cancelled == server.uploads
+    assert dialog.status.text() == "Nothing was published. See Messages."
+
+
+def test_an_unchanged_dataset_frees_its_upload(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server = PublishServer(dataset_action="skip")
+    server.dataset_override = lambda d, job_id: {
+        "job_id": "earlier-job",
+        "dataset_id": "id-parks-key",
+    }
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    (first,) = applies(server)
+    job_id = first["datasets"][0]["sources"][0]["uri"].split(":", 1)[1]
+    assert job_id in server.cancelled
+    # Nothing changed, so the map was written by the first apply.
+    assert identity.map_entry(QgsProject.instance(), SERVER)["map_id"] == MAP_ID
+
+
+def run_alone(server, manifest, names=None):
+    """A PublishRun on `server`'s transport, run on this thread."""
+    from geolens_qgis.client import GeoLensClient
+
+    client = GeoLensClient(SERVER, "", server)
+    run = publish_run.PublishRun(client, manifest, [], names or {}, poll_seconds=0)
+    return run.execute(lambda: False, lambda _value: None, lambda _jobs: None)
+
+
+def test_a_pending_job_from_an_earlier_apply_is_waited_on():
+    server = PublishServer(runs=2)
+
+    def answer(manifest):
+        if "datasets" not in manifest:
+            return PublishServer.answer(server, manifest)
+        return {
+            "accepted": True,
+            "dry_run": False,
+            "results": [
+                {
+                    "dataset_key": "parks",
+                    "action": "skip",
+                    "job_id": "earlier",
+                    "job_pending": True,
+                    "message": "",
+                }
+            ],
+            "maps": [
+                {
+                    "map_key": "m",
+                    "action": "error",
+                    "messages": [
+                        {"code": "A052", "severity": "error", "message": "wait"}
+                    ],
+                }
+            ],
+        }
+
+    server.response = answer
+    manifest = {
+        "manifest_version": "2",
+        "dry_run": False,
+        "datasets": [{"key": "parks", "sources": [{"uri": "upload:x"}]}],
+        "maps": [{"key": "m", "layers": [{"key": "parks", "dataset_key": "parks"}]}],
+    }
+    outcome = run_alone(server, manifest)
+    assert server.polls["earlier"] == 3
+    assert [d.state for d in outcome.datasets] == [publish_run.PUBLISHED]
+    assert outcome.map_written
+
+
+def test_an_accepted_held_replacement_is_followed_to_its_new_job():
+    server = PublishServer(runs=0)
+    server.extra["job-1"] = {"accepted_by_job_id": "job-accept"}
+
+    def answer(manifest):
+        if "datasets" not in manifest:
+            return PublishServer.answer(server, manifest)
+        return {
+            "accepted": True,
+            "dry_run": False,
+            "results": [
+                {
+                    "dataset_key": "parks",
+                    "action": "update",
+                    "job_id": "job-1",
+                    "dataset_id": "d1",
+                    "message": "",
+                }
+            ],
+            "maps": [],
+        }
+
+    server.response = answer
+    manifest = {
+        "manifest_version": "2",
+        "dry_run": False,
+        "datasets": [{"key": "parks", "sources": [{"uri": "upload:x"}]}],
+    }
+    outcome = run_alone(server, manifest)
+    assert "job-accept" in server.polls
+    assert outcome.datasets[0].job_id == "job-accept"
+    assert outcome.datasets[0].state == publish_run.PUBLISHED
+
+
+def noisy_image():
+    rng = random.Random(7)
+    image = QImage(thumbnail.WIDTH, thumbnail.HEIGHT, QImage.Format.Format_ARGB32)
+    for y in range(thumbnail.HEIGHT):
+        for x in range(thumbnail.WIDTH):
+            n = rng.randint(-12, 12)
+            image.setPixel(
+                x,
+                y,
+                QColor(
+                    max(0, min(255, x * 255 // thumbnail.WIDTH + n)),
+                    max(0, min(255, y * 255 // thumbnail.HEIGHT + n)),
+                    max(0, min(255, 128 + n)),
+                ).rgb(),
+            )
+    return image
+
+
+def test_a_large_thumbnail_falls_back_to_jpeg_under_the_limit(real_qgis):
+    image = noisy_image()
+    assert len(thumbnail._encode(image, "PNG")) > thumbnail.MAX_PNG_BYTES
+    uri = thumbnail.data_uri(image)
+    assert uri.startswith("data:image/jpeg;base64,")
+    assert len(uri) <= thumbnail.MAX_DATA_URI
+
+
+def test_a_small_thumbnail_stays_png(real_qgis):
+    image = QImage(thumbnail.WIDTH, thumbnail.HEIGHT, QImage.Format.Format_ARGB32)
+    image.fill(QColor(200, 220, 240))
+    assert thumbnail.data_uri(image).startswith("data:image/png;base64,")
+
+
+def test_cancel_from_the_dock_cancels_the_selected_job(make_dialog):
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    dialog.publish()
+    dock = dialog.jobs
+    wait_for(lambda: dock.runs and dock.runs[0].jobs)
+    (run,) = dock.runs
+    (job_id,) = run.jobs
+    assert job_id == "job-2"
+    dock.select(run, job_id)
+    assert dock.cancel_button.isEnabled()
+    dock.cancel_selected()
+    settle(dialog)
+    assert "job-2" in server.cancelled
+    assert run.jobs["job-2"].status == "cancelled"
+    # Nothing was left to show, so no map was written.
+    assert identity.map_entry(QgsProject.instance(), SERVER) == {}
+    assert len(applies(server)) == 1
+    child = dock.tree.topLevelItem(0).child(0)
+    assert child.text(1) == "cancelled"
+
+
+def test_retry_from_the_dock_queues_a_failed_job(real_qgis, qgis_iface):
+    server = PublishServer()
+    server.job_status["job-9"] = "failed"
+    dock = JobsDock(qgis_iface)
+    from geolens_qgis.client import GeoLensClient
+    from geolens_qgis.dialogs.jobs_dock import Run
+
+    run = Run(title="Parks", server="work", client=GeoLensClient(SERVER, "", server))
+    run.status = "finished"
+    run.jobs["job-9"] = publish_run.JobState(
+        "job-9", "parks", "parks", status="failed", can_retry=True
+    )
+    dock.runs.append(run)
+    dock._refresh()
+    dock.select(run, "job-9")
+    assert dock.retry_button.isEnabled()
+    retried = []
+    original = server.__call__
+
+    def record(request, timeout=0):
+        if request.full_url.endswith("/retry"):
+            retried.append(request.full_url)
+            return BytesIO(json.dumps({"job_id": "job-9"}).encode())
+        return original(request, timeout)
+
+    run.client._opener = record
+    dock.retry_selected()
+    wait_for(lambda: run.jobs["job-9"].status == "pending")
+    assert retried == [f"{SERVER}/api/jobs/job-9/retry"]
+    assert "Publish again" in dock.messages_text(run)
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def overwrite_setup(make_dialog, choice):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    project = QgsProject.instance()
+    identity.record_map(
+        project,
+        SERVER,
+        {
+            "manifest_key": "map-key",
+            "map_id": MAP_ID,
+            "layers": {"parks-key": {"name": "parks", "style": "old"}},
+        },
+    )
+    server = PublishServer(
+        dataset_action="update",
+        prior={"id": MAP_ID, "visibility": "internal", "groups": []},
+    )
+    server.dry_run_messages["parks-key"] = [
+        {"code": "A053", "severity": "warning", "message": EDITED, "fix": ""}
+    ]
+    dialog, _ = make_dialog(server)
+    asked = []
+
+    def prompt(info):
+        asked.append(info)
+        return choice
+
+    dialog.overwrite_prompt = prompt
+    run_analyze(dialog)
+    assert "A053" in [m.code for m in dialog.messages]
+    # A053 is a warning: it blocks nothing.
+    assert dialog.publish_allowed()
+    publish(dialog)
+    return parks, server, asked
+
+
+def test_an_overwrite_warns_with_what_it_replaces_and_continue_keeps_the_keys(
+    make_dialog,
+):
+    parks, server, asked = overwrite_setup(make_dialog, publish_module.CONTINUE)
+    (info,) = asked
+    assert info.edited == [EDITED]
+    assert info.map_name
+    assert info.datasets == ["parks"]
+    assert info.styling == "replace_if_unedited"
+    assert (compare.REPLACED, "parks") in info.changes
+    assert (compare.RESTYLED, "parks") in info.changes
+    first = applies(server)[0]
+    assert [d["key"] for d in first["datasets"]] == ["parks-key"]
+    assert first["maps"][0]["key"] == "map-key"
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
+
+
+def test_publish_as_new_leaves_the_old_items_and_publishes_new_ones(make_dialog):
+    parks, server, asked = overwrite_setup(make_dialog, publish_module.AS_NEW)
+    assert len(asked) == 1
+    first = applies(server)[0]
+    (dataset,) = first["datasets"]
+    assert dataset["key"] != "parks-key"
+    assert dataset["publication"]
+    assert first["maps"][0]["key"] != "map-key"
+    # New items get the level shown, sent as a choice.
+    assert first["maps"][0]["visibility"] == "internal"
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == dataset["key"]
+    new_map = identity.map_entry(QgsProject.instance(), SERVER)
+    assert new_map["manifest_key"] == first["maps"][0]["key"]
+
+
+def test_cancelling_the_overwrite_warning_publishes_nothing(make_dialog):
+    _parks, server, asked = overwrite_setup(make_dialog, publish_module.CANCEL)
+    assert len(asked) == 1
+    assert applies(server) == []
+
+
+def test_a_first_publish_asks_nothing(make_dialog):
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or "continue"
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    assert asked == []
+    assert len(applies(server)) == 2
+
+
+def test_compare_lists_layers_added_removed_restyled_and_data_replaced():
+    manifest = {
+        "maps": [
+            {
+                "key": "m",
+                "name": "Parks map",
+                "layers": [
+                    {"key": "parks", "dataset_key": "parks", "opacity": 1},
+                    {"key": "lakes", "dataset_key": "lakes", "opacity": 1},
+                    {"key": "roads", "dataset_key": "roads", "opacity": 0.5},
+                ],
+            }
+        ]
+    }
+    kept = compare.style_print({"key": "roads", "opacity": 0.5})
+    map_entry = {
+        "map_id": MAP_ID,
+        "layers": {
+            "parks": {"name": "Parks", "style": "different"},
+            "roads": {"name": "Roads", "style": kept},
+            "trails": {"name": "Trails", "style": "x"},
+        },
+    }
+    response = {
+        "results": [
+            {"dataset_key": "parks", "action": "update"},
+            {"dataset_key": "lakes", "action": "create"},
+            {"dataset_key": "roads", "action": "skip"},
+        ],
+        "maps": [{"map_key": "m", "action": "update", "messages": []}],
+    }
+    names = {"parks": "Parks", "lakes": "Lakes", "roads": "Roads"}
+    info = compare.overwrite(
+        manifest=manifest,
+        response=response,
+        names=names,
+        map_entry=map_entry,
+        published_keys=["parks", "roads"],
+        styling="replace",
+    )
+    assert info.map_name == "Parks map"
+    assert info.datasets == ["Parks"]
+    assert sorted(info.changes) == sorted(
+        [
+            (compare.REPLACED, "Parks"),
+            (compare.NEW, "Lakes"),
+            (compare.ADDED, "Lakes"),
+            (compare.RESTYLED, "Parks"),
+            (compare.REMOVED, "Trails"),
+        ]
+    )
+
+
+def test_nothing_published_before_means_no_overwrite():
+    assert (
+        compare.overwrite(
+            manifest={"maps": [{"key": "m", "layers": [{"key": "a"}]}]},
+            response={"results": [{"dataset_key": "a", "action": "create"}]},
+            names={},
+            map_entry={},
+            published_keys=[],
+            styling="replace_if_unedited",
+        )
+        is None
+    )
+
+
+def test_share_and_embed_links_are_kept_when_a_republish_returns_none(real_qgis):
+    project = QgsProject.instance()
+    try:
+        record = publish_run.Record(project=project, server_url=SERVER, map_key="m")
+        outcome = publish_run.Outcome(applied=True)
+        outcome.map = {
+            "map_key": "m",
+            "action": "create",
+            "map_id": MAP_ID,
+            "visibility": "public",
+            "links": {"viewer": VIEWER, "share": "S", "embed": "<iframe>"},
+        }
+        record.write(outcome)
+        outcome.map = {**outcome.map, "links": {"viewer": VIEWER}, "action": "update"}
+        record.write(outcome)
+        entry = identity.map_entry(project, SERVER)
+        assert (entry["share"], entry["embed"]) == ("S", "<iframe>")
+    finally:
+        project.clear()
+
+
+@pytest.mark.parametrize(
+    "visibility, groups, text",
+    [
+        ("private", [], "Only you can open it."),
+        (
+            "restricted",
+            ["Parks staff"],
+            "Only you and these groups can open it: Parks staff.",
+        ),
+        ("internal", [], "Everyone in your organization can open it."),
+        ("public", [], "Anyone with the link can open it."),
+    ],
+)
+def test_the_card_says_who_can_open_it(real_qgis, visibility, groups, text):
+    assert audience(visibility, groups) == text
+
+
+def test_a_refused_dataset_shows_in_messages_and_skips_its_key(make_dialog):
+    parks = point_layer("parks")
+    server = PublishServer()
+    server.dataset_override = lambda d, job_id: {
+        "action": "error",
+        "job_id": None,
+        "links": None,
+        "errors": ["dataset_busy"],
+    }
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    assert identity.layer_entry(parks, SERVER) == {}
+    assert any(
+        m.code == "A099" and "dataset_busy" in m.message for m in dialog.messages
+    )
+
+
+@pytest.mark.parametrize("current, sent", [("internal", True), ("public", False)])
+def test_an_unchanged_republish_repeats_the_sharing_it_sent(make_dialog, current, sent):
+    # GeoLens skips only an entry identical to the one it applied last, so
+    # an unchanged republish sends the same sharing fields again, unless
+    # the owner changed sharing in GeoLens since.
+    parks = point_layer("parks")
+    identity.record_layer(
+        parks,
+        SERVER,
+        {
+            "manifest_key": "parks-key",
+            "dataset_id": "id-parks-key",
+            "sent": {"visibility": "internal"},
+            "visibility": "internal",
+        },
+    )
+    server = PublishServer()
+    server.details["id-parks-key"] = {"visibility": current, "groups": []}
+    dialog, _ = make_dialog(server, mode="layer", layers=[parks])
+    assert dialog.sharing_combo.currentData() == current
+    run_analyze(dialog)
+    (entry,) = server.manifests[-1]["datasets"]
+    assert ("visibility" in entry) is sent
+    if sent:
+        assert entry["visibility"] == "internal"
+
+
+def test_a_removed_layer_is_named_in_messages_and_on_the_card(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    identity.record_map(
+        QgsProject.instance(),
+        SERVER,
+        {
+            "manifest_key": "map-key",
+            "map_id": MAP_ID,
+            "layers": {
+                "parks-key": {"name": "parks", "style": "x"},
+                "trails-key": {"name": "trails", "style": "y"},
+            },
+        },
+    )
+    removed = {
+        "key": "trails-key",
+        "dataset_id": "d-trails",
+        "link": f"{SERVER}/datasets/d-trails",
+    }
+    gone = {
+        "code": "A059",
+        "severity": "info",
+        "message": "Layer 'trails' is no longer in the map.",
+        "layer": "trails-key",
+    }
+    server = PublishServer(
+        dataset_action="skip",
+        prior={"id": MAP_ID, "visibility": "internal", "groups": []},
+    )
+    server.map_messages = [gone]
+    server.dataset_override = lambda d, job_id: {"job_id": None, "dataset_id": "x"}
+    original = server.answer
+
+    def answer(manifest):
+        response = original(manifest)
+        for result in response["maps"]:
+            if not manifest["dry_run"]:
+                result["removed_layers"] = [removed]
+                result["messages"] = [gone]
+        return response
+
+    server.response = answer
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    assert [m.layer for m in dialog.messages if m.code == "A059"] == ["trails"]
+    publish(dialog)
+    assert dialog.result_card.card.removed == [("trails", removed["link"])]

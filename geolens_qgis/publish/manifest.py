@@ -223,8 +223,9 @@ def draft(
     styling: str,
     client: dict[str, Any],
     datasets: list[dict[str, Any]] | None = None,
+    dry_run: bool = True,
 ) -> Draft:
-    """A dry-run manifest for `choices`, ordered top to bottom as in QGIS.
+    """A manifest for `choices`, ordered top to bottom as in QGIS.
 
     `datasets` holds the entries of the layers uploaded for this request. A
     map layer on a referenced dataset names it by id, any other by its key.
@@ -236,7 +237,7 @@ def draft(
             "manifest_version": "2",
             "catalog": {"title": _trim(name, MAX_TITLE) or "QGIS project"},
             "client": client,
-            "dry_run": True,
+            "dry_run": dry_run,
         }
     )
     if sharing.public_fallback and sharing.changed and sharing.level == "public":
