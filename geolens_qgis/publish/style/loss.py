@@ -47,8 +47,10 @@ def analyze_code(kind: str, path: str = "") -> str:
 class LossLog:
     """Collects the loss items of one layer under a manifest path prefix."""
 
-    def __init__(self, base_path: str):
+    def __init__(self, base_path: str, rule_legends: bool = False):
         self.base_path = base_path
+        # Whether the server's legend lists a class for each colour rule.
+        self.rule_legends = rule_legends
         self.items: list[dict[str, Any]] = []
 
     def add(self, kind: str, where: str, detail: str | None = None) -> None:

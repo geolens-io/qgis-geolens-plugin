@@ -172,7 +172,13 @@ def dataset_entry(
     return entry
 
 
-def map_layer(choice: LayerChoice, index: int, *, dataset_key: str | None):
+def map_layer(
+    choice: LayerChoice,
+    index: int,
+    *,
+    dataset_key: str | None,
+    rule_legends: bool = False,
+):
     """The `maps[].layers[]` entry for a layer and the styling it lost."""
     layer = choice.layer
     reference = {"dataset_key": dataset_key} if dataset_key else {}
@@ -184,6 +190,7 @@ def map_layer(choice: LayerChoice, index: int, *, dataset_key: str | None):
             key=choice.key,
             visible=choice.visible,
             path=f"layers[{index}]",
+            rule_legends=rule_legends,
             **reference,
         )
         return entry, losses
@@ -224,6 +231,7 @@ def draft(
     client: dict[str, Any],
     datasets: list[dict[str, Any]] | None = None,
     dry_run: bool = True,
+    rule_legends: bool = False,
 ) -> Draft:
     """A manifest for `choices`, ordered top to bottom as in QGIS.
 
@@ -253,7 +261,9 @@ def draft(
     # GeoLens draws the first layer of a map at the bottom.
     for choice in reversed([c for c in choices if c.in_map and c.kind != TABLE]):
         dataset_key = None if choice.dataset_id and not choice.published else choice.key
-        entry, losses = map_layer(choice, len(layers), dataset_key=dataset_key)
+        entry, losses = map_layer(
+            choice, len(layers), dataset_key=dataset_key, rule_legends=rule_legends
+        )
         layers.append(entry)
         loss_items.extend(losses)
         if losses:

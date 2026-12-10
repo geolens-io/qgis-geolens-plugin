@@ -89,17 +89,19 @@ def convert_layer(
     dataset_id: str | None = None,
     visible: bool = True,
     path: str = "layers[0]",
+    rule_legends: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Return a manifest layer for a vector layer, and the styling it lost.
 
     Exactly one of `dataset_key` and `dataset_id` names the dataset. `path` is
     the layer's place in the manifest, which prefixes each loss item's path.
+    `rule_legends` says the server's legend lists a class per colour rule.
     """
     if (dataset_key is None) == (dataset_id is None):
         raise ValueError("give exactly one of dataset_key and dataset_id")
     if type(layer).__name__ != "QgsVectorLayer":
         raise TypeError("only vector layers can be converted")
-    losses = LossLog(f"{path}.style")
+    losses = LossLog(f"{path}.style", rule_legends)
     style = convert_renderer(layer, losses)
     normal = QPainter.CompositionMode.CompositionMode_SourceOver
     if layer.blendMode() != normal or layer.featureBlendMode() != normal:

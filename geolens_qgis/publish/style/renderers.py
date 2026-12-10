@@ -659,6 +659,67 @@ def _single_column_equalities(conditions: list) -> bool:
     return len(columns) == 1
 
 
+_FLIPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
+
+
+def _is_value(value) -> bool:
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+
+
+def _column(value) -> str | None:
+    if isinstance(value, list) and len(value) == 2 and value[0] == "get":
+        return value[1] if isinstance(value[1], str) else None
+    return None
+
+
+def _terms(condition) -> list[tuple[str, str]] | None:
+    """(column, operator) for each test in `condition`, as the GeoLens legend
+    reads a rule: comparisons with a value, `in` lists, `!= null` and an
+    `all` of them. None for anything else, such as `any`, `!` or a null test."""
+    if not isinstance(condition, list) or not condition:
+        return None
+    if condition[0] == "all":
+        terms = [_terms(part) for part in condition[1:]]
+        if not terms or None in terms:
+            return None
+        return [term for part in terms for term in part]
+    if len(condition) != 3:
+        return None
+    op, left, right = condition
+    if op == "!=" and None in (left, right):
+        column = _column(left if right is None else right)
+        return [(column, "notnull")] if column else None
+    if op == "in":
+        listed = isinstance(right, list) and len(right) == 2 and right[0] == "literal"
+        values = right[1] if listed else None
+        column = _column(left)
+        if not isinstance(values, list) or not values or not column:
+            return None
+        return [(column, "in")] if all(map(_is_value, values)) else None
+    forward = _column(left)
+    column = forward or _column(right)
+    if op not in _FLIPPED or not column or not _is_value(right if forward else left):
+        return None
+    return [(column, op if forward else _FLIPPED[op])]
+
+
+def _legend_words(condition) -> bool:
+    """Whether the GeoLens legend names a class for a rule with `condition`:
+    per field one bound each way, or one exact test, and nothing else."""
+    terms = _terms(condition)
+    if not terms:
+        return False
+    tested = {column for column, op in terms if op != "notnull"}
+    for column in tested:
+        ops = [op for name, op in terms if name == column]
+        lower = sum(op in (">", ">=") for op in ops)
+        upper = sum(op in ("<", "<=") for op in ops)
+        exact = sum(op in ("==", "!=", "in") for op in ops)
+        if lower > 1 or upper > 1 or exact > 1 or (exact and lower + upper):
+            return False
+    return True
+
+
 def _rule_case(renderer, flat, losses: LossLog, reasons: list[str]) -> RenderedStyle:
     """A colour `case` over the rule filters in which the rule drawn on top wins."""
     root = renderer.rootRule()
@@ -708,13 +769,18 @@ def _rule_case(renderer, flat, losses: LossLog, reasons: list[str]) -> RenderedS
         arms = list(colors.values())
     elif arms:
         arms = arms[::-1]
-        reasons.append("the legend lists no rule classes")
     expression: list = ["case"]
     for when, color in arms:
         if when is True:
             fallback = color
             break
         expression += [when, color]
+    if (
+        conditions
+        and not _single_column_equalities(conditions)
+        and not (losses.rule_legends and all(map(_legend_words, expression[1::2])))
+    ):
+        reasons.append("the legend lists no rule classes")
     result.paint[COLOR_PROPERTY[lead.kind]] = (
         [*expression, fallback] if len(expression) > 1 else fallback
     )

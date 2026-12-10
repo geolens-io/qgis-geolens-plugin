@@ -734,3 +734,28 @@ def test_a_removed_layer_is_named_in_messages_and_on_the_card(make_dialog):
     assert [m.layer for m in dialog.messages if m.code == "A059"] == ["trails"]
     publish(dialog)
     assert dialog.result_card.card.removed == [("trails", removed["link"])]
+
+
+@pytest.mark.parametrize("version, warned", [("1.36.0", True), ("1.37.0", False)])
+def test_the_rule_legend_warning_depends_on_the_server_version(
+    make_dialog, version, warned
+):
+    from qgis.core import QgsMarkerSymbol, QgsRuleBasedRenderer
+
+    layer = point_layer("parks")
+    root = QgsRuleBasedRenderer.Rule(None)
+    for expression, color in (
+        ("\"name\" < 'm'", "#e41a1c"),
+        ("\"name\" >= 'm'", "#377eb8"),
+    ):
+        symbol = QgsMarkerSymbol.createSimple({"color": color})
+        root.appendChild(QgsRuleBasedRenderer.Rule(symbol, 0, 0, expression))
+    layer.setRenderer(QgsRuleBasedRenderer(root))
+    server = PublishServer()
+    server.document["server"]["version"] = version
+    dialog, _ = make_dialog(server, layers=[layer])
+    run_analyze(dialog)
+    texts = [m.message for m in dialog.messages if m.code == "A060"]
+    assert any("legend lists no rule classes" in t for t in texts) is warned
+    report = json.dumps(server.manifests[-1]["maps"][0].get("loss_report"))
+    assert ("legend lists no rule classes" in report) is warned

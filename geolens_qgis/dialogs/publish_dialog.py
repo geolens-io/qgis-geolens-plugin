@@ -1084,6 +1084,7 @@ class PublishDialog(QDialog):
             client=client_block(self.project, self.plugin_version, Qgis.version()),
             datasets=datasets,
             dry_run=publish is None,
+            rule_legends=version >= analyze.RULE_LEGENDS_FROM,
         )
         if map_key:
             # The server names a layer the map no longer lists by its key.

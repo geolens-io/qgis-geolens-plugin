@@ -624,3 +624,29 @@ def test_a_filter_holds_where_qgis_says_true(expression):
         expected = RED if result is not None and bool(result) else BLUE
         properties = {"kind": kind, "value": value}
         assert drawn_by_geolens(entry, properties) == expected, properties
+
+
+LEGEND = "the legend lists no rule classes"
+
+
+@pytest.mark.parametrize(
+    "rules, worded",
+    [
+        (['"value" >= 10 AND "value" < 20', '"value" >= 20'], True),
+        (["\"kind\" IN ('a', 'b')", '"value" > 10'], True),
+        (["\"kind\" <> 'a'", '"value" <= 10'], True),
+        (['"kind" = \'a\' OR "value" > 10', '"value" < 5'], False),
+        (["\"kind\" NOT IN ('a')", '"value" < 5'], False),
+        (['"kind" IS NULL', '"value" < 5'], False),
+    ],
+)
+def test_the_rule_legend_warning_names_only_rules_geolens_cant_word(rules, worded):
+    layer = rule_layer(
+        lambda root: [
+            rule(root, text, color) for text, color in zip(rules, (RED, BLUE))
+        ]
+    )
+    for rule_legends, warned in ((False, True), (True, not worded)):
+        _, losses = convert(layer, rule_legends=rule_legends)
+        details = " ".join(item.get("detail", "") for item in losses)
+        assert (LEGEND in details) is warned, (rule_legends, details)
