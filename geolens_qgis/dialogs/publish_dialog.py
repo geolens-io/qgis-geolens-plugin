@@ -186,31 +186,43 @@ def kept_message(
     )
 
 
-def sharing_refresh(client, mode, map_entry, layer_entries, specs, map_spec, shown):
+def sharing_refresh(
+    client, mode, map_entry, layer_entries, specs, map_spec, shown, group_names
+):
     """A function that decides a manifest's sharing fields again from a new
-    read of the server, for the publish task to call just before its apply.
+    read of the server, for the publish task to call just before its apply,
+    and returns the A056 rows for the items that keep narrower sharing.
 
-    `specs` holds each dataset entry's (dataset id, known levels, sent fields)
-    by key, and `map_spec` the map's (known levels, known groups, as new) or
-    None.
+    `specs` holds each dataset entry's (dataset id, known levels, sent fields,
+    layer name, layer id) by key, and `map_spec` the map's (known levels,
+    known groups, as new, name) or None.
     """
 
     def refresh(manifest):
         prior, states = read_sharing(client, mode, map_entry, layer_entries)
+        rows = []
         for entry in manifest.get("datasets") or ():
             spec = specs.get(entry.get("key"))
             if spec is None:
                 continue
-            dataset_id, known, sent = spec
+            dataset_id, known, sent, name, layer_id = spec
             current = states.get(dataset_id) if dataset_id else None
-            set_sharing(entry, item_sharing(current, known, sent, shown)[0])
+            decided, kept = item_sharing(current, known, sent, shown)
+            set_sharing(entry, decided)
+            if kept:
+                rows.append(
+                    kept_message(name, current, shown, decided, group_names, layer_id)
+                )
         if map_spec is not None:
-            known, known_groups, as_new = map_spec
+            known, known_groups, as_new, name = map_spec
             current = None if as_new else raw_sharing(prior)
-            decided = item_sharing(current, known, None, shown, known_groups)[0]
+            decided, kept = item_sharing(current, known, None, shown, known_groups)
             for entry in manifest.get("maps") or ():
                 set_sharing(entry, decided)
+            if kept:
+                rows.append(kept_message(name, current, shown, decided, group_names))
         set_public_fallback(manifest, shown.public_fallback)
+        return rows
 
     return refresh
 
@@ -1207,10 +1219,12 @@ class PublishDialog(QDialog):
                 dataset_id,
                 (stored.get("visibility"),),
                 stored.get("sent"),
+                choice.layer.name(),
+                choice.layer.id(),
             )
             entry_sharing, kept = item_sharing(
                 self._dataset_states.get(dataset_id) if dataset_id else None,
-                *specs[choice.key][1:],
+                *specs[choice.key][1:3],
                 shown,
             )
             if kept:
@@ -1313,8 +1327,18 @@ class PublishDialog(QDialog):
                 identity.map_entry(self.project, saved.url),
                 [identity.layer_entry(layer, saved.url) for layer in self.layers],
                 specs,
-                (map_spec or (), self._loaded_groups, as_new) if map_key else None,
+                (
+                    (
+                        map_spec or (),
+                        self._loaded_groups,
+                        as_new,
+                        self._analyzed_name or tr("Map"),
+                    )
+                    if map_key
+                    else None
+                ),
                 shown,
+                group_names,
             )
             self._send_publish(
                 saved, choices, map_key, result_draft, uploads, shown, publish, refresh

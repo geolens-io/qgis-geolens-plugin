@@ -254,7 +254,7 @@ class PublishRun:
         *,
         poll_seconds: float | None = None,
         deadline_seconds: float | None = None,
-        refresh: Callable[[dict[str, Any]], None] | None = None,
+        refresh: Callable[[dict[str, Any]], list] | None = None,
     ):
         self.client = client
         self.manifest = manifest
@@ -291,9 +291,10 @@ class PublishRun:
             entry["sources"][0]["uri"] = f"upload:{job_id}"
             progress(50 * (index + 1) / total)
         self._check(canceled)
+        kept = []
         if self.refresh is not None:
             try:
-                self.refresh(self.manifest)
+                kept = self.refresh(self.manifest)
             except Exception as error:  # noqa: BLE001  # broad: Analyze's choice stands
                 QgsMessageLog.logMessage(
                     f"Sharing wasn't read again before the publish: {error}",
@@ -311,9 +312,12 @@ class PublishRun:
             raise
         outcome.applied = True
         progress(55)
-        outcome.messages = analyze.server_messages(
-            {"results": response.get("results") or ()}, self.names
-        )
+        outcome.messages = [
+            *analyze.server_messages(
+                {"results": response.get("results") or ()}, self.names
+            ),
+            *kept,
+        ]
         self._read_datasets(response)
         maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
         outcome.map = maps[0] if maps else None

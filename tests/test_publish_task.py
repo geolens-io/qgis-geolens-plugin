@@ -1427,6 +1427,40 @@ def test_sharing_is_read_again_just_before_the_apply(make_dialog):
     assert applies(server)[-1]["maps"][0].get("visibility") == "internal"
 
 
+def test_sharing_narrowed_in_geolens_during_the_publish_is_kept_and_listed(
+    make_dialog,
+):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    dialog.name_edit.setText("Parks map")
+    run_analyze(dialog)
+    assert "A056" not in [m.code for m in dialog.messages]
+
+    def narrow():
+        server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+        server.prior = {**server.prior, "visibility": "private"}
+        server.map_visibility = "private"
+
+    server.on_upload = narrow
+    publish(dialog)
+    wait_for(lambda: dialog.jobs.runs[0].status != "running")
+    apply = applies(server)[0]
+    assert "visibility" not in apply["datasets"][0]
+    assert "visibility" not in apply["maps"][0]
+    kept = [m.message for m in dialog.messages if m.code == "A056"]
+    who = "The rest of your organization won't see it."
+    assert kept == [
+        f"Kept narrower sharing set in GeoLens: parks. {who}",
+        f"Kept narrower sharing set in GeoLens: Parks map. {who}",
+    ]
+    assert dialog.result_card.audience_label.text() == "Only you can open it."
+
+
 def test_a_copy_of_the_project_cant_publish_the_same_map_meanwhile(make_dialog):
     first, server = private_map_republish(make_dialog)
     choose(first, "internal")
