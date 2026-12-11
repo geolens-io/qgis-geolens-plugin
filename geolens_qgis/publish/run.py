@@ -254,7 +254,7 @@ class PublishRun:
         *,
         poll_seconds: float | None = None,
         deadline_seconds: float | None = None,
-        refresh: Callable[[dict[str, Any]], list] | None = None,
+        refresh: Callable[..., list] | None = None,
     ):
         self.client = client
         self.manifest = manifest
@@ -563,7 +563,7 @@ class PublishRun:
         manifest["maps"] = [{**sent[0], "layers": layers}]
         if self.refresh is not None:
             try:
-                kept = self.refresh(manifest)
+                kept = self.refresh(manifest, hold_unread=True)
             except Exception as error:  # noqa: BLE001  # broad: the map stays as is
                 QgsMessageLog.logMessage(
                     f"Sharing wasn't read again before the map was sent: {error}",

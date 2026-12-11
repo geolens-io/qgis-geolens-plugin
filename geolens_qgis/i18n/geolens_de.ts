@@ -572,6 +572,10 @@
         <translation>GeoLens hat nicht angegeben, wer die Karte öffnen kann, daher wurde die Karte nicht aktualisiert. Veröffentlichen Sie erneut.</translation>
     </message>
     <message>
+        <source>GeoLens didn't say who can open the published items, so Analyze stopped before changing their sharing.</source>
+        <translation>GeoLens hat nicht angegeben, wer die veröffentlichten Elemente öffnen kann, daher wurde die Analyse beendet, bevor ihre Freigabe geändert wurde.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens für QGIS</translation>
     </message>
@@ -1422,6 +1426,10 @@
     <message>
         <source>Title A-Z</source>
         <translation>Titel A–Z</translation>
+    </message>
+    <message>
+        <source>Try Analyze again.</source>
+        <translation>Führen Sie die Analyse erneut aus.</translation>
     </message>
     <message>
         <source>Type</source>

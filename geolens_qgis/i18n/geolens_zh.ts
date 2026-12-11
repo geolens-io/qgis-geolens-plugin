@@ -572,6 +572,10 @@
         <translation>GeoLens 未说明谁可以打开该地图，因此地图未更新。请重新发布。</translation>
     </message>
     <message>
+        <source>GeoLens didn't say who can open the published items, so Analyze stopped before changing their sharing.</source>
+        <translation>GeoLens 未说明谁可以打开已发布的项目，因此分析在更改其共享之前已停止。</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens for QGIS</translation>
     </message>
@@ -1422,6 +1426,10 @@
     <message>
         <source>Title A-Z</source>
         <translation>标题 A-Z</translation>
+    </message>
+    <message>
+        <source>Try Analyze again.</source>
+        <translation>请重新运行分析。</translation>
     </message>
     <message>
         <source>Type</source>

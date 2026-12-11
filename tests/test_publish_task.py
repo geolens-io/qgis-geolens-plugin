@@ -77,8 +77,9 @@ class PublishServer(FakeServer):
         self.status_error = False
         # Status polls answered with a body that isn't JSON.
         self.bad_status = 0
-        # Map and dataset detail reads fail with 503.
+        # Map and dataset detail reads fail with 503, or dataset ones only.
         self.detail_error = False
+        self.dataset_detail_error = False
 
     def answer(self, manifest):
         datasets = manifest.get("datasets") or []
@@ -181,7 +182,9 @@ class PublishServer(FakeServer):
         if path == "/api/jobs/status/" and self.bad_status:
             self.bad_status -= 1
             return BytesIO(b"<html>busy</html>")
-        if self.detail_error and path.startswith(("/api/maps/", "/api/datasets/")):
+        if (
+            self.detail_error and path.startswith(("/api/maps/", "/api/datasets/"))
+        ) or (self.dataset_detail_error and path.startswith("/api/datasets/")):
             raise HTTPError(request.full_url, 503, "", {}, BytesIO(b"{}"))
         if path.startswith("/api/jobs/") and path.endswith("/retry"):
             if self.on_retry:
@@ -1724,3 +1727,190 @@ def test_a_cancel_during_an_unanswered_apply_leaves_the_uploads(make_dialog):
     assert server.uploads[analyzed:]
     # GeoLens may have taken them, so they aren't cancelled.
     assert server.cancelled == []
+
+
+def test_a_dataset_narrowed_before_the_dialog_opened_isnt_widened_to_a_new_level(
+    make_dialog,
+):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "private", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    choose(dialog, "public")
+    run_analyze(dialog)
+    assert sent_dataset(server) == {}
+    assert [m.layer for m in dialog.messages if m.code == "A056"] == ["parks"]
+
+
+def test_narrowing_the_map_doesnt_widen_a_dataset_narrowed_in_geolens(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "private", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="public",
+    )
+    choose(dialog, "internal")
+    run_analyze(dialog)
+    assert sent_dataset(server) == {}
+    assert [m.layer for m in dialog.messages if m.code == "A056"] == ["parks"]
+
+
+def test_in_layer_mode_the_level_shown_for_the_dataset_can_be_widened(make_dialog):
+    parks = point_layer("parks")
+    identity.record_layer(
+        parks,
+        SERVER,
+        {
+            "manifest_key": "parks-key",
+            "dataset_id": "id-parks-key",
+            "sent": {"visibility": "internal"},
+            "visibility": "internal",
+        },
+    )
+    server = PublishServer()
+    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+    dialog, _ = make_dialog(server, mode="layer", layers=[parks])
+    assert dialog.sharing_combo.currentData() == "private"
+    choose(dialog, "internal")
+    run_analyze(dialog)
+    assert sent_dataset(server)["visibility"] == "internal"
+    assert "A056" not in [m.code for m in dialog.messages]
+
+
+ANALYZE_STOPPED = (
+    "GeoLens didn't say who can open the published items, so Analyze "
+    "stopped before changing their sharing."
+)
+
+
+def test_analyze_stops_when_it_cant_read_sharing(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    server.detail_error = True
+    run_analyze(dialog)
+    (row,) = dialog.messages
+    assert (row.severity, row.message) == ("error", ANALYZE_STOPPED)
+    assert server.manifests == []
+    assert not dialog.publish_allowed()
+
+
+@pytest.mark.parametrize(
+    "detail", [{"visibility": "private", "groups": 7}, {"groups": []}]
+)
+def test_analyze_stops_on_a_detail_whose_sharing_cant_be_read(make_dialog, detail):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    server.details["id-parks-key"] = detail
+    run_analyze(dialog)
+    assert [m.message for m in dialog.messages] == [ANALYZE_STOPPED]
+    assert server.manifests == []
+
+
+def test_the_map_sent_again_doesnt_wait_on_a_dataset_read(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    dialog.publish()
+    wait_for(lambda: dialog.jobs.runs and dialog.jobs.runs[0].jobs)
+    server.dataset_detail_error = True
+    server.stuck.clear()
+    settle(dialog)
+    wait_for(lambda: dialog.jobs.runs[0].status != "running")
+    assert len(applies(server)) == 2
+
+
+def test_the_map_isnt_sent_again_when_geolens_no_longer_shows_it(make_dialog):
+    dialog, server = waiting_map_publish(make_dialog)
+    server.prior = None
+    server.stuck.clear()
+    settle(dialog)
+    assert len(applies(server)) == 1
+    assert dialog.jobs.runs[0].outcome.map_waiting.startswith(
+        "GeoLens didn't say who can open the map"
+    )
+
+
+def test_a_layer_choice_changed_during_analyze_needs_a_new_analyze(make_dialog):
+    point_layer("parks"), point_layer("lakes")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    dialog.analyze()
+    next(iter(dialog.in_map.values())).setChecked(False)
+    settle(dialog)
+    assert not dialog.publish_allowed()
+
+
+def test_restyling_a_layer_after_analyze_needs_a_new_analyze(make_dialog):
+    parks = point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    parks.setRenderer(parks.renderer().clone())
+    assert not dialog.publish_allowed()
+
+
+def test_a_refresh_that_fails_partway_changes_nothing(make_dialog, monkeypatch):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+    decide = publish_module.item_sharing
+
+    def fail_on_the_map(current, known, sent, *rest):
+        if sent is None:
+            raise TypeError("map decision failed")
+        return decide(current, known, sent, *rest)
+
+    def narrow():
+        server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+        monkeypatch.setattr(publish_module, "item_sharing", fail_on_the_map)
+
+    server.on_upload = narrow
+    publish(dialog)
+    assert applies(server)[0]["datasets"][0].get("visibility") == "internal"
+
+
+def test_an_item_the_refresh_skips_keeps_its_analyze_row(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "private", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+    assert [m.layer for m in dialog.messages if m.code == "A056"] == ["parks"]
+
+    def gone():
+        server.details.pop("id-parks-key", None)
+
+    server.on_upload = gone
+    publish(dialog)
+    assert [m.layer for m in dialog.messages if m.code == "A056"] == ["parks"]

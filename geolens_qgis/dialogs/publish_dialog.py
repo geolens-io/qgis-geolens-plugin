@@ -143,16 +143,40 @@ class DryRunTask(QgsTask):
                 shutil.rmtree(self.folder, ignore_errors=True)
 
 
-def raw_sharing(detail) -> tuple | None:
+class SharingUnread(GeoLensError):
+    """GeoLens didn't say who can open an item a publish would change."""
+
+    def __init__(self):
+        super().__init__("GeoLens didn't say who can open a published item")
+
+
+def raw_sharing(detail):
     """(level, group ids) of a map or dataset `detail` as the server holds
-    them, or None without one or when it is unreadable."""
-    if not isinstance(detail, dict) or not isinstance(detail.get("visibility"), str):
+    them; None without a detail, UNREAD for one whose sharing can't be read."""
+    if detail is None:
         return None
+    if not isinstance(detail, dict) or not isinstance(detail.get("visibility"), str):
+        return UNREAD
     groups = detail.get("groups") or []
     if not isinstance(groups, list):
-        return None
+        return UNREAD
     ids = [g.get("id") for g in groups if isinstance(g, dict)]
     return detail["visibility"], frozenset(i for i in ids if isinstance(i, str))
+
+
+def read_failed_message(error) -> analyze.Message:
+    """The Analyze row for a failed read, naming a failed sharing read."""
+    if not isinstance(error, SharingUnread):
+        return analyze.error_message(error)
+    return analyze.Message(
+        "A099",
+        analyze.ERROR,
+        tr(
+            "GeoLens didn't say who can open the published items, so Analyze "
+            "stopped before changing their sharing."
+        ),
+        fix=tr("Try Analyze again."),
+    )
 
 
 def kept_message(
@@ -192,7 +216,16 @@ def kept_message(
 
 
 def sharing_refresh(
-    client, mode, map_entry, layer_entries, specs, map_spec, shown, chosen, names
+    client,
+    mode,
+    map_entry,
+    layer_entries,
+    specs,
+    map_spec,
+    shown,
+    chosen,
+    names,
+    analyzed,
 ):
     """A function that decides a manifest's sharing fields again from a new
     read of the server, for the publish task to call just before an apply,
@@ -201,21 +234,39 @@ def sharing_refresh(
     `specs` holds each dataset entry's (dataset id, known levels, sent fields,
     known groups, layer name, layer id) by key, and `map_spec` the map's
     (known levels, known groups, as new, name) or None; `chosen` says the
-    user picked the level shown. An existing item the read doesn't return
-    keeps the decision made before. Nothing changes unless the whole read
-    and every decision succeed.
+    user picked the level shown, and `analyzed` holds Analyze's A056 rows by
+    entry key (None for the map). An existing item the read can't see or
+    parse keeps the decision made before and its row; so does every item
+    when the read fails. With `hold_unread`, as for a map sent again after
+    its data's jobs, an unread map raises `SharingUnread` instead. Nothing
+    changes unless every decision succeeds.
     """
 
-    def refresh(manifest):
-        prior, states = read_sharing(client, mode, map_entry, layer_entries)
+    def refresh(manifest, hold_unread=False):
+        datasets = manifest.get("datasets") or ()
+        try:
+            prior, states = read_sharing(
+                client, mode, map_entry, layer_entries if datasets else []
+            )
+        except Exception as error:  # broad: unread sharing keeps Analyze's
+            if hold_unread:
+                raise SharingUnread() from error
+            QgsMessageLog.logMessage(
+                f"Sharing wasn't read again before the publish: {error}",
+                LOG_TAG,
+                Qgis.MessageLevel.Info,
+            )
+            return list(analyzed.values())
         decisions, rows = [], []
-        for entry in manifest.get("datasets") or ():
+        for entry in datasets:
             spec = specs.get(entry.get("key"))
             if spec is None:
                 continue
             dataset_id, known, sent, known_groups, name, layer_id = spec
             current = states.get(dataset_id) if dataset_id else None
-            if dataset_id and current is None:
+            if dataset_id and (current is None or current is UNREAD):
+                if entry.get("key") in analyzed:
+                    rows.append(analyzed[entry["key"]])
                 continue
             decided, kept = item_sharing(
                 current, known, sent, shown, known_groups, chosen
@@ -228,7 +279,16 @@ def sharing_refresh(
         if map_spec is not None:
             known, known_groups, as_new, name = map_spec
             current = None if as_new else raw_sharing(prior)
-            if as_new or current is not None or not map_entry.get("map_id"):
+            if (
+                not as_new
+                and map_entry.get("map_id")
+                and (current is None or current is UNREAD)
+            ):
+                if hold_unread:
+                    raise SharingUnread()
+                if None in analyzed:
+                    rows.append(analyzed[None])
+            else:
                 decided, kept = item_sharing(
                     current, known, None, shown, known_groups, chosen
                 )
@@ -247,7 +307,7 @@ def server_sharing(detail) -> tuple | None:
     """(level, group ids) of a map or dataset `detail` as the Sharing controls
     show it, or None without one or when it is unreadable."""
     state = raw_sharing(detail)
-    if state is None:
+    if state is None or state is UNREAD:
         return None
     level, groups = state
     return ("private" if level == "restricted" else level), groups
@@ -271,8 +331,9 @@ def read_sharing(client, mode, entry, layer_entries) -> tuple:
     return prior, dataset_states(client, layer_entries)
 
 
-def dataset_states(client, entries) -> dict[str, tuple]:
-    """(visibility, group ids) of each published dataset in `entries`."""
+def dataset_states(client, entries) -> dict:
+    """(visibility, group ids) of each published dataset in `entries`, or
+    UNREAD for one whose detail can't be read."""
     found = {}
     for entry in entries:
         dataset_id = entry.get("dataset_id")
@@ -285,9 +346,7 @@ def dataset_states(client, entries) -> dict[str, tuple]:
             if getattr(error, "status", None) not in (403, 404):
                 raise
             continue
-        state = raw_sharing(detail)
-        if state is not None:
-            found[dataset_id] = state
+        found[dataset_id] = raw_sharing(detail)
     return found
 
 
@@ -460,6 +519,9 @@ class PublishDialog(QDialog):
         self.document: dict = {}
         self.messages: list[analyze.Message] = []
         self.analyzed = False
+        # Layer choices and styles changed, and their count when Analyze began.
+        self._layer_edits = 0
+        self._analyze_edits = 0
         self.last_manifest: dict | None = None
         # The map's (level, group ids) on the server, read just before each
         # Analyze and publish; None when unknown.
@@ -467,6 +529,7 @@ class PublishDialog(QDialog):
         self._loaded_level: str | None = None
         self._loaded_groups: frozenset = frozenset()
         self._loaded_states: dict[str, tuple] = {}
+        self._loaded_id: str | None = None
         self._tasks: list[QgsTask] = []
         self._export_folder: Path | None = None
         self._generation = 0
@@ -671,6 +734,7 @@ class PublishDialog(QDialog):
             self.layers_table.setCellWidget(row, 2, include)
             self.in_map[layer.id()] = include
             include.toggled.connect(self._layers_changed)
+            layer.styleChanged.connect(self._layers_changed)
         layout.addWidget(self.layers_table, 1)
         form = QFormLayout()
         self.editing_label = QLabel(tr("Unknown until connected."))
@@ -762,6 +826,7 @@ class PublishDialog(QDialog):
         self._loaded_level = None
         self._loaded_groups = frozenset()
         self._loaded_states = {}
+        self._loaded_id = None
         self.analyzed = False
         saved = self._saved()
         if saved is None:
@@ -783,6 +848,12 @@ class PublishDialog(QDialog):
         entry = identity.map_entry(self.project, saved.url)
         layer_entries = [identity.layer_entry(layer, saved.url) for layer in layers]
         mode = self.mode
+        # In layer mode, the dataset whose level the dialog shows.
+        self._loaded_id = (
+            next((e["dataset_id"] for e in layer_entries if e.get("dataset_id")), None)
+            if mode == "layer"
+            else None
+        )
 
         def load():
             document = client.capabilities(strict=True)["document"]
@@ -804,8 +875,9 @@ class PublishDialog(QDialog):
         self.document = document
         # The level the dialog showed: choosing another is deliberate.
         self._loaded_level = prior.get("visibility") if prior else None
-        self._loaded_states = states
-        self._loaded_groups = (raw_sharing(prior) or (None, frozenset()))[1]
+        self._loaded_states = {k: v for k, v in states.items() if v is not UNREAD}
+        loaded = raw_sharing(prior)
+        self._loaded_groups = frozenset() if loaded in (None, UNREAD) else loaded[1]
         self.status.setText("")
         flags = document.get("flags") or {}
         self.editing_label.setText(
@@ -904,6 +976,7 @@ class PublishDialog(QDialog):
 
     def _layers_changed(self, *_):
         # Analyze's draft, and the Compare built from it, no longer match.
+        self._layer_edits += 1
         self.analyzed = False
         self._update_publish()
 
@@ -1056,6 +1129,7 @@ class PublishDialog(QDialog):
             return
         if publish is None:
             self.analyzed = False
+            self._analyze_edits = self._layer_edits
         saved = self._saved()
         if saved is None or self.connection is None:
             self._show_messages(
@@ -1083,18 +1157,24 @@ class PublishDialog(QDialog):
                 return document, None, {}
             try:
                 prior, states = read_sharing(client, mode, entry, layer_entries)
-            except Exception:  # broad: unread sharing must not be guessed
+            except Exception as error:  # broad: unread sharing must not be guessed
                 if publish is None:
-                    raise
+                    if getattr(error, "status", None) == 401:
+                        raise
+                    raise SharingUnread() from error
                 # Analyze's reading stands; the read before the apply retries.
                 return document, UNREAD, {}
-            return document, raw_sharing(prior) if mode == "map" else None, states
+            map_state = raw_sharing(prior) if mode == "map" else None
+            unread = map_state is UNREAD or UNREAD in states.values()
+            if publish is None and unread:
+                raise SharingUnread()
+            return document, map_state, states
 
         self._run(
             tr("Analyzing…") if publish is None else tr("Preparing the publish…"),
             read,
             lambda value: self._checked_connection(saved, value, publish),
-            failed=lambda error: self._show_messages([analyze.error_message(error)]),
+            failed=lambda error: self._show_messages([read_failed_message(error)]),
         )
 
     def _checked_connection(self, saved, value, publish=None):
@@ -1105,9 +1185,11 @@ class PublishDialog(QDialog):
         # An item a publish's read misses keeps what Analyze read.
         if publish is None:
             self._map_state, self._dataset_states = map_state, states
-        elif map_state is not UNREAD:
-            self._map_state = map_state or self._map_state
-            self._dataset_states = {**self._dataset_states, **states}
+        else:
+            if map_state is not None and map_state is not UNREAD:
+                self._map_state = map_state
+            read = {k: v for k, v in states.items() if v is not UNREAD}
+            self._dataset_states = {**self._dataset_states, **read}
         rows = analyze.connection_checks(document, map_publish=self.mode == "map")
         if any(row.code in ("A080", "A001") for row in rows):
             self._show_messages(rows)
@@ -1239,6 +1321,7 @@ class PublishDialog(QDialog):
         else:
             update_intent = intent
         specs: dict[str, tuple] = {}
+        analyzed_rows: dict = {}
         # A narrower level is widened only when the user picked the level
         # shown, not when the dialog filled it in.
         chosen = self._loaded_level is None or LEVEL_RANK.get(
@@ -1254,9 +1337,10 @@ class PublishDialog(QDialog):
             loaded_level, loaded_groups = self._loaded_states.get(
                 dataset_id, (None, frozenset())
             )
+            shown_here = dataset_id is not None and dataset_id == self._loaded_id
             specs[choice.key] = (
                 dataset_id,
-                (stored.get("visibility"), loaded_level),
+                (stored.get("visibility"), loaded_level if shown_here else None),
                 stored.get("sent"),
                 loaded_groups,
                 choice.layer.name(),
@@ -1270,16 +1354,15 @@ class PublishDialog(QDialog):
                 chosen,
             )
             if kept:
-                rows.append(
-                    kept_message(
-                        choice.layer.name(),
-                        self._dataset_states[dataset_id],
-                        shown,
-                        entry_sharing,
-                        group_names,
-                        choice.layer.id(),
-                    )
+                analyzed_rows[choice.key] = kept_message(
+                    choice.layer.name(),
+                    self._dataset_states[dataset_id],
+                    shown,
+                    entry_sharing,
+                    group_names,
+                    choice.layer.id(),
                 )
+                rows.append(analyzed_rows[choice.key])
             entry = dataset_entry(
                 choice,
                 item,
@@ -1315,15 +1398,14 @@ class PublishDialog(QDialog):
                 chosen,
             )
             if kept:
-                rows.append(
-                    kept_message(
-                        self.name_edit.text() or tr("Map"),
-                        self._map_state,
-                        shown,
-                        map_sharing,
-                        group_names,
-                    )
+                analyzed_rows[None] = kept_message(
+                    self.name_edit.text() or tr("Map"),
+                    self._map_state,
+                    shown,
+                    map_sharing,
+                    group_names,
                 )
+                rows.append(analyzed_rows[None])
         map_sharing.public_fallback = shown.public_fallback
         self._analyzed_name = self.name_edit.text()
         result_draft = draft(
@@ -1383,6 +1465,7 @@ class PublishDialog(QDialog):
                 shown,
                 chosen,
                 group_names,
+                analyzed_rows,
             )
             self._send_publish(
                 saved, choices, map_key, result_draft, uploads, shown, publish, refresh
@@ -1782,7 +1865,7 @@ class PublishDialog(QDialog):
     def _show_messages(self, rows):
         rows = sorted(rows, key=lambda row: SEVERITY_ORDER.get(row.severity, 3))
         self.messages = rows
-        self.analyzed = True
+        self.analyzed = self._layer_edits == self._analyze_edits
         table = self.messages_table
         table.setRowCount(0)
         style = self.style()
@@ -1879,6 +1962,11 @@ class PublishDialog(QDialog):
             self.project.layersWillBeRemoved.disconnect(self._layers_removed)
         except TypeError:
             pass
+        for layer in self.layers:
+            try:
+                layer.styleChanged.disconnect(self._layers_changed)
+            except (TypeError, RuntimeError):
+                pass
         # A closed dialog's layers may be deleted; its publishes show in the dock.
         try:
             self.jobs.run_finished.disconnect(self._run_finished)
