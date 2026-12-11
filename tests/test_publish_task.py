@@ -80,6 +80,7 @@ class PublishServer(FakeServer):
         # Map and dataset detail reads fail with 503, or dataset ones only.
         self.detail_error = False
         self.dataset_detail_error = False
+        self.map_detail_error = False
         self.detail_status = 503
         # A job-status body to answer with instead of the jobs' statuses.
         self.status_body = None
@@ -188,8 +189,10 @@ class PublishServer(FakeServer):
             self.bad_status -= 1
             return BytesIO(b"<html>busy</html>")
         if (
-            self.detail_error and path.startswith(("/api/maps/", "/api/datasets/"))
-        ) or (self.dataset_detail_error and path.startswith("/api/datasets/")):
+            (self.detail_error and path.startswith(("/api/maps/", "/api/datasets/")))
+            or (self.dataset_detail_error and path.startswith("/api/datasets/"))
+            or (self.map_detail_error and path.startswith("/api/maps/"))
+        ):
             raise HTTPError(
                 request.full_url, self.detail_status, "", {}, BytesIO(b"{}")
             )
@@ -2191,3 +2194,37 @@ def test_uploads_that_cant_be_cancelled_are_logged(make_dialog, monkeypatch):
     publish(dialog)
     staged = server.uploads[analyzed]
     assert any("Couldn't cancel the uploads" in m and staged in m for m in logged)
+
+
+@pytest.mark.parametrize("knob", ["map_detail_error", "dataset_detail_error"])
+def test_analyze_stops_when_geolens_refuses_a_recorded_item_with_403(make_dialog, knob):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    setattr(server, knob, True)
+    server.detail_status = 403
+    run_analyze(dialog)
+    assert [m.message for m in dialog.messages] == [ANALYZE_STOPPED]
+    assert server.manifests == []
+
+
+def test_a_deleted_map_and_dataset_are_published_at_the_level_shown(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "private",
+        {"visibility": "private"},
+        map_level="private",
+    )
+    # GeoLens answers 404 for a deleted item.
+    server.details.clear()
+    server.prior = None
+    choose(dialog, "internal")
+    run_analyze(dialog)
+    assert ANALYZE_STOPPED not in [m.message for m in dialog.messages]
+    assert sent_dataset(server)["visibility"] == "internal"
+    assert server.manifests[-1]["maps"][0]["visibility"] == "internal"

@@ -327,8 +327,10 @@ def read_sharing(client, mode, entry, layer_entries) -> tuple:
             if published:
                 prior = client.dataset_detail(published["dataset_id"])
     except GeoLensError as error:
-        # A deleted or no-longer-visible item just has no prior.
-        if getattr(error, "status", None) not in (403, 404):
+        # A deleted or hidden item (404) has no prior: GeoLens refuses a key
+        # whose item the caller can't see and creates a deleted one anew. A
+        # 403 says nothing about the item, so its sharing is unread.
+        if getattr(error, "status", None) != 404:
             raise
     return prior, dataset_states(client, layer_entries)
 
@@ -344,8 +346,8 @@ def dataset_states(client, entries) -> dict:
         try:
             detail = client.dataset_detail(dataset_id)
         except GeoLensError as error:
-            # A deleted or no-longer-visible dataset just has no state.
-            if getattr(error, "status", None) not in (403, 404):
+            # A deleted or hidden dataset has no state; see read_sharing.
+            if getattr(error, "status", None) != 404:
                 raise
             continue
         found[dataset_id] = raw_sharing(detail)
