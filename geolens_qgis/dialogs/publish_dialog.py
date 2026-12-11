@@ -866,7 +866,13 @@ class PublishDialog(QDialog):
             collections = client.collections() if document.get("me") else []
             prior, states = None, {}
             if document.get("me"):
-                prior, states = read_sharing(client, mode, entry, layer_entries)
+                try:
+                    prior, states = read_sharing(client, mode, entry, layer_entries)
+                except GeoLensError as error:
+                    # A 403 here is about the credential, not the items: the
+                    # dialog opens without a prefill and Analyze stops on it.
+                    if getattr(error, "status", None) != 403:
+                        raise
             return document, collections, prior, states
 
         self._run(

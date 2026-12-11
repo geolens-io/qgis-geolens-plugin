@@ -2055,7 +2055,15 @@ def test_a_detail_without_groups_is_read_as_no_groups(make_dialog):
     assert sent_dataset(server) == {"visibility": "internal"}
 
 
-@pytest.mark.parametrize("body", [{"jobs": [None]}, {"jobs": [{}]}, {"jobs": []}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"jobs": [None]},
+        {"jobs": [{}]},
+        {"jobs": []},
+        {"jobs": [{"id": "job-8", "status": "running"}]},
+    ],
+)
 def test_a_job_status_batch_saying_nothing_usable_is_a_failed_poll(body):
     from geolens_qgis.client import GeoLensClient, GeoLensError
 
@@ -2152,7 +2160,8 @@ def test_the_map_sent_again_drops_a_kept_row_that_no_longer_holds(make_dialog):
     assert "A056" not in [m.code for m in dialog.messages]
 
 
-def test_a_failed_upload_cancels_the_uploads_before_it(make_dialog):
+@pytest.mark.parametrize("failure", ["refused", "crashed"])
+def test_a_failed_upload_cancels_the_uploads_before_it(make_dialog, failure):
     point_layer("parks"), point_layer("lakes")
     server = PublishServer()
     dialog, _ = make_dialog(server)
@@ -2162,6 +2171,8 @@ def test_a_failed_upload_cancels_the_uploads_before_it(make_dialog):
 
     def fail_the_second():
         if len(server.uploads) == analyzed + 1:
+            if failure == "crashed":
+                raise TypeError("transport can't send this body")
             raise HTTPError(f"{SERVER}/api/ingest/upload", 503, "", {}, BytesIO(b"{}"))
 
     server.on_upload = fail_the_second
@@ -2228,3 +2239,55 @@ def test_a_deleted_map_and_dataset_are_published_at_the_level_shown(make_dialog)
     assert ANALYZE_STOPPED not in [m.message for m in dialog.messages]
     assert sent_dataset(server)["visibility"] == "internal"
     assert server.manifests[-1]["maps"][0]["visibility"] == "internal"
+
+
+def test_publish_asks_nothing_once_another_publish_linked_the_layers(make_dialog):
+    dialog, server = published_two_layer_map(make_dialog)
+    run_analyze(dialog)
+    identity.record_layer(
+        dialog.layers[0], SERVER, {"manifest_key": "other-key", "dataset_id": "x"}
+    )
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    dialog.publish()
+    settle(dialog)
+    assert asked == []
+    assert dialog.messages[0].message.startswith("Another publish linked")
+
+
+def test_a_403_at_load_opens_the_dialog_and_analyze_stops_on_it(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    server.detail_error = True
+    server.detail_status = 403
+    dialog._connection_chosen()
+    settle(dialog)
+    assert dialog.document
+    assert "permission" not in dialog.status.text()
+    run_analyze(dialog)
+    assert [m.message for m in dialog.messages] == [ANALYZE_STOPPED]
+
+
+def test_cancel_during_a_refused_apply_shows_the_refusal(make_dialog):
+    class CancelAtApply(PublishServer):
+        def __call__(self, request, timeout=0):
+            if request.full_url.endswith("/manifest/apply") and not json.loads(
+                request.data
+            ).get("dry_run"):
+                dialog._publish_task.cancel()
+                self.apply_status = 422
+            return super().__call__(request, timeout)
+
+    point_layer("parks")
+    server = CancelAtApply()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    assert dialog.status.text() == "Nothing was published. See Messages."
+    assert "A099" in [m.code for m in dialog.messages]

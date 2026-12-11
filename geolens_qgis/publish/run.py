@@ -664,8 +664,10 @@ class PublishTask(QgsTask):
             self._release_uploads()
             return False
         except (GeoLensError, OSError, ValueError) as error:
-            if self.isCanceled() and not self.outcome.applied:
-                # A request stopped by Cancel is a cancellation, not a failure.
+            refused = getattr(error, "status", None) is not None
+            if self.isCanceled() and not self.outcome.applied and not refused:
+                # A request stopped by Cancel is a cancellation, not a failure;
+                # an HTTP refusal is GeoLens's answer.
                 self.outcome.cancelled = True
             else:
                 self.outcome.error = error
