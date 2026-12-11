@@ -65,22 +65,25 @@ def item_sharing(
     sent: dict | None,
     shown: Sharing,
     known_groups: frozenset = frozenset(),
+    chosen: bool = True,
 ) -> tuple[Sharing, bool]:
     """What an existing item's entry sends, so it is never shared more widely
     than `shown`, and whether it keeps narrower sharing set in GeoLens.
 
     `current` is the item's (level, group ids) read just now, None when it is
-    new or unknown. `known` holds the levels, and `known_groups` with the
-    groups `sent` names the group ids, this project already knew it at: what
-    its last publish sent or left, and for the map what the dialog showed.
+    new. `known` holds the levels, and `known_groups` with the groups `sent`
+    names the group ids, this project already knew it at: what its last
+    publish sent or left, and what the dialog loaded. `chosen` says the user
+    picked the level shown rather than leaving the one the dialog filled in.
     An item shared more widely than `shown`, by its level or by any group
     `shown` leaves off, is narrowed, even one the owner widened in GeoLens:
     GeoLens removes every group an entry leaves off, groups the publisher
     isn't in included, and refuses a publish key's entry that would also add
-    one with error A056. A narrower level, or a group removed in GeoLens
-    since, which nobody chose here, is kept. Otherwise
-    `sent` is repeated while it still describes the item, since GeoLens skips
-    an entry identical to the one it last applied.
+    one with error A056. A narrower level is kept unless the user chose the
+    level shown and the item was known at its level, and a group removed in
+    GeoLens since is left off. Otherwise `sent` is repeated while it still
+    describes the item, since GeoLens skips an entry identical to the one it
+    last applied.
     """
     if current is None:
         return _send(shown, False), False
@@ -95,7 +98,9 @@ def item_sharing(
     if rank > shown_rank or (rank == shown_rank and compared and groups - wanted):
         return _send(shown, bool(groups), removed), bool(removed)
     if rank < shown_rank or missing:
-        if rank < shown_rank and _level(level) not in {_level(k) for k in known}:
+        if rank < shown_rank and (
+            not chosen or _level(level) not in {_level(k) for k in known}
+        ):
             return Sharing(), True
         if removed and not missing - removed:
             return Sharing(), True

@@ -568,6 +568,10 @@
         <translation>GeoLens n'a pas répondu, le panneau des tâches a donc cessé de vérifier ces tâches. Consultez-les dans GeoLens.</translation>
     </message>
     <message>
+        <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
+        <translation>GeoLens n'a pas indiqué qui peut ouvrir la carte, la carte n'a donc pas été mise à jour. Publiez de nouveau.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens pour QGIS</translation>
     </message>

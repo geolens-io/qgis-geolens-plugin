@@ -273,6 +273,8 @@ class PublishRun:
         # Held while an apply is in flight, which a cancel must not abort.
         self.lock = threading.Lock()
         self.applying = False
+        # Set once an apply is sent: GeoLens may then hold the uploads.
+        self.apply_sent = False
 
     # Steps
 
@@ -345,6 +347,7 @@ class PublishRun:
             # apply starts or after its answer.
             self._check(canceled)
             self.applying = True
+            self.apply_sent = True
         try:
             return self.client.apply_manifest(manifest)
         finally:
@@ -432,6 +435,13 @@ class PublishRun:
         return [copy.copy(job) for job in self.jobs.values()]
 
     def _wait(self, canceled, progress, report) -> None:
+        try:
+            self._poll(canceled, progress, report)
+        finally:
+            # A cancel keeps the statuses already seen.
+            self._settle_datasets()
+
+    def _poll(self, canceled, progress, report) -> None:
         deadline = time.monotonic() + self.deadline_seconds
         failures = 0
         while True:
@@ -458,6 +468,8 @@ class PublishRun:
             if all(job.ended for job in self.jobs.values()):
                 break
             self._sleep(canceled)
+
+    def _settle_datasets(self) -> None:
         for dataset in self.outcome.datasets:
             job = self.jobs.get(dataset.job_id or "")
             if job is None:
@@ -549,6 +561,23 @@ class PublishRun:
             if key not in ("datasets", "maps")
         }
         manifest["maps"] = [{**sent[0], "layers": layers}]
+        if self.refresh is not None:
+            try:
+                kept = self.refresh(manifest)
+            except Exception as error:  # noqa: BLE001  # broad: the map stays as is
+                QgsMessageLog.logMessage(
+                    f"Sharing wasn't read again before the map was sent: {error}",
+                    LOG_TAG,
+                    Qgis.MessageLevel.Info,
+                )
+                # The level decided before the jobs ran may be wider than the
+                # map's now.
+                outcome.map_waiting = tr(
+                    "GeoLens didn't say who can open the map, so the map wasn't "
+                    "updated. Publish again."
+                )
+                return
+            outcome.messages += [m for m in kept if m not in outcome.messages]
         response = self._apply(manifest, canceled)
         maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
         if maps:
@@ -609,7 +638,8 @@ class PublishTask(QgsTask):
             if self.isCanceled() and not self.outcome.applied:
                 # A request stopped by Cancel is a cancellation, not a failure.
                 self.outcome.cancelled = True
-                self.publish.cancel_uploads(self.publish.upload_jobs)
+                if not self.publish.apply_sent:
+                    self.publish.cancel_uploads(self.publish.upload_jobs)
             else:
                 self.outcome.error = error
             return False

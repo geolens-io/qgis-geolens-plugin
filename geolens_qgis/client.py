@@ -329,9 +329,15 @@ class GeoLensClient:
         ids = list(dict.fromkeys(job_ids))
         found: list[dict[str, Any]] = []
         for start in range(0, len(ids), 100):
-            body = self._request(
-                "/api/jobs/status/", "POST", {"job_ids": ids[start : start + 100]}
-            )
+            try:
+                body = self._request(
+                    "/api/jobs/status/", "POST", {"job_ids": ids[start : start + 100]}
+                )
+            except ValueError as error:
+                # Unreadable JSON is one failed poll, as a malformed body is.
+                raise GeoLensError(
+                    "GeoLens job status response was malformed"
+                ) from error
             jobs = body.get("jobs") if isinstance(body, dict) else None
             if not isinstance(jobs, list):
                 raise GeoLensError("GeoLens job status response was malformed")

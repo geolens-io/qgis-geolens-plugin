@@ -568,6 +568,10 @@
         <translation>GeoLens 没有响应，因此作业面板已停止检查这些作业。请在 GeoLens 中查看。</translation>
     </message>
     <message>
+        <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
+        <translation>GeoLens 未说明谁可以打开该地图，因此地图未更新。请重新发布。</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens for QGIS</translation>
     </message>

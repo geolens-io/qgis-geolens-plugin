@@ -568,6 +568,10 @@
         <translation>GeoLens no respondió, así que el panel de trabajos dejó de comprobar estos trabajos. Consúltelos en GeoLens.</translation>
     </message>
     <message>
+        <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
+        <translation>GeoLens no indicó quién puede abrir el mapa, así que el mapa no se actualizó. Vuelva a publicar.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens para QGIS</translation>
     </message>

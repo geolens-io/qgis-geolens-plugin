@@ -568,6 +568,10 @@
         <translation>GeoLens hat nicht geantwortet, daher prüft das Auftragsfenster diese Aufträge nicht mehr. Sehen Sie sie in GeoLens an.</translation>
     </message>
     <message>
+        <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
+        <translation>GeoLens hat nicht angegeben, wer die Karte öffnen kann, daher wurde die Karte nicht aktualisiert. Veröffentlichen Sie erneut.</translation>
+    </message>
+    <message>
         <source>GeoLens for QGIS</source>
         <translation>GeoLens für QGIS</translation>
     </message>
