@@ -3,6 +3,7 @@
 import pathlib
 import sys
 import threading
+import traceback
 import types
 
 import pytest
@@ -122,6 +123,21 @@ if HAS_PYQT6 and not HAS_REAL_QGIS:
 PLUGIN_ROOT = REPO_ROOT / "geolens_qgis"
 # The transport layer itself, which tests call directly.
 TRANSPORT = {PLUGIN_ROOT / "client.py", PLUGIN_ROOT / "connection.py"}
+
+
+@pytest.fixture(autouse=True)
+def qt_callback_errors(monkeypatch):
+    """Fail a test whose Qt callback raised.
+
+    PyQt hands an exception escaping a slot to `sys.excepthook`, and with the
+    default hook PyQt6 aborts the whole test process.
+    """
+    raised = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: raised.append(exc))
+    yield
+    if raised:
+        detail = "".join(traceback.format_exception(*raised[0]))
+        pytest.fail(f"A Qt callback raised:\n{detail}", pytrace=False)
 
 
 @pytest.fixture(autouse=True)

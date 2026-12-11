@@ -80,6 +80,7 @@ class PublishServer(FakeServer):
         # Map and dataset detail reads fail with 503, or dataset ones only.
         self.detail_error = False
         self.dataset_detail_error = False
+        self.detail_status = 503
 
     def answer(self, manifest):
         datasets = manifest.get("datasets") or []
@@ -185,7 +186,9 @@ class PublishServer(FakeServer):
         if (
             self.detail_error and path.startswith(("/api/maps/", "/api/datasets/"))
         ) or (self.dataset_detail_error and path.startswith("/api/datasets/")):
-            raise HTTPError(request.full_url, 503, "", {}, BytesIO(b"{}"))
+            raise HTTPError(
+                request.full_url, self.detail_status, "", {}, BytesIO(b"{}")
+            )
         if path.startswith("/api/jobs/") and path.endswith("/retry"):
             if self.on_retry:
                 self.on_retry()
@@ -1782,8 +1785,7 @@ def test_in_layer_mode_the_level_shown_for_the_dataset_can_be_widened(make_dialo
 
 
 ANALYZE_STOPPED = (
-    "GeoLens didn't say who can open the published items, so Analyze "
-    "stopped before changing their sharing."
+    "GeoLens didn't say who can open the published items, so Analyze stopped."
 )
 
 
@@ -1914,3 +1916,111 @@ def test_an_item_the_refresh_skips_keeps_its_analyze_row(make_dialog):
     server.on_upload = gone
     publish(dialog)
     assert [m.layer for m in dialog.messages if m.code == "A056"] == ["parks"]
+
+
+def narrower_dataset_kept_at_analyze(make_dialog):
+    """Parks, last published internal and private in GeoLens, kept with A056
+    by Analyze."""
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "private", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    run_analyze(dialog)
+    assert [m.layer for m in dialog.messages if m.code == "A056"] == ["parks"]
+    return dialog, server
+
+
+def kept_layers(dialog):
+    return [m.layer for m in dialog.messages if m.code == "A056"]
+
+
+def test_a_dataset_garbled_before_the_apply_keeps_its_decision_and_row(make_dialog):
+    dialog, server = narrower_dataset_kept_at_analyze(make_dialog)
+
+    def garble():
+        server.details["id-parks-key"] = {"visibility": "public", "groups": 7}
+
+    server.on_upload = garble
+    publish(dialog)
+    assert "visibility" not in applies(server)[0]["datasets"][0]
+    assert kept_layers(dialog) == ["parks"]
+
+
+def test_a_failed_read_before_the_apply_keeps_analyzes_rows(make_dialog):
+    dialog, server = narrower_dataset_kept_at_analyze(make_dialog)
+
+    def fail():
+        server.detail_error = True
+
+    server.on_upload = fail
+    publish(dialog)
+    assert "visibility" not in applies(server)[0]["datasets"][0]
+    assert kept_layers(dialog) == ["parks"]
+
+
+def test_a_map_the_read_before_the_apply_cant_see_keeps_its_row(make_dialog):
+    point_layer("parks")
+    identity.record_map(
+        QgsProject.instance(),
+        SERVER,
+        {"manifest_key": "map-key", "map_id": MAP_ID, "visibility": "internal"},
+    )
+    server = PublishServer(prior={"id": MAP_ID, "visibility": "internal", "groups": []})
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.name_edit.setText("Parks map")
+    server.prior = {**server.prior, "visibility": "private"}
+    run_analyze(dialog)
+    assert kept_layers(dialog) == ["Parks map"]
+
+    def gone():
+        server.prior = None
+
+    server.on_upload = gone
+    publish(dialog)
+    assert "visibility" not in applies(server)[0]["maps"][0]
+    assert "Parks map" in kept_layers(dialog)
+
+
+def test_analyze_reports_refused_credentials_from_a_sharing_read(make_dialog):
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    server.detail_error = True
+    server.detail_status = 401
+    run_analyze(dialog)
+    assert [m.code for m in dialog.messages] == ["A001"]
+
+
+def test_analyze_logs_why_it_couldnt_read_sharing(make_dialog, monkeypatch):
+    logged = []
+    monkeypatch.setattr(
+        publish_module.QgsMessageLog,
+        "logMessage",
+        lambda message, *args, **kwargs: logged.append(message),
+    )
+    dialog, server = republish_with_dataset(
+        make_dialog,
+        {"visibility": "internal", "groups": []},
+        "internal",
+        {"visibility": "internal"},
+        map_level="internal",
+    )
+    server.detail_error = True
+    run_analyze(dialog)
+    assert any("couldn't read sharing" in m and "HTTP 503" in m for m in logged)
+
+
+def test_a_garbled_read_at_publish_keeps_analyzes_reading(make_dialog):
+    dialog, server = narrower_dataset_kept_at_analyze(make_dialog)
+    server.details["id-parks-key"] = {"visibility": "public", "groups": 7}
+    publish(dialog)
+    assert "visibility" not in applies(server)[0]["datasets"][0]
+    assert kept_layers(dialog) == ["parks"]

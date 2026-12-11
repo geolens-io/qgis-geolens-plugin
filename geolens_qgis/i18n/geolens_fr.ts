@@ -572,8 +572,8 @@
         <translation>GeoLens n'a pas indiqué qui peut ouvrir la carte, la carte n'a donc pas été mise à jour. Publiez de nouveau.</translation>
     </message>
     <message>
-        <source>GeoLens didn't say who can open the published items, so Analyze stopped before changing their sharing.</source>
-        <translation>GeoLens n'a pas indiqué qui peut ouvrir les éléments publiés, l'analyse s'est donc arrêtée avant de modifier leur partage.</translation>
+        <source>GeoLens didn't say who can open the published items, so Analyze stopped.</source>
+        <translation>GeoLens n'a pas indiqué qui peut ouvrir les éléments publiés, l'analyse s'est donc arrêtée.</translation>
     </message>
     <message>
         <source>GeoLens for QGIS</source>

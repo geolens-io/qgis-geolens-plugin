@@ -171,10 +171,7 @@ def read_failed_message(error) -> analyze.Message:
     return analyze.Message(
         "A099",
         analyze.ERROR,
-        tr(
-            "GeoLens didn't say who can open the published items, so Analyze "
-            "stopped before changing their sharing."
-        ),
+        tr("GeoLens didn't say who can open the published items, so Analyze stopped."),
         fix=tr("Try Analyze again."),
     )
 
@@ -1161,12 +1158,23 @@ class PublishDialog(QDialog):
                 if publish is None:
                     if getattr(error, "status", None) == 401:
                         raise
+                    QgsMessageLog.logMessage(
+                        f"Analyze couldn't read sharing from GeoLens: {type(error).__name__}: {error}",
+                        LOG_TAG,
+                        Qgis.MessageLevel.Info,
+                    )
                     raise SharingUnread() from error
                 # Analyze's reading stands; the read before the apply retries.
                 return document, UNREAD, {}
             map_state = raw_sharing(prior) if mode == "map" else None
             unread = map_state is UNREAD or UNREAD in states.values()
             if publish is None and unread:
+                QgsMessageLog.logMessage(
+                    "Analyze couldn't read sharing from GeoLens: a map or dataset "
+                    "detail didn't hold a readable visibility and group list.",
+                    LOG_TAG,
+                    Qgis.MessageLevel.Info,
+                )
                 raise SharingUnread()
             return document, map_state, states
 

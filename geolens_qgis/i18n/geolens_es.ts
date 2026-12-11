@@ -572,8 +572,8 @@
         <translation>GeoLens no indicó quién puede abrir el mapa, así que el mapa no se actualizó. Vuelva a publicar.</translation>
     </message>
     <message>
-        <source>GeoLens didn't say who can open the published items, so Analyze stopped before changing their sharing.</source>
-        <translation>GeoLens no indicó quién puede abrir los elementos publicados, así que el análisis se detuvo antes de cambiar su uso compartido.</translation>
+        <source>GeoLens didn't say who can open the published items, so Analyze stopped.</source>
+        <translation>GeoLens no indicó quién puede abrir los elementos publicados, así que el análisis se detuvo.</translation>
     </message>
     <message>
         <source>GeoLens for QGIS</source>
