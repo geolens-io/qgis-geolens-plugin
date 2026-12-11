@@ -216,6 +216,10 @@
         <translation>发布期间打开了另一个项目，因此其键未保存到发布开始时的项目中。</translation>
     </message>
     <message>
+        <source>Another publish linked these layers or this map to GeoLens after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>分析后，另一次发布已将这些图层或此地图关联到 GeoLens，因此未发布任何内容。请重新运行分析。</translation>
+    </message>
+    <message>
         <source>Anyone with the link can open it.</source>
         <translation>任何拥有链接的人都可以打开。</translation>
     </message>
@@ -566,6 +570,10 @@
     <message>
         <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
         <translation>GeoLens 没有响应，因此作业面板已停止检查这些作业。请在 GeoLens 中查看。</translation>
+    </message>
+    <message>
+        <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
+        <translation>GeoLens 未确认此次发布，可能已接收其中部分内容。请先检查 GeoLens，再重新发布。</translation>
     </message>
     <message>
         <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
@@ -1282,6 +1290,10 @@
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>密钥会用 QGIS 主密码加密，并与所选连接一起保存。不勾选时，它只在本次会话中保留在内存里。</translation>
+    </message>
+    <message>
+        <source>The layers changed after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>分析后图层已更改，因此未发布任何内容。请重新运行分析。</translation>
     </message>
     <message>
         <source>The map is at {link}.</source>

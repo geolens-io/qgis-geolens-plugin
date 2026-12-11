@@ -216,6 +216,10 @@
         <translation>Während der Veröffentlichung wurde ein anderes Projekt geöffnet, daher wurden ihre Schlüssel nicht im Ausgangsprojekt gespeichert.</translation>
     </message>
     <message>
+        <source>Another publish linked these layers or this map to GeoLens after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>Eine andere Veröffentlichung hat diese Layer oder diese Karte nach der Analyse mit GeoLens verknüpft, daher wurde nichts veröffentlicht. Führen Sie die Analyse erneut aus.</translation>
+    </message>
+    <message>
         <source>Anyone with the link can open it.</source>
         <translation>Jeder mit dem Link kann es öffnen.</translation>
     </message>
@@ -566,6 +570,10 @@
     <message>
         <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
         <translation>GeoLens hat nicht geantwortet, daher prüft das Auftragsfenster diese Aufträge nicht mehr. Sehen Sie sie in GeoLens an.</translation>
+    </message>
+    <message>
+        <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
+        <translation>GeoLens hat die Veröffentlichung nicht bestätigt, daher wurde möglicherweise ein Teil davon übernommen. Prüfen Sie GeoLens, bevor Sie erneut veröffentlichen.</translation>
     </message>
     <message>
         <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
@@ -1282,6 +1290,10 @@
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>Der Schlüssel wird mit dem QGIS-Hauptpasswort verschlüsselt und mit der gewählten Verbindung gespeichert. Ohne Häkchen bleibt er nur für diese Sitzung im Arbeitsspeicher.</translation>
+    </message>
+    <message>
+        <source>The layers changed after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>Die Layer wurden nach der Analyse geändert, daher wurde nichts veröffentlicht. Führen Sie die Analyse erneut aus.</translation>
     </message>
     <message>
         <source>The map is at {link}.</source>

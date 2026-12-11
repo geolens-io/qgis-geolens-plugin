@@ -338,10 +338,22 @@ class GeoLensClient:
                 raise GeoLensError(
                     "GeoLens job status response was malformed"
                 ) from error
+            batch = set(ids[start : start + 100])
             jobs = body.get("jobs") if isinstance(body, dict) else None
             if not isinstance(jobs, list):
                 raise GeoLensError("GeoLens job status response was malformed")
-            found.extend(job for job in jobs if isinstance(job, dict))
+            usable = [
+                job
+                for job in jobs
+                if isinstance(job, dict)
+                and job.get("id") in batch
+                and isinstance(job.get("status"), str)
+            ]
+            # A batch may leave some jobs out, but one that says nothing
+            # about any of them is a failed poll.
+            if not usable:
+                raise GeoLensError("GeoLens job status response was malformed")
+            found.extend(usable)
         return found
 
     def collections(self) -> list[dict[str, Any]]:

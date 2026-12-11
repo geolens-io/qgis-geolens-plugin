@@ -90,6 +90,10 @@ class Outcome:
     map_waiting: str = ""
     error: Exception | None = None
     cancelled: bool = False
+    # Set once an apply was sent; without `applied` its outcome is unknown.
+    apply_sent: bool = False
+    # The keys of the layers a map sent again held, once GeoLens wrote it.
+    resent_layers: list[str] | None = None
 
     @property
     def map_written(self) -> bool:
@@ -214,7 +218,11 @@ class Record:
                 "embed": links.get("embed") or (before.get("embed") if same else None),
                 "visibility": result.get("visibility"),
                 "groups": list(result.get("groups") or ()),
-                "layers": self.map_layers,
+                "layers": {
+                    key: layer
+                    for key, layer in self.map_layers.items()
+                    if outcome.resent_layers is None or key in outcome.resent_layers
+                },
             },
         )
 
@@ -275,6 +283,7 @@ class PublishRun:
         self.applying = False
         # Set once an apply is sent: GeoLens may then hold the uploads.
         self.apply_sent = False
+        self.map_kept: list[analyze.Message] = []
 
     # Steps
 
@@ -303,6 +312,8 @@ class PublishRun:
                     LOG_TAG,
                     Qgis.MessageLevel.Info,
                 )
+        # The map's own A056 rows, which a map sent again replaces.
+        self.map_kept = [row for row in kept if not row.layer_id]
         self._check(canceled)
         try:
             response = self._apply(self.manifest, canceled)
@@ -347,7 +358,7 @@ class PublishRun:
             # apply starts or after its answer.
             self._check(canceled)
             self.applying = True
-            self.apply_sent = True
+            self.apply_sent = self.outcome.apply_sent = True
         try:
             return self.client.apply_manifest(manifest)
         finally:
@@ -577,11 +588,15 @@ class PublishRun:
                     "updated. Publish again."
                 )
                 return
-            outcome.messages += [m for m in kept if m not in outcome.messages]
         response = self._apply(manifest, canceled)
         maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
         if maps:
             outcome.map = maps[0]
+        if outcome.map_written:
+            outcome.resent_layers = [layer["key"] for layer in layers]
+            if self.refresh is not None:
+                kept_now = [m for m in outcome.messages if m not in self.map_kept]
+                outcome.messages = [*kept_now, *(m for m in kept if m not in kept_now)]
 
 
 class PublishTask(QgsTask):
@@ -611,6 +626,21 @@ class PublishTask(QgsTask):
             if abort is not None and not self.publish.applying:
                 abort()
 
+    def _release_uploads(self) -> None:
+        """Cancel the uploads of a publish that stopped before its apply was
+        sent; once sent, GeoLens may hold them."""
+        if self.outcome.applied or self.publish.apply_sent:
+            return
+        failed = self.publish.cancel_uploads(self.publish.upload_jobs)
+        if failed:
+            QgsMessageLog.logMessage(
+                "Couldn't cancel the uploads of a publish that stopped: "
+                + ", ".join(failed)
+                + ". GeoLens removes them in its daily cleanup.",
+                LOG_TAG,
+                Qgis.MessageLevel.Warning,
+            )
+
     def run(self) -> bool:
         transport = self._transport
         tracks_upload = transport is not None and hasattr(transport, "upload_progress")
@@ -631,17 +661,15 @@ class PublishTask(QgsTask):
             return True
         except Cancelled:
             self.outcome.cancelled = True
-            if not self.outcome.applied:
-                self.publish.cancel_uploads(self.publish.upload_jobs)
+            self._release_uploads()
             return False
         except (GeoLensError, OSError, ValueError) as error:
             if self.isCanceled() and not self.outcome.applied:
                 # A request stopped by Cancel is a cancellation, not a failure.
                 self.outcome.cancelled = True
-                if not self.publish.apply_sent:
-                    self.publish.cancel_uploads(self.publish.upload_jobs)
             else:
                 self.outcome.error = error
+            self._release_uploads()
             return False
         except Exception as error:  # noqa: BLE001  # broad: run() must not raise
             # An exception escaping a task's run() aborts QGIS.
@@ -651,6 +679,7 @@ class PublishTask(QgsTask):
                 Qgis.MessageLevel.Critical,
             )
             self.outcome.error = error
+            self._release_uploads()
             return False
         finally:
             if tracks_upload:

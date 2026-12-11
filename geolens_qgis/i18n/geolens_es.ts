@@ -216,6 +216,10 @@
         <translation>Se abrió otro proyecto mientras se publicaba, así que sus claves no se guardaron en el proyecto desde el que empezó.</translation>
     </message>
     <message>
+        <source>Another publish linked these layers or this map to GeoLens after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>Otra publicación vinculó estas capas o este mapa con GeoLens después del análisis, así que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
+    </message>
+    <message>
         <source>Anyone with the link can open it.</source>
         <translation>Cualquiera con el enlace puede abrirlo.</translation>
     </message>
@@ -566,6 +570,10 @@
     <message>
         <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
         <translation>GeoLens no respondió, así que el panel de trabajos dejó de comprobar estos trabajos. Consúltelos en GeoLens.</translation>
+    </message>
+    <message>
+        <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
+        <translation>GeoLens no confirmó la publicación, así que puede haber recibido parte de ella. Compruebe GeoLens antes de volver a publicar.</translation>
     </message>
     <message>
         <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
@@ -1282,6 +1290,10 @@
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>La clave se cifra con la contraseña maestra de QGIS y se guarda con la conexión seleccionada. Sin marcar, se mantiene en memoria solo durante esta sesión.</translation>
+    </message>
+    <message>
+        <source>The layers changed after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>Las capas cambiaron después del análisis, así que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
     </message>
     <message>
         <source>The map is at {link}.</source>

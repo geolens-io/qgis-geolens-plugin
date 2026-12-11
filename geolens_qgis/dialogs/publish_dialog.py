@@ -155,13 +155,18 @@ def raw_sharing(detail):
     them; None without a detail, UNREAD for one whose sharing can't be read."""
     if detail is None:
         return None
-    if not isinstance(detail, dict) or not isinstance(detail.get("visibility"), str):
+    level = detail.get("visibility") if isinstance(detail, dict) else None
+    if not isinstance(level, str) or level not in LEVEL_RANK:
         return UNREAD
-    groups = detail.get("groups") or []
+    groups = detail.get("groups")
+    if groups is None:
+        groups = []
     if not isinstance(groups, list):
         return UNREAD
-    ids = [g.get("id") for g in groups if isinstance(g, dict)]
-    return detail["visibility"], frozenset(i for i in ids if isinstance(i, str))
+    ids = [g.get("id") if isinstance(g, dict) else None for g in groups]
+    if not all(isinstance(i, str) and i for i in ids):
+        return UNREAD
+    return detail["visibility"], frozenset(ids)
 
 
 def read_failed_message(error) -> analyze.Message:
@@ -519,6 +524,8 @@ class PublishDialog(QDialog):
         # Layer choices and styles changed, and their count when Analyze began.
         self._layer_edits = 0
         self._analyze_edits = 0
+        # The keys the project linked to GeoLens when Analyze built its draft.
+        self._analyzed_keys: tuple | None = None
         self.last_manifest: dict | None = None
         # The map's (level, group ids) on the server, read just before each
         # Analyze and publish; None when unknown.
@@ -1247,6 +1254,8 @@ class PublishDialog(QDialog):
         exported = {item.layer_id: item for item in result.exported}
         references = {ref.layer_id: ref for ref in result.references}
         as_new = bool(publish and publish.get("as_new"))
+        if publish is None:
+            self._analyzed_keys = self._linked_keys(saved)
         if as_new:
             fresh = publish.setdefault("keys", {})
         else:
@@ -1453,6 +1462,10 @@ class PublishDialog(QDialog):
             self._remove_export()
             self._finish(rows, choices, map_key, {}, sizes)
             return
+        if publish is not None and self._stale(saved):
+            self._remove_export()
+            self._set_busy(False)
+            return
         if publish is not None:
             refresh = sharing_refresh(
                 self.connection.client,
@@ -1544,6 +1557,8 @@ class PublishDialog(QDialog):
         saved = self._saved()
         if saved is None or self.connection is None:
             return
+        if self._stale(saved):
+            return
         info = self.overwrite_info(saved)
         as_new = False
         if info is not None:
@@ -1552,6 +1567,37 @@ class PublishDialog(QDialog):
                 return
             as_new = choice == AS_NEW
         self._start({"as_new": as_new})
+
+    def _linked_keys(self, saved) -> tuple:
+        entry = identity.map_entry(self.project, saved.url)
+        return (
+            entry.get("manifest_key"),
+            entry.get("map_id"),
+            tuple(
+                identity.layer_entry(layer, saved.url).get("manifest_key")
+                for layer in self.layers
+            ),
+        )
+
+    def _stale(self, saved) -> bool:
+        """Whether what Analyze compared no longer describes the publish, so
+        Analyze must run again; says why in Messages."""
+        if self._layer_edits != self._analyze_edits:
+            text = tr(
+                "The layers changed after Analyze, so nothing was published. "
+                "Run Analyze again."
+            )
+        elif self._linked_keys(saved) != self._analyzed_keys:
+            text = tr(
+                "Another publish linked these layers or this map to GeoLens after "
+                "Analyze, so nothing was published. Run Analyze again."
+            )
+        else:
+            return False
+        self._show_messages([analyze.Message("A099", analyze.ERROR, text)])
+        self.analyzed = False
+        self._update_publish()
+        return True
 
     def overwrite_info(self, saved) -> compare.Overwrite | None:
         """What a publish to `saved` would replace, or None when nothing."""
@@ -1710,7 +1756,15 @@ class PublishDialog(QDialog):
         self._dry_run = None
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
-        if outcome.cancelled and not outcome.applied:
+        unanswered = (
+            outcome.apply_sent and getattr(outcome.error, "status", None) is None
+        )
+        if not outcome.applied and unanswered:
+            text = tr(
+                "GeoLens didn't confirm the publish, so it may have taken some of "
+                "it. Check GeoLens before publishing again."
+            )
+        elif outcome.cancelled and not outcome.applied:
             text = tr("The publish was cancelled. Nothing was published.")
         elif not outcome.applied:
             text = tr("Nothing was published. See Messages.")

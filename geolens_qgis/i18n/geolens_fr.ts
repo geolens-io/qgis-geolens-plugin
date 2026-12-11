@@ -216,6 +216,10 @@
         <translation>Un autre projet a été ouvert pendant la publication, ses clés n'ont donc pas été enregistrées dans le projet d'origine.</translation>
     </message>
     <message>
+        <source>Another publish linked these layers or this map to GeoLens after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>Une autre publication a lié ces couches ou cette carte à GeoLens après l'analyse, rien n'a donc été publié. Relancez l'analyse.</translation>
+    </message>
+    <message>
         <source>Anyone with the link can open it.</source>
         <translation>Toute personne disposant du lien peut l'ouvrir.</translation>
     </message>
@@ -566,6 +570,10 @@
     <message>
         <source>GeoLens didn't answer, so the Jobs panel stopped checking these jobs. See them in GeoLens.</source>
         <translation>GeoLens n'a pas répondu, le panneau des tâches a donc cessé de vérifier ces tâches. Consultez-les dans GeoLens.</translation>
+    </message>
+    <message>
+        <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
+        <translation>GeoLens n'a pas confirmé la publication, il en a donc peut-être reçu une partie. Vérifiez GeoLens avant de publier de nouveau.</translation>
     </message>
     <message>
         <source>GeoLens didn't say who can open the map, so the map wasn't updated. Publish again.</source>
@@ -1282,6 +1290,10 @@
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>La clé est chiffrée avec le mot de passe principal de QGIS et enregistrée avec la connexion sélectionnée. Si la case est décochée, elle reste en mémoire pour cette session seulement.</translation>
+    </message>
+    <message>
+        <source>The layers changed after Analyze, so nothing was published. Run Analyze again.</source>
+        <translation>Les couches ont changé après l'analyse, rien n'a donc été publié. Relancez l'analyse.</translation>
     </message>
     <message>
         <source>The map is at {link}.</source>
