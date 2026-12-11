@@ -624,3 +624,57 @@ def test_a_filter_holds_where_qgis_says_true(expression):
         expected = RED if result is not None and bool(result) else BLUE
         properties = {"kind": kind, "value": value}
         assert drawn_by_geolens(entry, properties) == expected, properties
+
+
+LEGEND = "the legend lists no rule classes"
+
+
+@pytest.mark.parametrize(
+    "rules, worded",
+    [
+        (['"value" >= 10 AND "value" < 20', '"value" >= 20'], True),
+        (["\"kind\" IN ('a', 'b')", '"value" > 10'], True),
+        (["\"kind\" <> 'a'", '"value" <= 10'], True),
+        (['"kind" = \'a\' OR "value" > 10', '"value" < 5'], False),
+        (["\"kind\" NOT IN ('a')", '"value" < 5'], False),
+        (['"kind" IS NULL', '"value" < 5'], False),
+    ],
+)
+def test_the_rule_legend_warning_names_only_rules_geolens_cant_word(rules, worded):
+    layer = rule_layer(
+        lambda root: [
+            rule(root, text, color) for text, color in zip(rules, (RED, BLUE))
+        ]
+    )
+    for rule_legends, warned in ((False, True), (True, not worded)):
+        _, losses = convert(layer, rule_legends=rule_legends)
+        details = " ".join(item.get("detail", "") for item in losses)
+        assert (LEGEND in details) is warned, (rule_legends, details)
+
+
+KIND, VALUE = ["get", "kind"], ["get", "value"]
+
+
+@pytest.mark.parametrize(
+    "condition, worded",
+    [
+        (["all", ["!=", VALUE, None], [">=", VALUE, 10], ["<", VALUE, 20]], True),
+        ([">", 10, VALUE], True),
+        (["in", KIND, ["literal", ["a", "b"]]], True),
+        (["!=", KIND, None], True),
+        (["all", ["==", KIND, "a"], [">", KIND, "b"]], False),
+        (["all", [">", VALUE, 1], [">=", VALUE, 2]], False),
+        (["in", KIND, ["literal", ["a", None]]], False),
+        (["in", KIND, ["literal", [True]]], False),
+        (["in", KIND, ["literal", []]], False),
+        (["==", KIND, None], False),
+        (["==", KIND, True], False),
+        (["any", ["==", KIND, "a"], ["==", KIND, "b"]], False),
+        (["!", ["in", KIND, ["literal", ["a"]]]], False),
+        (["all"], False),
+    ],
+)
+def test_the_rules_geolens_legends_word(condition, worded):
+    from geolens_qgis.publish.style.renderers import _legend_words
+
+    assert _legend_words(condition) is worded

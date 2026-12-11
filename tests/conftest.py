@@ -3,6 +3,7 @@
 import pathlib
 import sys
 import threading
+import traceback
 import types
 
 import pytest
@@ -18,7 +19,7 @@ except ImportError:
     HAS_REAL_QGIS = False
 
 try:
-    from PyQt6 import QtCore, QtGui, QtNetwork, QtWidgets
+    from PyQt6 import QtCore, QtGui, QtNetwork, QtWidgets, sip
 
     HAS_PYQT6 = True
 except ImportError:  # Qt-independent tests still run without PyQt6 installed.
@@ -47,8 +48,9 @@ def _install_qgis_stub():
     qgis.__path__ = []
     pyqt = types.ModuleType("qgis.PyQt")
     pyqt.__path__ = []
-    sys.modules.update({"qgis": qgis, "qgis.PyQt": pyqt})
+    sys.modules.update({"qgis": qgis, "qgis.PyQt": pyqt, "qgis.PyQt.sip": sip})
     qgis.PyQt = pyqt
+    pyqt.sip = sip
     for name, module in (
         ("QtCore", QtCore),
         ("QtGui", QtGui),
@@ -84,6 +86,8 @@ def _install_qgis_stub():
         "QgsFeedback",
         "QgsJsonExporter",
         "QgsLayerMetadata",
+        "QgsMapRendererParallelJob",
+        "QgsMapSettings",
         "QgsMimeDataUtils",
         "QgsNetworkAccessManager",
         "QgsNetworkReplyContent",
@@ -119,6 +123,21 @@ if HAS_PYQT6 and not HAS_REAL_QGIS:
 PLUGIN_ROOT = REPO_ROOT / "geolens_qgis"
 # The transport layer itself, which tests call directly.
 TRANSPORT = {PLUGIN_ROOT / "client.py", PLUGIN_ROOT / "connection.py"}
+
+
+@pytest.fixture(autouse=True)
+def qt_callback_errors(monkeypatch):
+    """Fail a test whose Qt callback raised.
+
+    PyQt hands an exception escaping a slot to `sys.excepthook`, and with the
+    default hook PyQt6 aborts the whole test process.
+    """
+    raised = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: raised.append(exc))
+    yield
+    if raised:
+        detail = "".join(traceback.format_exception(*raised[0]))
+        pytest.fail(f"A Qt callback raised:\n{detail}", pytrace=False)
 
 
 @pytest.fixture(autouse=True)

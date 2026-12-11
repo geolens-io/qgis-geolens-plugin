@@ -53,6 +53,7 @@ class GeoLensPlugin:
         self.drop_handler = None
         self.layer_action = None
         self.publish_dialog = None
+        self.jobs_dock = None
 
     def _install_translator(self):
         path = os.path.join(self.plugin_dir, "i18n", f"geolens_{user_language()}.qm")
@@ -95,6 +96,12 @@ class GeoLensPlugin:
             tr("Share as Web Layer…"),
             self.share_layers,
             tr("Publish the selected layers to GeoLens"),
+        )
+        self._add_action(
+            "toolbar",
+            tr("GeoLens Jobs"),
+            self.show_jobs,
+            tr("Show what is being published to GeoLens"),
         )
         self._add_action(
             "toolbar",
@@ -142,6 +149,11 @@ class GeoLensPlugin:
             self.publish_dialog.close()
             self.publish_dialog.deleteLater()
             self.publish_dialog = None
+        if self.jobs_dock:
+            self.jobs_dock.cleanup()
+            self.iface.removeDockWidget(self.jobs_dock)
+            self.jobs_dock.deleteLater()
+            self.jobs_dock = None
         if self.layer_action:
             self.iface.removeCustomActionForLayerType(self.layer_action)
             self.layer_action.deleteLater()
@@ -184,6 +196,23 @@ class GeoLensPlugin:
             self.dock.hide()
         return self.dock
 
+    def _ensure_jobs_dock(self):
+        """The Jobs dock, created hidden on first use."""
+        if self.jobs_dock is None:
+            from .dialogs.jobs_dock import JobsDock
+
+            self.jobs_dock = JobsDock(self.iface)
+            self.iface.addDockWidget(
+                Qt.DockWidgetArea.RightDockWidgetArea, self.jobs_dock
+            )
+            self.jobs_dock.hide()
+        return self.jobs_dock
+
+    def show_jobs(self):
+        dock = self._ensure_jobs_dock()
+        dock.show()
+        dock.raise_()
+
     def share_map(self):
         self._open_publish("map", None)
 
@@ -214,6 +243,7 @@ class GeoLensPlugin:
             layers,
             dock=self._ensure_dock(),
             plugin_version=self.version(),
+            jobs=self._ensure_jobs_dock(),
         )
         self.publish_dialog.show()
         return self.publish_dialog

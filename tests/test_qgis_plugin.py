@@ -23,6 +23,7 @@ def test_loads_registers_actions_and_unloads(plugin, qgis_iface):
         "GeoLens Catalog",
         "Share as Web Map…",
         "Share as Web Layer…",
+        "GeoLens Jobs",
         "About GeoLens",
     ]
     layer_action = plugin.layer_action
@@ -51,6 +52,17 @@ def test_share_as_web_layer_needs_a_selected_layer(plugin, qgis_iface, monkeypat
     plugin.initGui()
     plugin.share_layers()
     assert plugin.publish_dialog is None
+
+
+def test_geolens_jobs_opens_the_jobs_dock_and_unload_removes_it(plugin):
+    plugin.initGui()
+    plugin.show_jobs()
+    dock = plugin.jobs_dock
+    assert dock is not None and dock.windowTitle() == "GeoLens Jobs"
+    plugin.share_map()
+    assert plugin.publish_dialog.jobs is dock
+    plugin.unload()
+    assert plugin.jobs_dock is None
 
 
 def test_opens_the_dock_and_unload_removes_it(plugin):

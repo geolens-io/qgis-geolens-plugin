@@ -28,6 +28,8 @@ FIX_SHARING = "sharing"
 MIN_SERVER_VERSION = (1, 35, 0)
 # From this version an update may leave `publication` out and keep the status.
 PUBLICATION_OPTIONAL_FROM = (1, 37, 0)
+# The first version whose legend lists a class for each rule of a colour `case`.
+RULE_LEGENDS_FROM = (1, 37, 0)
 PUBLISH_SCOPES = {"publish", "full"}
 MAX_DATASETS = 100
 MAX_MAP_LAYERS = 200
