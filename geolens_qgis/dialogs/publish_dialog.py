@@ -1764,9 +1764,7 @@ class PublishDialog(QDialog):
         self._dry_run = None
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
-        unanswered = (
-            outcome.apply_sent and getattr(outcome.error, "status", None) is None
-        )
+        unanswered = outcome.apply_sent and not publish_run.apply_refused(outcome.error)
         if not outcome.applied and unanswered:
             text = tr(
                 "GeoLens didn't confirm the publish, so it may have taken some of "

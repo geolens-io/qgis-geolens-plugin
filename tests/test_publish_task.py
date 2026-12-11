@@ -2291,3 +2291,47 @@ def test_cancel_during_a_refused_apply_shows_the_refusal(make_dialog):
     publish(dialog)
     assert dialog.status.text() == "Nothing was published. See Messages."
     assert "A099" in [m.code for m in dialog.messages]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_a_504_after_the_apply_was_sent_is_unconfirmed(make_dialog, cancel):
+    class GatewayTimeout(PublishServer):
+        def __call__(self, request, timeout=0):
+            if request.full_url.endswith("/manifest/apply") and not json.loads(
+                request.data
+            ).get("dry_run"):
+                self.manifests.append(json.loads(request.data))
+                if cancel:
+                    dialog._publish_task.cancel()
+                raise HTTPError(request.full_url, 504, "", {}, BytesIO(b"{}"))
+            return super().__call__(request, timeout)
+
+    point_layer("parks")
+    server = GatewayTimeout()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    analyzed = len(server.uploads)
+    publish(dialog)
+    assert dialog.status.text().startswith("GeoLens didn't confirm the publish")
+    sent = server.uploads[analyzed:]
+    assert sent and not set(sent) & set(server.cancelled)
+    assert dialog.jobs.runs[0].status == ("cancelled" if cancel else "failed")
+
+
+def test_cancel_during_a_refused_upload_shows_the_refusal(make_dialog):
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+
+    def refuse():
+        dialog._publish_task.cancel()
+        raise HTTPError(f"{SERVER}/api/ingest/upload", 503, "", {}, BytesIO(b"{}"))
+
+    server.on_upload = refuse
+    publish(dialog)
+    assert applies(server) == []
+    assert dialog.status.text() == "Nothing was published. See Messages."
+    assert dialog.jobs.runs[0].status == "failed"

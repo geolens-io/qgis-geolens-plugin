@@ -227,6 +227,13 @@ class Record:
         )
 
 
+def apply_refused(error) -> bool:
+    """Whether `error`, raised by a sent apply, is GeoLens refusing it. A 5xx
+    may come from a proxy after GeoLens applied the manifest."""
+    status = getattr(error, "status", None)
+    return status is not None and status < 500
+
+
 def only_waiting_on_jobs(map_result: dict[str, Any]) -> bool:
     """Whether the map failed only because datasets were still being written."""
     errors = [
@@ -318,9 +325,9 @@ class PublishRun:
         try:
             response = self._apply(self.manifest, canceled)
         except GeoLensError as error:
-            # An HTTP answer is a refusal, and nothing claimed the uploads.
-            # Without one the server may have taken them, so they stay.
-            if error.status is not None:
+            # A refusal leaves the uploads unclaimed. Otherwise the server may
+            # have taken them, so they stay.
+            if apply_refused(error):
                 self.cancel_uploads(self.upload_jobs)
             raise
         outcome.applied = True
@@ -664,7 +671,11 @@ class PublishTask(QgsTask):
             self._release_uploads()
             return False
         except (GeoLensError, OSError, ValueError) as error:
-            refused = getattr(error, "status", None) is not None
+            refused = (
+                apply_refused(error)
+                if self.publish.apply_sent
+                else getattr(error, "status", None) is not None
+            )
             if self.isCanceled() and not self.outcome.applied and not refused:
                 # A request stopped by Cancel is a cancellation, not a failure;
                 # an HTTP refusal is GeoLens's answer.
