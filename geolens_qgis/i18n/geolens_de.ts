@@ -288,6 +288,10 @@
         <translation>GeoLens konnte nicht bestätigen, welche Version des Datensatzes geladen wurde, daher ist die Synchronisierung für diese Ebene deaktiviert. Fügen Sie sie erneut hinzu, um sie zu bearbeiten.</translation>
     </message>
     <message>
+        <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
+        <translation>GeoLens konnte die Datei dieser Ebene nicht lesen, um die Änderungen zu prüfen, daher wurde nichts gesendet.</translation>
+    </message>
+    <message>
         <source>GeoLens dataset page</source>
         <translation>GeoLens-Datensatzseite</translation>
     </message>
@@ -434,6 +438,10 @@
     <message>
         <source>QGIS could not create the GeoLens vector tile layer</source>
         <translation>QGIS konnte die GeoLens-Vektorkachelebene nicht erstellen</translation>
+    </message>
+    <message>
+        <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
+        <translation>QGIS hat noch eine ältere Kopie dieser Ebene gelesen, daher wurde nichts gesendet. Synchronisieren Sie erneut.</translation>
     </message>
     <message>
         <source>Raster</source>
@@ -686,6 +694,10 @@
     <message>
         <source>This layer doesn't record which GeoLens server it came from, so its edits can't be synchronized.</source>
         <translation>Diese Ebene enthält keine Angabe, von welchem GeoLens-Server sie stammt, daher können ihre Änderungen nicht synchronisiert werden.</translation>
+    </message>
+    <message>
+        <source>This layer has a filter in QGIS, so the features it hides would look deleted. Clear the filter, then synchronize.</source>
+        <translation>Diese Ebene hat in QGIS einen Filter, daher sähen die ausgeblendeten Objekte gelöscht aus. Entfernen Sie den Filter und synchronisieren Sie dann.</translation>
     </message>
     <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>

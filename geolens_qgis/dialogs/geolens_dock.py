@@ -1374,6 +1374,9 @@ class GeoLensDock(QDockWidget):
             self._open_url(self.client.metadata_url(dataset.id))
 
     def sync_active_layer(self):
+        # A render that opens the layer's file while the commit below writes
+        # it can leave QGIS reading the features from before the commit.
+        self.iface.mapCanvas().stopRendering()
         if any(key[0] == "sync" for key in self._pending):
             return
         layer = self.iface.activeLayer()
@@ -1414,6 +1417,15 @@ class GeoLensDock(QDockWidget):
                 Qgis.MessageLevel.Warning,
             )
             return
+        if layer.subsetString():
+            self._message(
+                tr(
+                    "This layer has a filter in QGIS, so the features it hides "
+                    "would look deleted. Clear the filter, then synchronize."
+                ),
+                Qgis.MessageLevel.Warning,
+            )
+            return
         editing = layer.isEditable()
         if editing and not layer.commitChanges():
             self._message(
@@ -1434,6 +1446,26 @@ class GeoLensDock(QDockWidget):
             if changes:
                 updates.append((gid, changes, feature))
         deletes = sorted(set(baseline) - set(current))
+        saved = _saved_features(layer)
+        if saved is None:
+            self._message(
+                tr(
+                    "GeoLens couldn't read this layer's file to check the edits, "
+                    "so nothing was sent."
+                ),
+                Qgis.MessageLevel.Warning,
+            )
+            return
+        if _differs(saved, current, creates):
+            _reload(layer)
+            self._message(
+                tr(
+                    "QGIS was still reading an older copy of this layer, so "
+                    "nothing was sent. Synchronize again."
+                ),
+                Qgis.MessageLevel.Warning,
+            )
+            return
         total = len(creates) + len(updates) + len(deletes)
         # The feature API can't drop a column, and sending nulls would wipe
         # the column on every feature, so a removed field is only reported.
@@ -1796,10 +1828,94 @@ def _clean_feature(feature):
     }
 
 
+def _saved_features(layer):
+    """The features in `layer`'s file, read with OGR outside QGIS's connection
+    pool, by server gid, with those that have none under None in a list.
+
+    Each is its GeoJSON geometry and its values, leaving out dates and JSON, which
+    OGR and QGIS write differently. None when OGR can't read the file.
+    """
+    from osgeo import ogr
+
+    try:
+        source = ogr.Open(layer.source().split("|")[0], 0)
+    except RuntimeError:
+        source = None
+    if source is None:
+        return None
+    skipped = (ogr.OFTDate, ogr.OFTTime, ogr.OFTDateTime)
+    saved = {None: []}
+    for found in source.GetLayer(0):
+        geometry = found.GetGeometryRef()
+        values = {}
+        for i in range(found.GetFieldCount()):
+            field_defn = found.GetFieldDefnRef(i)
+            if (
+                field_defn.GetType() in skipped
+                or field_defn.GetSubType() == ogr.OFSTJSON
+            ):
+                continue
+            values[field_defn.GetName()] = found.GetField(i)
+        entry = (
+            json.loads(geometry.ExportToJson()) if geometry else None,
+            values,
+        )
+        gid = values.pop("_geolens_gid", None)
+        if gid is None:
+            saved[None].append(entry)
+        else:
+            saved[gid] = entry
+    return saved
+
+
+def _close(a, b):
+    """Equal, with numbers 1e-6 apart as the GeoJSON export rounds them."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_close(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(a - b) <= 1e-6
+    return a == b
+
+
+def _differs(saved, current, creates):
+    """Whether the features a sync read disagree with the file's `saved`."""
+    if len(saved[None]) != len(creates) or set(saved) - {None} != set(current):
+        return True
+    for gid, feature in current.items():
+        geometry, values = saved[gid]
+        if not _close(geometry, feature.get("geometry")):
+            return True
+        for key, value in feature["properties"].items():
+            if key in values and not _close(values[key], value):
+                return True
+    return False
+
+
+def _reload(layer):
+    """Make `layer` read its file again, unless it holds uncommitted edits.
+
+    A map render that opens the GeoJSON file while a commit is writing it
+    leaves QGIS's OGR provider a connection holding the features from before
+    the commit, which later reads and the canvas may be handed although the
+    file holds the new ones. Reloading drops the provider's connections, and
+    the selection, which is restored. A connection that render is still
+    opening escapes the reload.
+    """
+    if not layer.isModified():
+        selected = layer.selectedFeatureIds()
+        layer.dataProvider().reloadData()
+        layer.selectByIds(selected)
+
+
 def _exported_features(layer):
-    """Yield each feature's QGIS id, server gid (None when new) and GeoJSON."""
+    """Yield each saved feature's QGIS id, server gid (None when new) and GeoJSON."""
+    _reload(layer)
     exporter = QgsJsonExporter(layer)
     exporter.setIncludeGeometry(True)
+    # The default 6 decimals would move each vertex sent by up to about 8 cm.
+    exporter.setPrecision(12)
     for qfeature in layer.getFeatures():
         feature = json.loads(exporter.exportFeature(qfeature))
         gid = (feature.get("properties") or {}).get("_geolens_gid")

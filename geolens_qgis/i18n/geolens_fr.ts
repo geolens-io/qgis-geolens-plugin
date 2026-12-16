@@ -288,6 +288,10 @@
         <translation>GeoLens n'a pas pu confirmer quelle version du jeu de données a été chargée, la synchronisation est donc désactivée pour cette couche. Ajoutez-la de nouveau pour la modifier.</translation>
     </message>
     <message>
+        <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
+        <translation>GeoLens n'a pas pu lire le fichier de cette couche pour vérifier les modifications, donc rien n'a été envoyé.</translation>
+    </message>
+    <message>
         <source>GeoLens dataset page</source>
         <translation>Page du jeu de données GeoLens</translation>
     </message>
@@ -434,6 +438,10 @@
     <message>
         <source>QGIS could not create the GeoLens vector tile layer</source>
         <translation>QGIS n'a pas pu créer la couche de tuiles vectorielles GeoLens</translation>
+    </message>
+    <message>
+        <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
+        <translation>QGIS lisait encore une ancienne copie de cette couche, donc rien n'a été envoyé. Synchronisez à nouveau.</translation>
     </message>
     <message>
         <source>Raster</source>
@@ -686,6 +694,10 @@
     <message>
         <source>This layer doesn't record which GeoLens server it came from, so its edits can't be synchronized.</source>
         <translation>Cette couche n'indique pas de quel serveur GeoLens elle provient, ses modifications ne peuvent donc pas être synchronisées.</translation>
+    </message>
+    <message>
+        <source>This layer has a filter in QGIS, so the features it hides would look deleted. Clear the filter, then synchronize.</source>
+        <translation>Cette couche a un filtre dans QGIS : les entités qu'il masque sembleraient supprimées. Retirez le filtre, puis synchronisez.</translation>
     </message>
     <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>

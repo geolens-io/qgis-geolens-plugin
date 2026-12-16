@@ -288,6 +288,10 @@
         <translation>GeoLens 无法确认加载的是数据集的哪个版本，因此此图层已禁用同步。请重新添加后再编辑。</translation>
     </message>
     <message>
+        <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
+        <translation>GeoLens 无法读取此图层的文件来检查编辑，因此未发送任何内容。</translation>
+    </message>
+    <message>
         <source>GeoLens dataset page</source>
         <translation>GeoLens 数据集页面</translation>
     </message>
@@ -434,6 +438,10 @@
     <message>
         <source>QGIS could not create the GeoLens vector tile layer</source>
         <translation>QGIS 无法创建 GeoLens 矢量瓦片图层</translation>
+    </message>
+    <message>
+        <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
+        <translation>QGIS 仍在读取此图层的旧副本，因此未发送任何内容。请重新同步。</translation>
     </message>
     <message>
         <source>Raster</source>
@@ -686,6 +694,10 @@
     <message>
         <source>This layer doesn't record which GeoLens server it came from, so its edits can't be synchronized.</source>
         <translation>此图层没有记录它来自哪个 GeoLens 服务器，因此无法同步其编辑。</translation>
+    </message>
+    <message>
+        <source>This layer has a filter in QGIS, so the features it hides would look deleted. Clear the filter, then synchronize.</source>
+        <translation>此图层在 QGIS 中设置了过滤器，被隐藏的要素会被视为已删除。请先清除过滤器，再进行同步。</translation>
     </message>
     <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>
