@@ -4,7 +4,7 @@ qgisMinimumVersion=3.44
 qgisMaximumVersion=4.99
 description=Browse, visualize, and edit datasets hosted by a GeoLens server.
 about=Connect to public or private GeoLens catalogs. Search datasets, open metadata, add signed vector tiles, add raster XYZ tiles, or load OGC API Features as editable QGIS layers. Edited feature layers can be synchronized back to GeoLens when server-side editing is enabled.
-version=0.2.1
+version=0.2.2
 author=Qiusheng Wu, Ian Shiland
 email=support@getgeolens.com
 repository=https://github.com/geolens-io/qgis-geolens-plugin
@@ -19,6 +19,14 @@ hasProcessingProvider=no
 supportsQt6=True
 
 changelog=
+    0.2.2 - Synchronize no longer sends outdated edits
+        - While QGIS was drawing a layer, Synchronize could read an older copy of it. It could then send a feature's earlier shape or values back to GeoLens and undo an edit it had already sent, or offer to delete a feature you hadn't deleted
+        - Synchronize now checks what it read against the layer's file and sends nothing when they disagree. Synchronize again to send the edits
+        - A layer with a filter in QGIS isn't synchronized, because the features the filter hides would look deleted. Clear the filter first
+        - If the layer's file can't be read for that check, nothing is sent
+        - Geometries are now sent with full coordinate precision. Coordinates used to be rounded to 6 decimals, which moved each vertex by up to about 8 cm, and features synchronized before keep that rounding until their shape is edited again
+        - If Synchronize ever asked to delete features you hadn't deleted and you agreed, check those features in GeoLens
+        - Updating the plugin deletes the temporary files of layers added with Add features, and such a file may still hold an edit the server lost. Before updating, check your recently synchronized features in GeoLens
     0.2.1 - The panel no longer freezes QGIS while it waits for a GeoLens server
         - Connecting, searching, adding layers, renewing tile links and syncing run in the background, so a slow or unreachable server no longer freezes the QGIS window
         - The button that started a request is disabled until it finishes, and the status line says what is running

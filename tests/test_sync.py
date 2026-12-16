@@ -16,10 +16,18 @@ from qgis.core import (  # noqa: E402
     QgsPointXY,
     QgsProject,
 )
-from qgis.PyQt.QtCore import QSettings  # noqa: E402
+from qgis.PyQt.QtCore import (  # noqa: E402
+    QCoreApplication,
+    QDate,
+    QDateTime,
+    QSettings,
+    QTime,
+)
 from qgis.PyQt.QtWidgets import QMessageBox  # noqa: E402
 
 from dock_tasks import settle  # noqa: E402
+
+from geolens_qgis.dialogs import geolens_dock  # noqa: E402
 
 TABLE_ID = "4242"
 FEATURES = [
@@ -208,6 +216,222 @@ def test_a_geometry_edit_sends_only_the_geometry(loaded):
     dock.sync_active_layer()
     settle(dock)
     assert len(server.writes) == 1
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+def test_a_map_render_during_a_commit_never_reverts_the_edit(
+    loaded, qgis_iface, saved_first
+):
+    # A render that opens the file while the edits are committed, by the sync
+    # or by saving them first, can leave the layer reading the old features.
+    # It takes QGIS's default parallel rendering and happens in a fraction of
+    # attempts, so the sync is repeated.
+    canvas = qgis_iface.mapCanvas()
+    parallel = canvas.isParallelRenderingEnabled()
+    canvas.setParallelRenderingEnabled(True)
+    try:
+        for attempt in range(150):
+            dock, layer = loaded(server := _Server())
+            canvas.setLayers([layer])
+            canvas.setExtent(layer.extent().buffered(1))
+            layer.changeGeometry(
+                _fid(layer, 2), QgsGeometry.fromPointXY(QgsPointXY(5, 6))
+            )
+            _rename(layer, 2, "D")
+            canvas.refresh()
+            while not canvas.isDrawing():
+                QCoreApplication.processEvents()
+            if saved_first:
+                assert layer.commitChanges()
+            dock.sync_active_layer()
+            settle(dock)
+            assert len(server.writes) == 1, (attempt, server.writes)
+            canvas.waitWhileRendering()
+            dock.sync_active_layer()
+            settle(dock)
+            assert len(server.writes) == 1, (attempt, server.writes)
+            (shown,) = [f for f in layer.getFeatures() if f["_geolens_gid"] == 2]
+            assert (shown.geometry().asPoint(), shown["name"]) == (
+                QgsPointXY(5, 6),
+                "D",
+            ), attempt
+            QgsProject.instance().removeMapLayer(layer.id())
+    finally:
+        canvas.setLayers([])
+        canvas.setParallelRenderingEnabled(parallel)
+
+
+STALE = "older copy of this layer, so nothing was sent"
+
+
+def _new(dock, before, text):
+    """Whether `text` was shown since `_shown` returned `before`."""
+    return _shown(dock).count(text) > before.count(text)
+
+
+def _read_as(monkeypatch, change):
+    """Make the sync's read of the layer return `change` of what it holds."""
+    real = geolens_dock._exported_features
+
+    def stale(layer):
+        return change(list(real(layer)))
+
+    monkeypatch.setattr(geolens_dock, "_exported_features", stale)
+
+
+def test_a_read_older_than_the_file_sends_no_update(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    layer.changeGeometry(_fid(layer, 2), QgsGeometry.fromPointXY(QgsPointXY(5, 6)))
+    dock.sync_active_layer()
+    settle(dock)
+    old = FEATURES[1]["geometry"]
+    _read_as(
+        monkeypatch,
+        lambda read: [
+            (fid, gid, {**f, "geometry": old} if gid == 2 else f)
+            for fid, gid, f in read
+        ],
+    )
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
+    assert _new(dock, shown, STALE)
+
+
+def test_a_read_that_misses_an_edit_says_so(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _rename(layer, 2, "D")
+    _read_as(
+        monkeypatch,
+        lambda read: [
+            (
+                (fid, gid, {**f, "properties": {**f["properties"], "name": "C"}})
+                if gid == 2
+                else (fid, gid, f)
+            )
+            for fid, gid, f in read
+        ],
+    )
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def test_a_read_missing_a_saved_feature_deletes_nothing(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _read_as(monkeypatch, lambda read: [r for r in read if r[1] != 2])
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def test_a_filtered_layer_is_not_synchronized(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    assert layer.commitChanges()
+    assert layer.setSubsetString("\"name\" = 'A'")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, "Clear the filter, then synchronize")
+
+
+def test_a_layer_file_ogr_cannot_read_sends_nothing(loaded, monkeypatch):
+    from osgeo import ogr
+
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _rename(layer, 1, "B")
+    monkeypatch.setattr(ogr, "Open", lambda *_: None)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, "couldn't read this layer's file")
+
+
+def test_a_sync_of_every_kind_of_edit_passes_the_file_check(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    fid = _fid(layer, 1)
+    index = layer.fields().indexOf
+    when = QDateTime(QDate(2025, 3, 4), QTime(5, 6, 7))
+    layer.changeAttributeValue(fid, index("seen"), when)
+    layer.changeAttributeValue(fid, index("score"), 2.123456789)
+    layer.changeAttributeValue(fid, index("name"), None)
+    layer.changeGeometry(fid, QgsGeometry.fromPointXY(QgsPointXY(3.123456789, 4.5)))
+    layer.deleteFeature(_fid(layer, 2))
+    _add(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [(method, path) for method, path, *_ in server.writes] == [
+        ("PATCH", "/api/datasets/roads/features/1"),
+        ("DELETE", "/api/datasets/roads/features/2"),
+        ("POST", "/api/datasets/roads/features/"),
+    ]
+    patch = server.writes[0][3]
+    assert patch["properties"]["name"] is None
+    assert patch["properties"]["score"] == pytest.approx(2.123456789)
+    assert patch["properties"]["seen"].startswith("2025-03-04T05:06:07")
+    assert patch["geometry"]["coordinates"] == pytest.approx([3.123457, 4.5])
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 3
+    assert not _new(dock, shown, STALE)
+
+
+def test_geometry_collections_pass_the_file_check(loaded, monkeypatch):
+    collections = [
+        {
+            **feature,
+            "geometry": {
+                "type": "GeometryCollection",
+                "geometries": [
+                    feature["geometry"],
+                    {"type": "LineString", "coordinates": [[0, 0], [1.123456789, 2]]},
+                ],
+            },
+        }
+        for feature in FEATURES
+    ]
+    monkeypatch.setitem(globals(), "FEATURES", collections)
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _rename(layer, 2, "D")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body for *_, body in server.writes] == [{"properties": {"name": "D"}}]
+    assert not _new(dock, shown, STALE)
+
+
+def test_checking_for_unsynced_edits_keeps_the_selection(loaded):
+    dock, layer = loaded(_Server())
+    layer.selectByIds([_fid(layer, 1)])
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.selectedFeatureIds() == [_fid(layer, 1)]
+
+
+def test_a_vertex_is_sent_at_full_precision(loaded):
+    dock, layer = loaded(server := _Server())
+    point = QgsPointXY(5.1234567891, 6.9876543211)
+    layer.changeGeometry(_fid(layer, 2), QgsGeometry.fromPointXY(point))
+    dock.sync_active_layer()
+    settle(dock)
+    *_, body = server.writes[0]
+    assert body["geometry"]["coordinates"] == [5.1234567891, 6.9876543211]
 
 
 def test_guarded_writes_carry_the_table_id_and_precede_creates(loaded, monkeypatch):
