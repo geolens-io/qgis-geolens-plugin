@@ -2098,6 +2098,9 @@ def _exported_features(layer):
     exporter.setIncludeGeometry(True)
     # The default 6 decimals would move each vertex sent by up to about 8 cm.
     exporter.setPrecision(12)
+    # Stored values, not a widget's labels: the file holds stored values and
+    # the server takes them.
+    exporter.setUseFieldFormatters(False)
     for qfeature in layer.getFeatures():
         feature = json.loads(exporter.exportFeature(qfeature))
         gid = (feature.get("properties") or {}).get("_geolens_gid")
