@@ -6,20 +6,26 @@ import base64
 import contextlib
 import html
 import json
+import math
 import os
 import re
+import struct
 import tempfile
 import traceback
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from qgis.PyQt.QtCore import (
+    QDate,
+    QDateTime,
     QEvent,
     QLocale,
     QPoint,
     QRectF,
     Qt,
     QSettings,
+    QTime,
     QTimer,
     QUrl,
 )
@@ -116,11 +122,11 @@ _UNREACHABLE = re.compile(r"Could not reach GeoLens:.*", re.DOTALL)
 _UNREADABLE = re.compile(r"GeoLens [a-z ]*(?:malformed|returned no|contained no)[^.]*")
 
 
-def _instant(text):
-    """`text` as an aware UTC-comparable datetime, or None when it isn't a date.
+def _iso_datetime(text):
+    """`text` as a datetime, naive when it has no offset, or None when it isn't one.
 
     Python 3.10's `fromisoformat` rejects `Z` and fractions that aren't 3 or 6
-    digits, so those are normalized first. A date with no offset counts as UTC.
+    digits, so those are normalized first.
     """
     if not isinstance(text, str):
         return None
@@ -131,8 +137,18 @@ def _instant(text):
         r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), text, count=1
     )
     try:
-        moment = datetime.fromisoformat(text)
+        return datetime.fromisoformat(text)
     except ValueError:
+        return None
+
+
+def _instant(text):
+    """`text` as an aware UTC-comparable datetime, or None when it isn't a date.
+
+    A date with no offset counts as UTC.
+    """
+    moment = _iso_datetime(text)
+    if moment is None:
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
@@ -1828,12 +1844,17 @@ def _clean_feature(feature):
     }
 
 
+_SENT_DECIMALS = 12
+
+
 def _saved_features(layer):
     """The features in `layer`'s file, read with OGR outside QGIS's connection
-    pool, by server gid, with those that have none under None in a list.
+    pool, and the file's fields.
 
-    Each is its GeoJSON geometry and its values, leaving out dates and JSON, which
-    OGR and QGIS write differently. None when OGR can't read the file.
+    Features map a server gid to (geometry, values) as `_comparable` gives a
+    sync's read, with those that have no gid under None in a list. Fields map
+    each name to `date`, `time` or `datetime` for date fields, otherwise None.
+    None when OGR can't read the file or a value in it.
     """
     from osgeo import ogr
 
@@ -1843,54 +1864,188 @@ def _saved_features(layer):
         source = None
     if source is None:
         return None
-    skipped = (ogr.OFTDate, ogr.OFTTime, ogr.OFTDateTime)
-    saved = {None: []}
-    for found in source.GetLayer(0):
-        geometry = found.GetGeometryRef()
-        values = {}
-        for i in range(found.GetFieldCount()):
-            field_defn = found.GetFieldDefnRef(i)
-            if (
-                field_defn.GetType() in skipped
-                or field_defn.GetSubType() == ogr.OFSTJSON
-            ):
-                continue
-            values[field_defn.GetName()] = found.GetField(i)
-        entry = (
-            json.loads(geometry.ExportToJson()) if geometry else None,
-            values,
-        )
-        gid = values.pop("_geolens_gid", None)
-        if gid is None:
-            saved[None].append(entry)
+    file_layer = source.GetLayer(0)
+    kinds = {ogr.OFTDate: date, ogr.OFTTime: time, ogr.OFTDateTime: datetime}
+    definition = file_layer.GetLayerDefn()
+    fields = {}
+    for i in range(definition.GetFieldCount()):
+        field_defn = definition.GetFieldDefn(i)
+        fields[field_defn.GetName()] = kinds.get(field_defn.GetType())
+    features = {None: []}
+    try:
+        for found in file_layer:
+            values = {}
+            for i, (name, kind) in enumerate(fields.items()):
+                value = found.GetField(i)
+                if value is None:
+                    pass
+                elif kind is not None:
+                    value = _file_moment(kind, found.GetFieldAsDateTime(i))
+                elif found.GetFieldDefnRef(i).GetSubType() == ogr.OFSTJSON:
+                    value = json.loads(value)
+                values[name] = value
+            geometry = found.GetGeometryRef()
+            entry = (_file_geometry(geometry) if geometry else None, values)
+            gid = values.pop("_geolens_gid", None)
+            if gid is None:
+                features[None].append(entry)
+            else:
+                features[gid] = entry
+    except ValueError:
+        return None
+    fields.pop("_geolens_gid", None)
+    return features, fields
+
+
+def _float32(value):
+    return struct.unpack("f", struct.pack("f", value))[0]
+
+
+def _file_moment(kind, parts):
+    """An OGR date field's `GetFieldAsDateTime` parts as a `kind` value.
+
+    Raises ValueError for parts that aren't a valid date or time.
+    """
+    year, month, day, hour, minute, second, zone = parts
+    if kind is date:
+        return date(year, month, day)
+    whole = int(second)
+    # QGIS splits OGR's float second in float32, and near a half millisecond
+    # double precision rounds the other way.
+    milliseconds = int(_half_away(_float32(1000 * _float32(second - whole))))
+    try:
+        clock = time(hour, minute, whole, milliseconds * 1000)
+    except ValueError:
+        # QGIS splits the seconds the same way, and gets an invalid QTime from
+        # 1000 ms or second 60, which OGR writes for a fraction that rounds up:
+        # a time reads as NULL and a datetime as midnight.
+        clock = None
+    if kind is time:
+        return clock
+    # OGR's zone flag: 0 unknown and 1 local time, both written with no
+    # offset; otherwise 100 plus the offset in quarter hours.
+    offset = None if zone <= 1 else timezone(timedelta(minutes=(zone - 100) * 15))
+    moment = datetime.combine(date(year, month, day), clock or time(), offset)
+    if offset is not None:
+        return moment
+    # QGIS reads a value with no offset as a local QDateTime, which Qt moves
+    # forward, or in Qt 5 makes invalid and exports as "", when it falls in
+    # a daylight-saving gap.
+    local = QDateTime(
+        QDate(moment.year, moment.month, moment.day),
+        QTime(moment.hour, moment.minute, moment.second, moment.microsecond // 1000),
+    )
+    if not local.isValid():
+        return ""
+    return _iso_datetime(local.toString(Qt.DateFormat.ISODateWithMs))
+
+
+def _half_away(value):
+    """`value` rounded to a whole number half away from zero, as C++'s
+    `std::round` does."""
+    whole = math.floor(abs(value))
+    whole += abs(value) - whole >= 0.5
+    return math.copysign(whole, value)
+
+
+def _file_geometry(geometry):
+    """The GeoJSON of OGR's `geometry` with each coordinate rounded as the
+    export rounds the one it sends.
+
+    OGR's JSON writer drops digits from some coordinates, so its output gives
+    only the shape, and the coordinates come from the geometry itself.
+    """
+    shape = json.loads(geometry.ExportToJson())
+
+    def fill(shape, geometry):
+        if "geometries" in shape:
+            for i, member in enumerate(shape["geometries"]):
+                fill(member, geometry.GetGeometryRef(i))
         else:
-            saved[gid] = entry
-    return saved
+            shape["coordinates"] = _file_coordinates(geometry)
+
+    fill(shape, geometry)
+    return shape
 
 
-def _close(a, b):
-    """Equal, with numbers 1e-6 apart as the GeoJSON export rounds them."""
-    if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(_close(a[k], b[k]) for k in a)
-    if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return abs(a - b) <= 1e-6
-    return a == b
+def _file_coordinates(geometry):
+    from osgeo import ogr
+
+    count = geometry.GetGeometryCount()
+    if count:
+        return [_file_coordinates(geometry.GetGeometryRef(i)) for i in range(count)]
+    points = [[_rounded(n) for n in point] for point in geometry.GetPoints() or []]
+    if points and ogr.GT_Flatten(geometry.GetGeometryType()) == ogr.wkbPoint:
+        return points[0]
+    return points
+
+
+def _rounded(value):
+    """`value` rounded to the decimals the JSON export sends, as QGIS's
+    `qgsRound` does."""
+    if not math.isfinite(value):
+        return value
+    scale = 10.0**_SENT_DECIMALS
+    return math.copysign(_half_away(abs(value) * scale) / scale, value)
+
+
+def _comparable(feature, fields):
+    """(geometry, values) of a sync's read `feature`, as `_saved_features`
+    gives the file's: the file's fields only, with date values parsed.
+
+    Raises ValueError for a date value that doesn't parse.
+    """
+    values = {}
+    for key, value in feature["properties"].items():
+        if key not in fields:
+            continue
+        kind = fields[key]
+        # An invalid QDateTime exports as "", which the file's value matches.
+        if kind is not None and value not in (None, ""):
+            if not isinstance(value, str):
+                raise ValueError(value)
+            value = (
+                _iso_datetime(value) if kind is datetime else kind.fromisoformat(value)
+            )
+            if value is None:
+                raise ValueError(key)
+        values[key] = value
+    return feature.get("geometry"), values
+
+
+def _frozen(value):
+    """`value` as a hashable that equals another exactly when `==` does."""
+    if isinstance(value, dict):
+        return frozenset((key, _frozen(item)) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return tuple(_frozen(item) for item in value)
+    return value
 
 
 def _differs(saved, current, creates):
-    """Whether the features a sync read disagree with the file's `saved`."""
-    if len(saved[None]) != len(creates) or set(saved) - {None} != set(current):
+    """Whether the features a sync read disagree with the file's `saved`.
+
+    A value the check can't compare counts as a difference.
+    """
+    features, fields = saved
+    if set(features) - {None} != set(current):
         return True
-    for gid, feature in current.items():
-        geometry, values = saved[gid]
-        if not _close(geometry, feature.get("geometry")):
-            return True
-        for key, value in feature["properties"].items():
-            if key in values and not _close(values[key], value):
+    try:
+        for gid, feature in current.items():
+            geometry, values = _comparable(feature, fields)
+            saved_geometry, saved_values = features[gid]
+            if geometry != saved_geometry or any(
+                saved_values[key] != value for key, value in values.items()
+            ):
                 return True
-    return False
+        # New features have no id to pair them by, so they are compared as a
+        # multiset of their whole contents.
+        new = Counter(
+            _frozen(_comparable(feature, fields)) for _fid, feature in creates
+        )
+    except ValueError:
+        return True
+    return new != Counter(_frozen(entry) for entry in features[None])
 
 
 def _reload(layer):
