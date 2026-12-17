@@ -560,6 +560,10 @@
         <translation>GeoLens no pudo confirmar qué versión del conjunto de datos se cargó, por lo que la sincronización queda desactivada para esta capa. Vuelva a añadirla para editarla.</translation>
     </message>
     <message>
+        <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
+        <translation>GeoLens no pudo leer el archivo de esta capa para comprobar las ediciones, así que no se envió nada.</translation>
+    </message>
+    <message>
         <source>GeoLens dataset page</source>
         <translation>Página del conjunto de datos de GeoLens</translation>
     </message>
@@ -962,6 +966,10 @@
     <message>
         <source>QGIS could not create the GeoLens vector tile layer</source>
         <translation>QGIS no pudo crear la capa de teselas vectoriales de GeoLens</translation>
+    </message>
+    <message>
+        <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
+        <translation>QGIS aún leía una copia anterior de esta capa, así que no se envió nada. Vuelva a sincronizar.</translation>
     </message>
     <message>
         <source>Raster</source>
@@ -1410,6 +1418,10 @@
     <message>
         <source>This layer doesn't record which GeoLens server it came from, so its edits can't be synchronized.</source>
         <translation>Esta capa no registra de qué servidor GeoLens procede, por lo que sus ediciones no se pueden sincronizar.</translation>
+    </message>
+    <message>
+        <source>This layer has a filter in QGIS, so the features it hides would look deleted. Clear the filter, then synchronize.</source>
+        <translation>Esta capa tiene un filtro en QGIS, así que los objetos espaciales que oculta parecerían eliminados. Quite el filtro y luego sincronice.</translation>
     </message>
     <message>
         <source>This layer has edits that aren't synced to GeoLens.</source>

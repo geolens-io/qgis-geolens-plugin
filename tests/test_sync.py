@@ -16,10 +16,18 @@ from qgis.core import (  # noqa: E402
     QgsPointXY,
     QgsProject,
 )
-from qgis.PyQt.QtCore import QSettings  # noqa: E402
+from qgis.PyQt.QtCore import (  # noqa: E402
+    QCoreApplication,
+    QDate,
+    QDateTime,
+    QSettings,
+    QTime,
+)
 from qgis.PyQt.QtWidgets import QMessageBox  # noqa: E402
 
 from dock_tasks import settle  # noqa: E402
+
+from geolens_qgis.dialogs import geolens_dock  # noqa: E402
 
 TABLE_ID = "4242"
 FEATURES = [
@@ -168,10 +176,10 @@ def _rename(layer, gid, name):
     layer.changeAttributeValue(_fid(layer, gid), layer.fields().indexOf("name"), name)
 
 
-def _add(layer):
+def _add(layer, name="new"):
     feature = QgsFeature(layer.fields())
     feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(7, 7)))
-    feature.setAttribute("name", "new")
+    feature.setAttribute("name", name)
     assert layer.addFeature(feature)
 
 
@@ -208,6 +216,423 @@ def test_a_geometry_edit_sends_only_the_geometry(loaded):
     dock.sync_active_layer()
     settle(dock)
     assert len(server.writes) == 1
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+def test_a_map_render_during_a_commit_never_reverts_the_edit(
+    loaded, qgis_iface, saved_first
+):
+    # A render that opens the file while the edits are committed, by the sync
+    # or by saving them first, can leave the layer reading the old features.
+    # It takes QGIS's default parallel rendering and happens in a fraction of
+    # attempts, so the sync is repeated.
+    canvas = qgis_iface.mapCanvas()
+    parallel = canvas.isParallelRenderingEnabled()
+    canvas.setParallelRenderingEnabled(True)
+    try:
+        for attempt in range(150):
+            dock, layer = loaded(server := _Server())
+            canvas.setLayers([layer])
+            canvas.setExtent(layer.extent().buffered(1))
+            layer.changeGeometry(
+                _fid(layer, 2), QgsGeometry.fromPointXY(QgsPointXY(5, 6))
+            )
+            _rename(layer, 2, "D")
+            canvas.refresh()
+            while not canvas.isDrawing():
+                QCoreApplication.processEvents()
+            if saved_first:
+                assert layer.commitChanges()
+            dock.sync_active_layer()
+            settle(dock)
+            assert len(server.writes) == 1, (attempt, server.writes)
+            canvas.waitWhileRendering()
+            dock.sync_active_layer()
+            settle(dock)
+            assert len(server.writes) == 1, (attempt, server.writes)
+            (shown,) = [f for f in layer.getFeatures() if f["_geolens_gid"] == 2]
+            assert (shown.geometry().asPoint(), shown["name"]) == (
+                QgsPointXY(5, 6),
+                "D",
+            ), attempt
+            QgsProject.instance().removeMapLayer(layer.id())
+    finally:
+        canvas.setLayers([])
+        canvas.setParallelRenderingEnabled(parallel)
+
+
+STALE = "older copy of this layer, so nothing was sent"
+
+
+def _new(dock, before, text):
+    """Whether `text` was shown since `_shown` returned `before`."""
+    return _shown(dock).count(text) > before.count(text)
+
+
+def _read_as(monkeypatch, change):
+    """Make the sync's read of the layer return `change` of what it holds."""
+    real = geolens_dock._exported_features
+
+    def stale(layer):
+        return change(list(real(layer)))
+
+    monkeypatch.setattr(geolens_dock, "_exported_features", stale)
+
+
+def test_a_read_older_than_the_file_sends_no_update(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    layer.changeGeometry(_fid(layer, 2), QgsGeometry.fromPointXY(QgsPointXY(5, 6)))
+    dock.sync_active_layer()
+    settle(dock)
+    old = FEATURES[1]["geometry"]
+    _read_as(
+        monkeypatch,
+        lambda read: [
+            (fid, gid, {**f, "geometry": old} if gid == 2 else f)
+            for fid, gid, f in read
+        ],
+    )
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
+    assert _new(dock, shown, STALE)
+
+
+def test_a_read_that_misses_an_edit_says_so(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _rename(layer, 2, "D")
+    _read_as(
+        monkeypatch,
+        lambda read: [
+            (
+                (fid, gid, {**f, "properties": {**f["properties"], "name": "C"}})
+                if gid == 2
+                else (fid, gid, f)
+            )
+            for fid, gid, f in read
+        ],
+    )
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def test_a_read_missing_a_saved_feature_deletes_nothing(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _read_as(monkeypatch, lambda read: [r for r in read if r[1] != 2])
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def _read_gid_as(monkeypatch, wanted, change):
+    """Make the sync's read return `change` of the feature with gid `wanted`."""
+    _read_as(
+        monkeypatch,
+        lambda read: [
+            (fid, gid, change(f) if gid == wanted else f) for fid, gid, f in read
+        ],
+    )
+
+
+def _with(key, value):
+    return lambda f: {**f, "properties": {**f["properties"], key: value}}
+
+
+@pytest.mark.parametrize(
+    "key, older",
+    [("seen", "2023-12-31T09:00:00.000"), ("tags", {"a": 0})],
+    ids=["date", "json"],
+)
+def test_a_read_of_an_older_date_or_json_value_sends_nothing(
+    loaded, monkeypatch, key, older
+):
+    features = [
+        {**f, "properties": {**f["properties"], "tags": {"a": 1}}} for f in FEATURES
+    ]
+    monkeypatch.setitem(globals(), "FEATURES", features)
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _read_gid_as(monkeypatch, 1, _with(key, older))
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def _passes_the_file_check(loaded, monkeypatch, gid, geometry=None, properties=()):
+    """Load FEATURES with feature `gid` changed, and check that a sync of the
+    file as loaded sends nothing and one after renaming it sends the name."""
+    features = [dict(f) for f in FEATURES]
+    for f in features:
+        if f["id"] == gid:
+            f["properties"] = {**f["properties"], **dict(properties)}
+            f["geometry"] = geometry or f["geometry"]
+    monkeypatch.setitem(globals(), "FEATURES", features)
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    layer.rollBack()
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    # The commit rewrites the file.
+    layer.startEditing()
+    _rename(layer, gid, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body["properties"]["name"] for *_, body in server.writes] == ["B"]
+    assert not _new(dock, shown, STALE)
+
+
+@pytest.mark.parametrize(
+    "coordinates",
+    [
+        [10.5, 20.25, 4358.27],
+        [583960.0599999999, 4507523.123456789, 4608.0599999999995],
+        [-4100.123456789, 8200.987654321, -4100.37],
+    ],
+    ids=["elevation", "projected", "negative"],
+)
+def test_large_coordinates_pass_the_file_check(loaded, monkeypatch, coordinates):
+    geometry = {"type": "Point", "coordinates": coordinates}
+    _passes_the_file_check(loaded, monkeypatch, 2, geometry=geometry)
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"seen": "2024-01-02T10:11:12.9996"},
+        {"seen": "2024-01-02T10:11:59.9997+02:00"},
+        {"at": "23:59:59.9995"},
+    ],
+    ids=["datetime", "second-59", "time"],
+)
+def test_a_fraction_that_rounds_to_the_next_second_passes_the_file_check(
+    loaded, monkeypatch, properties
+):
+    _passes_the_file_check(loaded, monkeypatch, 1, properties=properties)
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [{"seen": "2024-01-02T10:00:00.878500"}, {"at": "10:00:00.878500"}],
+    ids=["datetime", "time"],
+)
+def test_a_half_millisecond_passes_the_file_check(loaded, monkeypatch, properties):
+    _passes_the_file_check(loaded, monkeypatch, 1, properties=properties)
+
+
+def test_a_field_shown_through_a_value_map_syncs_its_stored_value(loaded):
+    from qgis.core import QgsEditorWidgetSetup
+
+    dock, layer = loaded(server := _Server())
+    layer.setEditorWidgetSetup(
+        layer.fields().indexOf("score"),
+        QgsEditorWidgetSetup("ValueMap", {"map": [{"High": "1.5"}]}),
+    )
+    shown = _shown(dock)
+    _rename(layer, 1, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body["properties"]["name"] for *_, body in server.writes] == ["B"]
+    assert all("score" not in body["properties"] for *_, body in server.writes)
+    assert not _new(dock, shown, STALE)
+
+
+def test_a_local_time_skipped_by_daylight_saving_passes_the_file_check(
+    loaded, monkeypatch
+):
+    import time
+
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        _passes_the_file_check(
+            loaded, monkeypatch, 1, properties={"seen": "2024-03-10T02:30:00"}
+        )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _with("score", 1.5000005),
+        lambda f: {**f, "geometry": {"type": "Point", "coordinates": [1.0000005, 1]}},
+        lambda f: {**f, "geometry": {"type": "Point", "coordinates": [1.000000001, 1]}},
+    ],
+    ids=["number", "geometry", "geometry-1e-9"],
+)
+def test_a_read_off_by_less_than_a_millionth_sends_nothing(loaded, monkeypatch, change):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _read_gid_as(monkeypatch, 1, change)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def _first_new(change):
+    """A read change applying `change` to the read's first new feature."""
+
+    def apply(read):
+        i = next(i for i, (_fid, gid, _f) in enumerate(read) if gid is None)
+        fid, gid, feature = read[i]
+        return [*read[:i], (fid, gid, change(feature)), *read[i + 1 :]]
+
+    return apply
+
+
+@pytest.mark.parametrize(
+    "names, change",
+    [
+        (
+            ["new"],
+            lambda f: {**f, "geometry": {"type": "Point", "coordinates": [7.0, 8.0]}},
+        ),
+        # The file holds "new" twice and "other" once; the read, the reverse.
+        (["new", "new", "other"], _with("name", "other")),
+    ],
+    ids=["moved", "duplicated"],
+)
+def test_a_read_older_than_the_file_sends_no_new_features(
+    loaded, monkeypatch, names, change
+):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    for name in names:
+        _add(layer, name)
+    _read_as(monkeypatch, _first_new(change))
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def test_new_features_read_in_another_order_pass_the_file_check(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _add(layer)
+    _add(layer, "other")
+    _read_as(monkeypatch, lambda read: read[::-1])
+    dock.sync_active_layer()
+    settle(dock)
+    assert sorted(body["properties"]["name"] for *_, body in server.writes) == [
+        "new",
+        "other",
+    ]
+    assert not _new(dock, shown, STALE)
+
+
+def test_a_filtered_layer_is_not_synchronized(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    assert layer.commitChanges()
+    assert layer.setSubsetString("\"name\" = 'A'")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, "Clear the filter, then synchronize")
+
+
+def test_a_layer_file_ogr_cannot_read_sends_nothing(loaded, monkeypatch):
+    from osgeo import ogr
+
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _rename(layer, 1, "B")
+    monkeypatch.setattr(ogr, "Open", lambda *_: None)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, "couldn't read this layer's file")
+
+
+def test_a_sync_of_every_kind_of_edit_passes_the_file_check(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    fid = _fid(layer, 1)
+    index = layer.fields().indexOf
+    when = QDateTime(QDate(2025, 3, 4), QTime(5, 6, 7))
+    layer.changeAttributeValue(fid, index("seen"), when)
+    layer.changeAttributeValue(fid, index("score"), 2.123456789)
+    layer.changeAttributeValue(fid, index("name"), None)
+    layer.changeGeometry(fid, QgsGeometry.fromPointXY(QgsPointXY(3.123456789, 4.5)))
+    layer.deleteFeature(_fid(layer, 2))
+    _add(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [(method, path) for method, path, *_ in server.writes] == [
+        ("PATCH", "/api/datasets/roads/features/1"),
+        ("DELETE", "/api/datasets/roads/features/2"),
+        ("POST", "/api/datasets/roads/features/"),
+    ]
+    patch = server.writes[0][3]
+    assert patch["properties"]["name"] is None
+    assert patch["properties"]["score"] == pytest.approx(2.123456789)
+    assert patch["properties"]["seen"].startswith("2025-03-04T05:06:07")
+    assert patch["geometry"]["coordinates"] == pytest.approx([3.123457, 4.5])
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 3
+    assert not _new(dock, shown, STALE)
+
+
+def test_geometry_collections_pass_the_file_check(loaded, monkeypatch):
+    collections = [
+        {
+            **feature,
+            "geometry": {
+                "type": "GeometryCollection",
+                "geometries": [
+                    feature["geometry"],
+                    {"type": "LineString", "coordinates": [[0, 0], [1.123456789, 2]]},
+                ],
+            },
+        }
+        for feature in FEATURES
+    ]
+    monkeypatch.setitem(globals(), "FEATURES", collections)
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _rename(layer, 2, "D")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body for *_, body in server.writes] == [{"properties": {"name": "D"}}]
+    assert not _new(dock, shown, STALE)
+
+
+def test_checking_for_unsynced_edits_keeps_the_selection(loaded):
+    dock, layer = loaded(_Server())
+    layer.selectByIds([_fid(layer, 1)])
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.selectedFeatureIds() == [_fid(layer, 1)]
+
+
+def test_a_vertex_is_sent_at_full_precision(loaded):
+    dock, layer = loaded(server := _Server())
+    point = QgsPointXY(5.1234567891, 6.9876543211)
+    layer.changeGeometry(_fid(layer, 2), QgsGeometry.fromPointXY(point))
+    dock.sync_active_layer()
+    settle(dock)
+    *_, body = server.writes[0]
+    assert body["geometry"]["coordinates"] == [5.1234567891, 6.9876543211]
 
 
 def test_guarded_writes_carry_the_table_id_and_precede_creates(loaded, monkeypatch):
