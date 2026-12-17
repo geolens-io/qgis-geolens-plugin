@@ -25,6 +25,7 @@ changelog=
         - A layer with a filter in QGIS isn't synchronized, because the features the filter hides would look deleted. Clear the filter first
         - If the layer's file can't be read for that check, nothing is sent
         - Geometries are now sent with full coordinate precision. Coordinates used to be rounded to 6 decimals, which moved each vertex by up to about 8 cm, and features synchronized before keep that rounding until their shape is edited again
+        - Fields with a Value Map or similar widget are now sent as their stored values. Synchronize used to send the widget's label instead ("High" for 1.5), also for features you hadn't edited. If a GeoLens layer had such a widget, check those fields in GeoLens
         - If Synchronize ever asked to delete features you hadn't deleted and you agreed, check those features in GeoLens
         - Updating the plugin deletes the temporary files of layers added with Add features, and such a file may still hold an edit the server lost. Before updating, check your recently synchronized features in GeoLens
     0.2.1 - The panel no longer freezes QGIS while it waits for a GeoLens server
