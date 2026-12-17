@@ -430,6 +430,23 @@ def test_a_half_millisecond_passes_the_file_check(loaded, monkeypatch, propertie
     _passes_the_file_check(loaded, monkeypatch, 1, properties=properties)
 
 
+def test_a_field_shown_through_a_value_map_syncs_its_stored_value(loaded):
+    from qgis.core import QgsEditorWidgetSetup
+
+    dock, layer = loaded(server := _Server())
+    layer.setEditorWidgetSetup(
+        layer.fields().indexOf("score"),
+        QgsEditorWidgetSetup("ValueMap", {"map": [{"High": "1.5"}]}),
+    )
+    shown = _shown(dock)
+    _rename(layer, 1, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body["properties"]["name"] for *_, body in server.writes] == ["B"]
+    assert all("score" not in body["properties"] for *_, body in server.writes)
+    assert not _new(dock, shown, STALE)
+
+
 def test_a_local_time_skipped_by_daylight_saving_passes_the_file_check(
     loaded, monkeypatch
 ):
