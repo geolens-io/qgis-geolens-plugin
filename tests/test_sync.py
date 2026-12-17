@@ -176,10 +176,10 @@ def _rename(layer, gid, name):
     layer.changeAttributeValue(_fid(layer, gid), layer.fields().indexOf("name"), name)
 
 
-def _add(layer):
+def _add(layer, name="new"):
     feature = QgsFeature(layer.fields())
     feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(7, 7)))
-    feature.setAttribute("name", "new")
+    feature.setAttribute("name", name)
     assert layer.addFeature(feature)
 
 
@@ -331,6 +331,190 @@ def test_a_read_missing_a_saved_feature_deletes_nothing(loaded, monkeypatch):
     settle(dock)
     assert server.writes == []
     assert _new(dock, shown, STALE)
+
+
+def _read_gid_as(monkeypatch, wanted, change):
+    """Make the sync's read return `change` of the feature with gid `wanted`."""
+    _read_as(
+        monkeypatch,
+        lambda read: [
+            (fid, gid, change(f) if gid == wanted else f) for fid, gid, f in read
+        ],
+    )
+
+
+def _with(key, value):
+    return lambda f: {**f, "properties": {**f["properties"], key: value}}
+
+
+@pytest.mark.parametrize(
+    "key, older",
+    [("seen", "2023-12-31T09:00:00.000"), ("tags", {"a": 0})],
+    ids=["date", "json"],
+)
+def test_a_read_of_an_older_date_or_json_value_sends_nothing(
+    loaded, monkeypatch, key, older
+):
+    features = [
+        {**f, "properties": {**f["properties"], "tags": {"a": 1}}} for f in FEATURES
+    ]
+    monkeypatch.setitem(globals(), "FEATURES", features)
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _read_gid_as(monkeypatch, 1, _with(key, older))
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def _passes_the_file_check(loaded, monkeypatch, gid, geometry=None, properties=()):
+    """Load FEATURES with feature `gid` changed, and check that a sync of the
+    file as loaded sends nothing and one after renaming it sends the name."""
+    features = [dict(f) for f in FEATURES]
+    for f in features:
+        if f["id"] == gid:
+            f["properties"] = {**f["properties"], **dict(properties)}
+            f["geometry"] = geometry or f["geometry"]
+    monkeypatch.setitem(globals(), "FEATURES", features)
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    layer.rollBack()
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    # The commit rewrites the file.
+    layer.startEditing()
+    _rename(layer, gid, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body["properties"]["name"] for *_, body in server.writes] == ["B"]
+    assert not _new(dock, shown, STALE)
+
+
+@pytest.mark.parametrize(
+    "coordinates",
+    [
+        [10.5, 20.25, 4358.27],
+        [583960.0599999999, 4507523.123456789, 4608.0599999999995],
+        [-4100.123456789, 8200.987654321, -4100.37],
+    ],
+    ids=["elevation", "projected", "negative"],
+)
+def test_large_coordinates_pass_the_file_check(loaded, monkeypatch, coordinates):
+    geometry = {"type": "Point", "coordinates": coordinates}
+    _passes_the_file_check(loaded, monkeypatch, 2, geometry=geometry)
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"seen": "2024-01-02T10:11:12.9996"},
+        {"seen": "2024-01-02T10:11:59.9997+02:00"},
+        {"at": "23:59:59.9995"},
+    ],
+    ids=["datetime", "second-59", "time"],
+)
+def test_a_fraction_that_rounds_to_the_next_second_passes_the_file_check(
+    loaded, monkeypatch, properties
+):
+    _passes_the_file_check(loaded, monkeypatch, 1, properties=properties)
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [{"seen": "2024-01-02T10:00:00.878500"}, {"at": "10:00:00.878500"}],
+    ids=["datetime", "time"],
+)
+def test_a_half_millisecond_passes_the_file_check(loaded, monkeypatch, properties):
+    _passes_the_file_check(loaded, monkeypatch, 1, properties=properties)
+
+
+def test_a_local_time_skipped_by_daylight_saving_passes_the_file_check(
+    loaded, monkeypatch
+):
+    import time
+
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        _passes_the_file_check(
+            loaded, monkeypatch, 1, properties={"seen": "2024-03-10T02:30:00"}
+        )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _with("score", 1.5000005),
+        lambda f: {**f, "geometry": {"type": "Point", "coordinates": [1.0000005, 1]}},
+        lambda f: {**f, "geometry": {"type": "Point", "coordinates": [1.000000001, 1]}},
+    ],
+    ids=["number", "geometry", "geometry-1e-9"],
+)
+def test_a_read_off_by_less_than_a_millionth_sends_nothing(loaded, monkeypatch, change):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _read_gid_as(monkeypatch, 1, change)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def _first_new(change):
+    """A read change applying `change` to the read's first new feature."""
+
+    def apply(read):
+        i = next(i for i, (_fid, gid, _f) in enumerate(read) if gid is None)
+        fid, gid, feature = read[i]
+        return [*read[:i], (fid, gid, change(feature)), *read[i + 1 :]]
+
+    return apply
+
+
+@pytest.mark.parametrize(
+    "names, change",
+    [
+        (
+            ["new"],
+            lambda f: {**f, "geometry": {"type": "Point", "coordinates": [7.0, 8.0]}},
+        ),
+        # The file holds "new" twice and "other" once; the read, the reverse.
+        (["new", "new", "other"], _with("name", "other")),
+    ],
+    ids=["moved", "duplicated"],
+)
+def test_a_read_older_than_the_file_sends_no_new_features(
+    loaded, monkeypatch, names, change
+):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    for name in names:
+        _add(layer, name)
+    _read_as(monkeypatch, _first_new(change))
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert _new(dock, shown, STALE)
+
+
+def test_new_features_read_in_another_order_pass_the_file_check(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    _add(layer)
+    _add(layer, "other")
+    _read_as(monkeypatch, lambda read: read[::-1])
+    dock.sync_active_layer()
+    settle(dock)
+    assert sorted(body["properties"]["name"] for *_, body in server.writes) == [
+        "new",
+        "other",
+    ]
+    assert not _new(dock, shown, STALE)
 
 
 def test_a_filtered_layer_is_not_synchronized(loaded, monkeypatch):
