@@ -536,6 +536,10 @@
         <translation>Filtrez les entités, simplifiez, ou demandez à l'administrateur</translation>
     </message>
     <message>
+        <source>Filter the layer in GeoLens, or accept</source>
+        <translation>Filtrez la couche dans GeoLens, ou acceptez</translation>
+    </message>
+    <message>
         <source>Find out how to run your own GeoLens server.</source>
         <translation>Découvrez comment exécuter votre propre serveur GeoLens.</translation>
     </message>
@@ -1116,6 +1120,10 @@
         <translation>Enregistrer la clé API dans la base de données d'authentification de QGIS</translation>
     </message>
     <message>
+        <source>Save or discard the edits first, or accept</source>
+        <translation>Enregistrez ou annulez d'abord les modifications, ou acceptez</translation>
+    </message>
+    <message>
         <source>Saved GeoLens connections</source>
         <translation>Connexions GeoLens enregistrées</translation>
     </message>
@@ -1484,8 +1492,20 @@
         <translation>Cette couche a des modifications non synchronisées avec GeoLens.</translation>
     </message>
     <message>
+        <source>This layer has edits you haven't saved in QGIS. They are published too.</source>
+        <translation>Cette couche contient des modifications que vous n'avez pas enregistrées dans QGIS. Elles sont publiées aussi.</translation>
+    </message>
+    <message>
         <source>This layer is empty and will be skipped.</source>
         <translation>Cette couche est vide et sera ignorée.</translation>
+    </message>
+    <message>
+        <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
+        <translation>Cette couche n'est pas cochée sous Inclure dans la carte, elle est donc retirée de la carte. Son jeu de données et son partage dans GeoLens ne changent pas.</translation>
+    </message>
+    <message>
+        <source>This layer's filter isn't published. It was loaded from this GeoLens, so the map shows its whole dataset.</source>
+        <translation>Le filtre de cette couche n'est pas publié. Elle a été chargée depuis ce GeoLens, la carte affiche donc son jeu de données entier.</translation>
     </message>
     <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>
@@ -1612,6 +1632,10 @@
         <translation>fond de carte</translation>
     </message>
     <message>
+        <source>bold</source>
+        <translation>gras</translation>
+    </message>
+    <message>
         <source>brightness, contrast or gamma</source>
         <translation>luminosité, contraste ou gamma</translation>
     </message>
@@ -1702,6 +1726,10 @@
     <message>
         <source>invalid halo width, halo omitted</source>
         <translation>largeur de halo incorrecte, le halo sera omis</translation>
+    </message>
+    <message>
+        <source>italic</source>
+        <translation>italique</translation>
     </message>
     <message>
         <source>label {settings}</source>
@@ -1854,6 +1882,10 @@
     <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>la plage d’échelles est vide, donc QGIS n’affiche aucune étiquette et aucune ne sera publiée</translation>
+    </message>
+    <message>
+        <source>transparent pixel values</source>
+        <translation>valeurs de pixel transparentes</translation>
     </message>
     <message>
         <source>unchanged</source>

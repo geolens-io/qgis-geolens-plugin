@@ -24,6 +24,7 @@ INFO = "info"
 # A part of the map (view, basemap or bookmarks) edited in GeoLens that the
 # publish kept while applying the rest: information, never a stop.
 KEPT_PART = "A075"
+REMOVED_LAYER = "A059"
 
 FIX_CONNECTION = "connection"
 FIX_LAYER = "layer_properties"
@@ -385,6 +386,29 @@ def server_messages(
             )
         found.extend(rows)
     return found
+
+
+def explain_removals(rows: list[Message], left_out: dict[str, Any]) -> list[Message]:
+    """`rows` with the server's removal rows reworded for `left_out`, the
+    unticked layers by manifest key."""
+    return [
+        (
+            Message(
+                row.code,
+                row.severity,
+                tr(
+                    "This layer isn't ticked under Include in map, so it leaves the "
+                    "map. Its dataset and sharing in GeoLens stay as they are."
+                ),
+                layer=left_out[row.key].name(),
+                layer_id=left_out[row.key].id(),
+                key=row.key,
+            )
+            if row.code == REMOVED_LAYER and row.key in left_out
+            else row
+        )
+        for row in rows
+    ]
 
 
 def compare(response: dict[str, Any]) -> dict[str, str]:

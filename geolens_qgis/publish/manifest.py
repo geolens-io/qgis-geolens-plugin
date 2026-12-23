@@ -435,8 +435,12 @@ def _basemap_candidates(layer) -> list[str]:
         layer.providerType(), layer.source()
     )
     found = []
-    for url in (parts.get("styleUrl"), parts.get("url")):
-        parsed = urlparse(str(url or ""))
+    urls = [str(parts[k]) for k in ("styleUrl", "url") if parts.get(k)]
+    if len({(urlparse(url).hostname or "").lower() for url in urls}) > 1:
+        # Another server's tiles in a known style are not that basemap.
+        return []
+    for url in urls:
+        parsed = urlparse(url)
         host, path = (parsed.hostname or "").lower(), parsed.path.lower()
         if host == "tiles.openfreemap.org" and path.startswith("/styles/"):
             name = path[len("/styles/") :].strip("/")

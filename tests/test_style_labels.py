@@ -142,6 +142,18 @@ def test_a_quoted_field_expression_labels_with_the_field():
     assert label_losses(losses) == []
 
 
+@pytest.mark.parametrize("quoted", [True, False])
+def test_a_field_name_with_outer_spaces_labels_with_the_field(quoted):
+    layer = make_layer()
+    assert layer.startEditing()
+    assert layer.renameAttribute(layer.fields().indexOf("name"), " name ")
+    assert layer.commitChanges()
+    field = '" name "' if quoted else " name "
+    entry, losses = convert(labelled(layer, settings(field=field, isExpression=quoted)))
+    assert entry["label_config"]["column"] == " name "
+    assert label_losses(losses) == []
+
+
 def test_expression_labels_publish_no_labels_and_say_so():
     layer = labelled(
         make_layer(), settings(field="upper(\"name\") || '!'", isExpression=True)
@@ -211,6 +223,18 @@ def test_settings_geolens_cant_draw_are_listed_in_one_loss():
             "data-defined properties",
         }
     ]
+
+
+@pytest.mark.parametrize("style", ["bold", "italic"])
+def test_bold_and_italic_labels_are_reported(style):
+    label_settings = settings()
+    text_format = label_settings.format()
+    font = text_format.font()
+    getattr(font, f"set{style.title()}")(True)
+    text_format.setFont(font)
+    label_settings.setFormat(text_format)
+    _, losses = convert(labelled(make_layer(), label_settings))
+    assert [item["detail"] for item in label_losses(losses)] == [f"label {style}"]
 
 
 def test_a_label_size_in_map_units_is_kept_as_pixels_and_said():

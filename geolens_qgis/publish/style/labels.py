@@ -31,8 +31,9 @@ _ALONG_LINE = {"Line", "Curved", "PerimeterCurved"}
 
 def _column(layer, settings) -> str | None:
     """The field the labels show, or None when they show an expression."""
-    name = (settings.fieldName or "").strip()
+    name = settings.fieldName or ""
     if settings.isExpression:
+        name = name.strip()
         if len(name) > 1 and name[0] == name[-1] == '"':
             name = name[1:-1].replace('""', '"')
         else:
@@ -134,6 +135,11 @@ def _placement(settings, geometry: str, config: dict, dropped: list) -> None:
 
 
 def _dropped_format(text_format, settings, dropped: list) -> None:
+    font = text_format.font()
+    if font.bold() or text_format.forcedBold():
+        dropped.append(tr("bold"))
+    if font.italic() or text_format.forcedItalic():
+        dropped.append(tr("italic"))
     if text_format.background().enabled():
         dropped.append(tr("background"))
     if text_format.shadow().enabled():

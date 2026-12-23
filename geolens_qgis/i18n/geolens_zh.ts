@@ -536,6 +536,10 @@
         <translation>筛选要素、简化，或联系管理员</translation>
     </message>
     <message>
+        <source>Filter the layer in GeoLens, or accept</source>
+        <translation>在 GeoLens 中过滤该图层，或接受</translation>
+    </message>
+    <message>
         <source>Find out how to run your own GeoLens server.</source>
         <translation>了解如何运行自己的 GeoLens 服务器。</translation>
     </message>
@@ -1116,6 +1120,10 @@
         <translation>将 API 密钥保存到 QGIS 认证数据库</translation>
     </message>
     <message>
+        <source>Save or discard the edits first, or accept</source>
+        <translation>请先保存或放弃编辑，或接受</translation>
+    </message>
+    <message>
         <source>Saved GeoLens connections</source>
         <translation>已保存的 GeoLens 连接</translation>
     </message>
@@ -1484,8 +1492,20 @@
         <translation>此图层有尚未同步到 GeoLens 的编辑。</translation>
     </message>
     <message>
+        <source>This layer has edits you haven't saved in QGIS. They are published too.</source>
+        <translation>此图层包含尚未在 QGIS 中保存的编辑，这些编辑也会发布。</translation>
+    </message>
+    <message>
         <source>This layer is empty and will be skipped.</source>
         <translation>此图层为空，将被跳过。</translation>
+    </message>
+    <message>
+        <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
+        <translation>此图层未在“包含在地图中”下勾选，因此会从地图中移除。它在 GeoLens 中的数据集和共享设置保持不变。</translation>
+    </message>
+    <message>
+        <source>This layer's filter isn't published. It was loaded from this GeoLens, so the map shows its whole dataset.</source>
+        <translation>此图层的过滤条件不会发布。它是从此 GeoLens 加载的，因此地图会显示其整个数据集。</translation>
     </message>
     <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>
@@ -1612,6 +1632,10 @@
         <translation>底图</translation>
     </message>
     <message>
+        <source>bold</source>
+        <translation>粗体</translation>
+    </message>
+    <message>
         <source>brightness, contrast or gamma</source>
         <translation>亮度、对比度或伽马值</translation>
     </message>
@@ -1702,6 +1726,10 @@
     <message>
         <source>invalid halo width, halo omitted</source>
         <translation>光晕宽度无效，将省略光晕</translation>
+    </message>
+    <message>
+        <source>italic</source>
+        <translation>斜体</translation>
     </message>
     <message>
         <source>label {settings}</source>
@@ -1854,6 +1882,10 @@
     <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>标注的比例尺范围为空，QGIS 不显示标注，也不会发布标注</translation>
+    </message>
+    <message>
+        <source>transparent pixel values</source>
+        <translation>透明像元值</translation>
     </message>
     <message>
         <source>unchanged</source>

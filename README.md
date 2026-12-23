@@ -66,8 +66,10 @@ GeoLens writes are per-feature and are not transactional. The plugin reports par
 
 1. Open **Web → GeoLens → Share as Web Map…** and choose a saved connection. To publish layers without a map, select them in the Layers panel and choose **Share as Web Layer…** instead.
 2. Under **General**, enter a name and choose a sharing level. **Private (owner and administrators)** can be widened to groups you pick.
-3. Under **Configuration**, choose the layers to include. You can publish only a layer's selected features. A layer with a filter publishes only the features that match it.
-4. Click **Analyze**. It lists what will be published, what GeoLens can't keep and anything you have to fix first. It can upload files temporarily to check them, but it changes nothing you have published. If you change the layers afterwards, the plugin asks you to run Analyze again.
+3. Under **Configuration**, choose the layers to include. A layer you untick isn't uploaded and its name isn't sent. If you published it before, it leaves the map, and its dataset and sharing in GeoLens stay as they are. You can publish only a layer's selected features. A layer with a filter publishes only the features that match it, except a layer you added from the same GeoLens server: the map shows its whole dataset, and Analyze warns you.
+4. Click **Analyze**. It lists what will be published, what GeoLens can't keep and anything you have to fix first. It can upload files temporarily to check them, but it changes nothing you have published. Edits you haven't saved in QGIS are published too, and Analyze points them out.
+
+   The plugin asks you to run Analyze again if you then change which layers are included, or an included layer's name, data source, features, selection, filter, style, opacity, order, group, visibility or scale range, or if you change the basemap. It doesn't notice changes made outside QGIS, such as another program editing the source file or database.
 5. Click **Publish** and follow the progress in **GeoLens Jobs**. The result has a link to the map.
 6. Save the QGIS project. It holds the links to the map and datasets, and publishing again from it updates them instead of making new ones.
 
@@ -77,12 +79,12 @@ Before a publish replaces anything, a warning names the items. **Compare** lists
 
 - Vector layers and tables from any source QGIS can read are copied to GeoLens. Tables aren't shown on the map. Layers you added from the same GeoLens server aren't uploaded again. The map uses their existing dataset.
 - Vector styles: single symbol, categorized, graduated, rule-based, heatmap, point cluster and 2.5D. Any other renderer is published as a single symbol.
-- Labels that show one field, with their font size, colour, halo and scale range. Expression, rule-based and heatmap labels aren't published.
+- Labels that show one field, with their font size, colour, halo and scale range. Expression, rule-based and heatmap labels aren't published. Labels use GeoLens's own font, and Analyze doesn't mention the change of font family.
 - Layer order, visibility and opacity. Each top-level group becomes a folder, and groups inside it are folded into that folder.
 - GeoTIFF rasters whose data is all in one file, drawn in GeoLens's default raster style. Other raster formats, and GeoTIFFs with sidecar files, are skipped.
 - The basemap, when the server offers the same one. Other tile and web service layers are skipped.
 
-Analyze reports each setting it has to simplify and each layer it skips.
+Analyze lists each layer it skips and the style settings it knows GeoLens can't keep. Check the published map for smaller differences.
 
 ### Limits
 

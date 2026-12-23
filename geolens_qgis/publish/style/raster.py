@@ -44,13 +44,25 @@ def _file_palette(layer, renderer) -> bool:
 
 def _stretched(layer, renderer) -> bool:
     """Whether QGIS stretches bands that GeoLens draws 0 to the type's maximum."""
-    band = renderer.redBand()
-    if band < 1 or enum_name(layer.dataProvider().dataType(band)) not in _WIDE_INTEGERS:
-        return False
-    enhancement = renderer.redContrastEnhancement()
-    return enhancement is not None and (
-        enhancement.contrastEnhancementAlgorithm()
-        != QgsContrastEnhancement.ContrastEnhancementAlgorithm.NoEnhancement
+    plain = QgsContrastEnhancement.ContrastEnhancementAlgorithm.NoEnhancement
+    return any(
+        band > 0
+        and enhancement is not None
+        and enum_name(layer.dataProvider().dataType(band)) in _WIDE_INTEGERS
+        and enhancement.contrastEnhancementAlgorithm() != plain
+        for band, enhancement in (
+            (renderer.redBand(), renderer.redContrastEnhancement()),
+            (renderer.greenBand(), renderer.greenContrastEnhancement()),
+            (renderer.blueBand(), renderer.blueContrastEnhancement()),
+        )
+    )
+
+
+def _transparent_values(renderer) -> bool:
+    values = renderer.rasterTransparency() if renderer is not None else None
+    return values is not None and bool(
+        values.transparentSingleValuePixelList()
+        or values.transparentThreeValuePixelList()
     )
 
 
@@ -98,5 +110,7 @@ def raster_losses(layer, losses: LossLog) -> None:
         or hue.colorizeOn()
     ):
         dropped.append(tr("saturation or colourize"))
+    if _transparent_values(renderer):
+        dropped.append(tr("transparent pixel values"))
     if dropped:
         losses.add("raster_style", "renderer", ", ".join(dropped))

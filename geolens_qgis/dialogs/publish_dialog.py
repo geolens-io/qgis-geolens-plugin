@@ -733,13 +733,10 @@ class PublishDialog(QDialog):
         self.selected_only: dict[str, QCheckBox] = {}
         self.in_map: dict[str, QCheckBox] = {}
         for row, layer in enumerate(self.layers):
-            name_item = QTableWidgetItem(layer.name())
+            name_item = QTableWidgetItem()
             name_item.setData(Qt.ItemDataRole.UserRole, layer.id())
             self.layers_table.setItem(row, 0, name_item)
             selected = QCheckBox()
-            selected.setAccessibleName(
-                tr("Selected features only: {layer}").format(layer=layer.name())
-            )
             has_selection = (
                 hasattr(layer, "selectedFeatureCount")
                 and layer.selectedFeatureCount() > 0
@@ -751,16 +748,12 @@ class PublishDialog(QDialog):
             include = QCheckBox()
             include.setChecked(self.mode == "map")
             include.setEnabled(self.mode == "map")
-            include.setAccessibleName(
-                tr("Include in map: {layer}").format(layer=layer.name())
-            )
             self.layers_table.setCellWidget(row, 2, include)
             self.in_map[layer.id()] = include
             include.toggled.connect(self._layers_changed)
-            layer.styleChanged.connect(self._layers_changed)
-            if isinstance(layer, QgsVectorLayer):
-                layer.selectionChanged.connect(self._selection_changed)
-                layer.subsetStringChanged.connect(self._source_changed)
+            self._show_layer_name(row, layer.name())
+            for signal, slot in self._layer_signals(layer):
+                signal.connect(slot)
         layout.addWidget(self.layers_table, 1)
         form = QFormLayout()
         self.editing_label = QLabel(tr("Unknown until connected."))
@@ -778,6 +771,36 @@ class PublishDialog(QDialog):
         form.addRow(styling_label, self.styling_combo)
         layout.addLayout(form)
         return page
+
+    def _show_layer_name(self, row, name):
+        self.layers_table.item(row, 0).setText(name)
+        for column, text in (
+            (1, tr("Selected features only: {layer}")),
+            (2, tr("Include in map: {layer}")),
+        ):
+            box = self.layers_table.cellWidget(row, column)
+            box.setAccessibleName(text.format(layer=name))
+
+    def _layer_signals(self, layer):
+        """The signals that say `layer` no longer is what Analyze read, and the
+        slot for each."""
+        found = [
+            (layer.styleChanged, self._layers_changed),
+            (layer.nameChanged, self._name_changed),
+        ]
+        if isinstance(layer, QgsVectorLayer) or not layer.customProperty(
+            "geolens/dataset_id"
+        ):
+            # A GeoLens tile layer gets a new source whenever its token renews.
+            found.append((layer.dataSourceChanged, self._source_changed))
+        if isinstance(layer, QgsVectorLayer):
+            found += [
+                (layer.selectionChanged, self._selection_changed),
+                (layer.subsetStringChanged, self._source_changed),
+                (layer.layerModified, self._source_changed),
+                (layer.afterCommitChanges, self._source_changed),
+            ]
+        return found
 
     def _build_content(self):
         page = QWidget()
@@ -819,6 +842,13 @@ class PublishDialog(QDialog):
     def _project_layers(self):
         root = self.project.layerTreeRoot()
         return [node.layer() for node in root.findLayers() if node.layer()]
+
+    def _included(self) -> list:
+        """The layers to share: in a map, only the ones ticked under Include in
+        map. Nothing about any other layer may reach the server."""
+        if self.mode != "map":
+            return list(self.layers)
+        return [layer for layer in self.layers if self.in_map[layer.id()].isChecked()]
 
     def _default_name(self):
         if self.mode == "layer" and len(self.layers) == 1:
@@ -1013,7 +1043,20 @@ class PublishDialog(QDialog):
         if box is not None and box.isChecked():
             self._source_changed()
 
+    @pyqtSlot()
+    def _name_changed(self):
+        layer = self.sender()
+        for row in range(self.layers_table.rowCount()):
+            item = self.layers_table.item(row, 0)
+            if item.data(Qt.ItemDataRole.UserRole) == layer.id():
+                self._show_layer_name(row, layer.name())
+        self._source_changed()
+
+    @pyqtSlot()
     def _source_changed(self):
+        box = self.in_map.get(self.sender().id())
+        if self.mode == "map" and (box is None or not box.isChecked()):
+            return
         warn = (
             self.analyzed
             and not self.busy
@@ -1237,7 +1280,7 @@ class PublishDialog(QDialog):
         mode = self.mode
         entry = identity.map_entry(self.project, saved.url)
         layer_entries = [
-            identity.layer_entry(layer, saved.url) for layer in self.layers
+            identity.layer_entry(layer, saved.url) for layer in self._included()
         ]
 
         def read():
@@ -1296,7 +1339,7 @@ class PublishDialog(QDialog):
         if any(row.code in ("A080", "A001") for row in rows):
             self._show_messages(rows)
             return
-        layers = list(self.layers)
+        layers = self._included()
         selected = [lid for lid, box in self.selected_only.items() if box.isChecked()]
         plan = plan_export(layers, saved.url, selected)
         upload = document.get("upload") or {}
@@ -1332,7 +1375,11 @@ class PublishDialog(QDialog):
             return
         if task.error:
             rows.append(analyze.Message("A099", analyze.ERROR, task.error))
-        rows += analyze.issue_messages(result.issues)
+        # A layer can be unticked while the export runs.
+        included = self._included()
+        included_ids = {layer.id() for layer in included}
+        issues = [i for i in result.issues if i.layer_id in included_ids]
+        rows += analyze.issue_messages(issues)
         exported = {item.layer_id: item for item in result.exported}
         references = {ref.layer_id: ref for ref in result.references}
         as_new = bool(publish and publish.get("as_new"))
@@ -1342,6 +1389,7 @@ class PublishDialog(QDialog):
             fresh = publish.setdefault("keys", {})
         else:
             fresh = self._fresh_keys.setdefault(saved.url, {})
+        # Every layer, so a copy never takes the key of a layer left out.
         keys, copies = identity.assign_keys(
             self.layers, saved.url, fresh, ignore_stored=as_new
         )
@@ -1353,7 +1401,7 @@ class PublishDialog(QDialog):
         }
         choices = []
         visible = self._tree_visibility()
-        for layer in self.layers:
+        for layer in included:
             entry = identity.layer_entry(layer, saved.url)
             reference = references.get(layer.id())
             item = exported.get(layer.id())
@@ -1369,7 +1417,7 @@ class PublishDialog(QDialog):
                     and not as_new
                     and layer.id() not in copies
                     and reference is None,
-                    in_map=self.in_map[layer.id()].isChecked(),
+                    in_map=self.mode == "map",
                     visible=visible.get(layer.id(), True),
                 )
             )
@@ -1384,6 +1432,34 @@ class PublishDialog(QDialog):
                         ),
                         layer=layer.name(),
                         layer_id=layer.id(),
+                    )
+                )
+            if item is not None and item.kind != RASTER and layer.isModified():
+                rows.append(
+                    analyze.Message(
+                        "A035",
+                        analyze.WARNING,
+                        tr(
+                            "This layer has edits you haven't saved in QGIS. They "
+                            "are published too."
+                        ),
+                        layer=layer.name(),
+                        layer_id=layer.id(),
+                        fix=tr("Save or discard the edits first, or accept"),
+                    )
+                )
+            if reference and isinstance(layer, QgsVectorLayer) and layer.subsetString():
+                rows.append(
+                    analyze.Message(
+                        "A035",
+                        analyze.WARNING,
+                        tr(
+                            "This layer's filter isn't published. It was loaded "
+                            "from this GeoLens, so the map shows its whole dataset."
+                        ),
+                        layer=layer.name(),
+                        layer_id=layer.id(),
+                        fix=tr("Filter the layer in GeoLens, or accept"),
                     )
                 )
             if reference and reference.editable and self.dock is not None:
@@ -1498,7 +1574,8 @@ class PublishDialog(QDialog):
         if self.mode == "map":
             stored_map = identity.map_entry(self.project, saved.url)
             if not as_new:
-                new_map = not stored_map.get("map_id")
+                # GeoLens creates a map again when the linked one was deleted.
+                new_map = not stored_map.get("map_id") or self._map_state is None
                 basemap_before = stored_map.get("basemap")
                 map_key = stored_map.get("manifest_key")
                 # Levels nobody would mistake for a change made in GeoLens.
@@ -1541,7 +1618,7 @@ class PublishDialog(QDialog):
                 Skipped(
                     issue.layer_id, issue.layer_name, issue.loss_kind, issue.loss_detail
                 )
-                for issue in result.issues
+                for issue in issues
                 if issue.loss_kind
             ],
             new_map=new_map,
@@ -1598,7 +1675,7 @@ class PublishDialog(QDialog):
                 self.connection.client,
                 self.mode,
                 identity.map_entry(self.project, saved.url),
-                [identity.layer_entry(layer, saved.url) for layer in self.layers],
+                [identity.layer_entry(layer, saved.url) for layer in included],
                 specs,
                 (
                     (
@@ -1629,6 +1706,11 @@ class PublishDialog(QDialog):
             abort=getattr(self.connection.transport, "abort", None),
         )
         generation = self._generation
+        left_out = {
+            keys[layer.id()]: layer
+            for layer in self.layers
+            if layer.id() not in included_ids
+        }
 
         def finished(*_):
             self._tasks.remove(task)
@@ -1651,7 +1733,11 @@ class PublishDialog(QDialog):
             if task.response is not None:
                 response = task.response
                 self._finish(
-                    rows + analyze.server_messages(response, result_draft.names),
+                    rows
+                    + analyze.explain_removals(
+                        analyze.server_messages(response, result_draft.names),
+                        left_out,
+                    ),
                     choices,
                     map_key,
                     analyze.compare(response),
@@ -1733,7 +1819,7 @@ class PublishDialog(QDialog):
     def overwrite_info(self, saved) -> compare.Overwrite | None:
         """What a publish to `saved` would replace, or None when nothing."""
         published = []
-        for layer in self.layers:
+        for layer in self._included():
             entry = identity.layer_entry(layer, saved.url)
             if (
                 entry.get("dataset_id")
@@ -1959,9 +2045,18 @@ class PublishDialog(QDialog):
         visible = self._tree_visibility()
         placement = folders(self.project)
         rank = draw_rank(self.project)
-        included = (lid for lid, box in self.in_map.items() if box.isChecked())
+        included = [layer.id() for layer in self._included()]
+        # QGIS has no signal for a layer's scale range.
+        scales = {
+            layer.id(): (
+                layer.hasScaleBasedVisibility(),
+                layer.minimumScale(),
+                layer.maximumScale(),
+            )
+            for layer in self.layers
+        }
         layers = tuple(
-            (lid, visible.get(lid, True), placement.get(lid))
+            (lid, visible.get(lid, True), placement.get(lid), scales.get(lid))
             for lid in sorted(included, key=lambda lid: rank.get(lid, len(rank)))
         )
         # The project can gain a basemap after the dialog lists its layers.
@@ -2204,10 +2299,8 @@ class PublishDialog(QDialog):
             pass
         for layer in self.layers:
             try:
-                layer.styleChanged.disconnect(self._layers_changed)
-                if isinstance(layer, QgsVectorLayer):
-                    layer.selectionChanged.disconnect(self._selection_changed)
-                    layer.subsetStringChanged.disconnect(self._source_changed)
+                for signal, slot in self._layer_signals(layer):
+                    signal.disconnect(slot)
             except (TypeError, RuntimeError):
                 pass
         # A closed dialog's layers may be deleted; its publishes show in the dock.

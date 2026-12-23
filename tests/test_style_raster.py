@@ -4,7 +4,11 @@ import pytest
 
 pytest.importorskip("pytest_qgis")
 
-from qgis.core import QgsSingleBandGrayRenderer  # noqa: E402
+from qgis.core import (  # noqa: E402
+    QgsContrastEnhancement,
+    QgsRasterTransparency,
+    QgsSingleBandGrayRenderer,
+)
 from test_manifest_map import geotiff  # noqa: E402
 
 from geolens_qgis.publish.style.loss import LossLog  # noqa: E402
@@ -33,3 +37,35 @@ def test_band_one_in_grey_warns_only_when_geolens_draws_rgb(
                 "detail": "band 1 in grey",
             }
         ]
+
+
+def details(layer):
+    losses = LossLog("layers[0].style")
+    raster_losses(layer, losses)
+    return [item["detail"] for item in losses.items]
+
+
+@pytest.mark.parametrize("band", ["Red", "Green", "Blue"])
+def test_a_stretch_on_any_one_band_is_reported(real_qgis, qgis_app, tmp_path, band):
+    layer = geotiff(tmp_path / "wide.tif", bands=3, data_type="UInt16")
+    renderer = layer.renderer()
+    for name in ("Red", "Green", "Blue"):
+        getattr(renderer, f"set{name}ContrastEnhancement")(None)
+    assert details(layer) == []
+    stretch = QgsContrastEnhancement(layer.dataProvider().dataType(1))
+    stretch.setContrastEnhancementAlgorithm(
+        QgsContrastEnhancement.ContrastEnhancementAlgorithm.StretchToMinimumMaximum
+    )
+    getattr(renderer, f"set{band}ContrastEnhancement")(stretch)
+    assert details(layer) == [
+        "contrast stretch (GeoLens draws 0 to the type's maximum)"
+    ]
+
+
+def test_transparent_pixel_values_are_reported(real_qgis, qgis_app, tmp_path):
+    layer = geotiff(tmp_path / "scan.tif")
+    before = details(layer)
+    values = QgsRasterTransparency()
+    values.initializeTransparentPixelList(40)
+    layer.renderer().setRasterTransparency(values)
+    assert details(layer) == [*before, "transparent pixel values"]

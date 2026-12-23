@@ -536,6 +536,10 @@
         <translation>Filtre entidades, simplifique o pregunte al administrador</translation>
     </message>
     <message>
+        <source>Filter the layer in GeoLens, or accept</source>
+        <translation>Filtre la capa en GeoLens o acéptelo</translation>
+    </message>
+    <message>
         <source>Find out how to run your own GeoLens server.</source>
         <translation>Descubra cómo ejecutar su propio servidor GeoLens.</translation>
     </message>
@@ -1116,6 +1120,10 @@
         <translation>Guardar la clave de API en la base de datos de autenticación de QGIS</translation>
     </message>
     <message>
+        <source>Save or discard the edits first, or accept</source>
+        <translation>Guarde o descarte antes las ediciones, o acéptelo</translation>
+    </message>
+    <message>
         <source>Saved GeoLens connections</source>
         <translation>Conexiones de GeoLens guardadas</translation>
     </message>
@@ -1484,8 +1492,20 @@
         <translation>Esta capa tiene ediciones que no se han sincronizado con GeoLens.</translation>
     </message>
     <message>
+        <source>This layer has edits you haven't saved in QGIS. They are published too.</source>
+        <translation>Esta capa tiene ediciones que no ha guardado en QGIS. También se publican.</translation>
+    </message>
+    <message>
         <source>This layer is empty and will be skipped.</source>
         <translation>Esta capa está vacía y se omitirá.</translation>
+    </message>
+    <message>
+        <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
+        <translation>Esta capa no está marcada en Incluir en el mapa, así que deja de estar en el mapa. Su conjunto de datos y su uso compartido en GeoLens no cambian.</translation>
+    </message>
+    <message>
+        <source>This layer's filter isn't published. It was loaded from this GeoLens, so the map shows its whole dataset.</source>
+        <translation>El filtro de esta capa no se publica. La capa se cargó desde este GeoLens, así que el mapa muestra todo su conjunto de datos.</translation>
     </message>
     <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>
@@ -1612,6 +1632,10 @@
         <translation>mapa base</translation>
     </message>
     <message>
+        <source>bold</source>
+        <translation>negrita</translation>
+    </message>
+    <message>
         <source>brightness, contrast or gamma</source>
         <translation>brillo, contraste o gamma</translation>
     </message>
@@ -1702,6 +1726,10 @@
     <message>
         <source>invalid halo width, halo omitted</source>
         <translation>el ancho del halo no es válido y se omitirá el halo</translation>
+    </message>
+    <message>
+        <source>italic</source>
+        <translation>cursiva</translation>
     </message>
     <message>
         <source>label {settings}</source>
@@ -1854,6 +1882,10 @@
     <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>el intervalo de escalas está vacío, por lo que QGIS no muestra etiquetas y no se publicará ninguna</translation>
+    </message>
+    <message>
+        <source>transparent pixel values</source>
+        <translation>valores de píxel transparentes</translation>
     </message>
     <message>
         <source>unchanged</source>

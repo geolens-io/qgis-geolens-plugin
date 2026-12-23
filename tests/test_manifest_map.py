@@ -334,6 +334,15 @@ def test_a_vector_tile_basemap_matches_by_its_style():
     assert entry["basemap_style"] == "openfreemap-positron"
 
 
+def test_custom_tiles_in_a_known_style_are_not_that_basemap():
+    parks = add(vector("parks"))
+    tiles = "&url=https://tiles.example.org/%7Bz%7D/%7Bx%7D/%7By%7D.pbf"
+    add(QgsVectorTileLayer(POSITRON + tiles, "Our tiles"))
+    entry, _ = build([parks], basemaps=["openfreemap-positron"])
+    assert "basemap_style" not in entry
+    assert [item["kind"] for item in losses(entry)] == ["basemap"]
+
+
 def test_an_existing_map_gets_the_basemap_only_once_it_changes_in_qgis():
     parks = add(vector("parks"))
     add(QgsRasterLayer(OSM, "OpenStreetMap", "wms"))

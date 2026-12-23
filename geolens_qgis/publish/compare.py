@@ -13,8 +13,9 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from .analyze import REMOVED_LAYER
+
 EDITED_SINCE_PUBLISH = "A053"
-REMOVED_LAYER = "A059"
 
 ADDED = "added"
 REMOVED = "removed"
