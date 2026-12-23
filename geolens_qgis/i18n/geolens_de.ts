@@ -1060,6 +1060,10 @@
         <translation>Die Verbindung {name} entfernen? Ein von ihr verwendeter API-Schlüssel bleibt in der QGIS-Authentifizierungsdatenbank.</translation>
     </message>
     <message>
+        <source>Remove the join, or accept</source>
+        <translation>Entfernen Sie die Verknüpfung oder akzeptieren Sie es</translation>
+    </message>
+    <message>
         <source>Remove the selected connection</source>
         <translation>Die gewählte Verbindung entfernen</translation>
     </message>
@@ -1342,6 +1346,10 @@
     <message>
         <source>The exported file is larger than the server accepts.</source>
         <translation>Die exportierte Datei ist größer, als der Server annimmt.</translation>
+    </message>
+    <message>
+        <source>The fields joined from "{table}" and their values will be published with this layer. Removing the join leaves them out.</source>
+        <translation>Die aus „{table}“ verknüpften Felder und ihre Werte werden mit diesem Layer veröffentlicht. Wenn Sie die Verknüpfung entfernen, werden sie weggelassen.</translation>
     </message>
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>

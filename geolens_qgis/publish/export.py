@@ -307,6 +307,26 @@ class _Job:
     fids: list[int] | None = None
 
 
+def joined_layers(layer) -> dict[str, object]:
+    """The layers `layer` gets fields from through joins, by id. A joined
+    layer's own joins count too, since their fields come along."""
+    found: dict[str, object] = {}
+
+    def visit(source, index):
+        fields = source.fields()
+        if fields.fieldOrigin(index) != Qgis.FieldOrigin.Join:
+            return
+        join, joined_index = source.joinBuffer().joinForFieldIndex(index, fields)
+        joined = join.joinLayer() if join is not None else None
+        if joined is not None:
+            found[joined.id()] = joined
+            visit(joined, joined_index)
+
+    for index in range(layer.fields().count()):
+        visit(layer, index)
+    return found
+
+
 def _snapshot(planned: PlannedLayer) -> _Job | Issue:
     """Copy what the worker needs, or report why a raster no longer qualifies."""
     layer = planned.layer

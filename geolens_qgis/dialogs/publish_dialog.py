@@ -50,7 +50,7 @@ from ..connections import current_connection_name, saved_connections
 from ..i18n import tr
 from ..publish import analyze, compare, identity, thumbnail
 from ..publish import run as publish_run
-from ..publish.export import RASTER, TABLE, ExportTask, plan_export
+from ..publish.export import RASTER, TABLE, ExportTask, joined_layers, plan_export
 from ..publish.manifest import (
     LEVEL_RANK,
     LayerChoice,
@@ -67,6 +67,7 @@ from ..publish.manifest import (
     set_public_fallback,
     set_sharing,
 )
+from ..publish.metadata import dataset_metadata
 from .jobs_dock import RUNNING, JobsDock, Run
 from .result_card import ResultCard, card_for
 
@@ -549,6 +550,7 @@ class PublishDialog(QDialog):
         self._layer_edits = 0
         self._analyze_edits = 0
         self._analyzed_layout: tuple = ()
+        self._analyzed_details: tuple = ()
         # The keys the project linked to GeoLens when Analyze built its draft.
         self._analyzed_keys: tuple | None = None
         self._analyzed_selection: tuple | None = None
@@ -566,7 +568,8 @@ class PublishDialog(QDialog):
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
         self._tasks: list[QgsTask] = []
-        self._pending_check = None
+        # The next step, waiting for QGIS to clear the finished task.
+        self._pending_step = None
         self._export_folder: Path | None = None
         self._generation = 0
         # The Name Analyze submitted, which Content lists even if the field changes.
@@ -1118,7 +1121,14 @@ class PublishDialog(QDialog):
     def _source_changed(self):
         box = self.in_map.get(self.sender().id())
         if self.mode == "map" and (box is None or not box.isChecked()):
-            return
+            # The values of a table joined to an included layer go with it.
+            changed = self.sender().id()
+            if not any(
+                changed in joined_layers(layer)
+                for layer in self._included()
+                if isinstance(layer, QgsVectorLayer)
+            ):
+                return
         warn = (
             self.analyzed
             and not self.busy
@@ -1222,24 +1232,15 @@ class PublishDialog(QDialog):
                 return
 
             if defer and exception is None:
-                # QGIS can leave the export queued indefinitely if it is
-                # submitted while the manager is finishing the connection check.
-                pending = (done, publishing)
-                self._pending_check = pending
 
                 def resume():
-                    if self._pending_check is not pending:
-                        return
-                    self._pending_check = None
-                    if generation != self._generation:
-                        return
                     self._set_busy(False)
                     try:
                         done(value[0])
                     except Exception as error:  # broad: Qt slots must not raise
                         report(error)
 
-                QTimer.singleShot(0, resume)
+                self._after_task(resume, publishing)
                 return
             self._set_busy(False)
             if exception is None:
@@ -1256,11 +1257,30 @@ class PublishDialog(QDialog):
             self._track(task, publishing=publishing)
         QgsApplication.taskManager().addTask(task)
 
+    def _after_task(self, resume, publishing):
+        """Run `resume`, which starts the next step, once QGIS is done with the
+        task that just finished. QGIS can drop a task added from another one's
+        finish handler. An export is removed if the dialog moves on instead."""
+        generation = self._generation
+        pending = (resume, publishing)
+        self._pending_step = pending
+
+        def later():
+            if self._pending_step is not pending:
+                return
+            self._pending_step = None
+            if generation != self._generation:
+                self._remove_export()
+                return
+            resume()
+
+        QTimer.singleShot(0, later)
+
     @property
     def busy(self) -> bool:
         return (
             bool(self._tasks)
-            or self._pending_check is not None
+            or self._pending_step is not None
             or self._publish_task is not None
             or self._thumbnail_job is not None
         )
@@ -1302,9 +1322,10 @@ class PublishDialog(QDialog):
         )
 
     def cancel_analyze(self):
-        if self._pending_check is not None:
-            _, publishing = self._pending_check
-            self._pending_check = None
+        if self._pending_step is not None:
+            _, publishing = self._pending_step
+            self._pending_step = None
+            self._remove_export()
             self._export_cancelled(publishing)
         for task in self._tasks:
             task.cancel()
@@ -1330,6 +1351,7 @@ class PublishDialog(QDialog):
             self.analyzed = False
             self._analyze_edits = self._layer_edits
             self._analyzed_layout = self._map_layout()
+            self._analyzed_details = self._layer_details()
         saved = self._saved()
         if saved is None or self.connection is None:
             self._show_messages(
@@ -1426,7 +1448,16 @@ class PublishDialog(QDialog):
             if generation != self._generation:
                 shutil.rmtree(task.folder, ignore_errors=True)
                 return
-            self._exported(saved, document, rows, plan, task, publish)
+            if task.isCanceled():
+                self._remove_export()
+                self._export_cancelled(publish is not None)
+                return
+            # QGIS deletes the task before the next step runs.
+            result, error = task.result, task.error
+            self._after_task(
+                lambda: self._exported(saved, document, rows, result, error, publish),
+                publish is not None,
+            )
 
         task.taskCompleted.connect(finished)
         task.taskTerminated.connect(finished)
@@ -1435,20 +1466,19 @@ class PublishDialog(QDialog):
         self._track(task, publishing=publish is not None)
         QgsApplication.taskManager().addTask(task)
 
-    def _exported(self, saved, document, rows, plan, task, publish=None):
-        result = task.result
-        if task.isCanceled():
-            self._remove_export()
-            self._export_cancelled(publish is not None)
-            return
-        if task.error:
-            rows.append(analyze.Message("A099", analyze.ERROR, task.error))
+    def _exported(self, saved, document, rows, result, error, publish=None):
+        if error:
+            rows.append(analyze.Message("A099", analyze.ERROR, error))
         # A layer can be unticked while the export runs.
         included = self._included()
         included_ids = {layer.id() for layer in included}
         issues = [i for i in result.issues if i.layer_id in included_ids]
         rows += analyze.issue_messages(issues)
-        exported = {item.layer_id: item for item in result.exported}
+        exported = {
+            item.layer_id: item
+            for item in result.exported
+            if item.layer_id in included_ids
+        }
         references = {ref.layer_id: ref for ref in result.references}
         as_new = bool(publish and publish.get("as_new"))
         if publish is None:
@@ -1517,6 +1547,24 @@ class PublishDialog(QDialog):
                         fix=tr("Save or discard the edits first, or accept"),
                     )
                 )
+            if item is not None and item.kind != RASTER:
+                for table in joined_layers(layer).values():
+                    if table.id() in exported:
+                        continue
+                    rows.append(
+                        analyze.Message(
+                            "A035",
+                            analyze.WARNING,
+                            tr(
+                                'The fields joined from "{table}" and their '
+                                "values will be published with this layer. "
+                                "Removing the join leaves them out."
+                            ).format(table=table.name()),
+                            layer=layer.name(),
+                            layer_id=layer.id(),
+                            fix=tr("Remove the join, or accept"),
+                        )
+                    )
             if reference and isinstance(layer, QgsVectorLayer) and layer.subsetString():
                 rows.append(
                     analyze.Message(
@@ -1908,6 +1956,7 @@ class PublishDialog(QDialog):
         if (
             self._layer_edits != self._analyze_edits
             or self._map_layout() != self._analyzed_layout
+            or self._layer_details() != self._analyzed_details
             or (selection is not None and selection != self._analyzed_selection)
         ):
             text = tr(
@@ -2148,6 +2197,27 @@ class PublishDialog(QDialog):
             for b in document.get("basemaps") or ()
             if isinstance(b, dict) and b.get("id")
         ]
+
+    def _layer_details(self):
+        """Each included layer's metadata and fields, with where joined and
+        virtual fields come from. A join added to a joined table changes the
+        fields without a signal from the layer."""
+        details = []
+        for layer in self._included():
+            fields = joins = ()
+            if isinstance(layer, QgsVectorLayer):
+                fields = tuple(
+                    (field.name(), field.typeName(), layer.expressionField(index))
+                    for index, field in enumerate(layer.fields())
+                )
+                joins = tuple(
+                    (join.joinLayerId(), join.joinFieldName(), join.targetFieldName())
+                    for source in (layer, *joined_layers(layer).values())
+                    for join in source.vectorJoins()
+                )
+            metadata = dataset_metadata(layer, self.project.metadata())
+            details.append((layer.id(), metadata, fields, joins))
+        return tuple(details)
 
     def _map_layout(self):
         if self.mode != "map":

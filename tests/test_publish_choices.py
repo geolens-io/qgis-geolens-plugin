@@ -12,12 +12,14 @@ pytest.importorskip("pytest_qgis")
 from qgis.core import (  # noqa: E402
     QgsApplication,
     QgsFeature,
+    QgsField,
     QgsGeometry,
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
     QgsTask,
     QgsVectorLayer,
+    QgsVectorLayerJoinInfo,
     QgsVectorTileLayer,
 )
 from qgis.PyQt.QtTest import QTest  # noqa: E402
@@ -166,6 +168,285 @@ def test_a_layer_unticked_during_the_export_is_not_sent(make_dialog, monkeypatch
     assert not server.received(UNSHARED)
 
 
+def test_an_unticked_published_layer_does_not_ask_about_replacing(make_dialog):
+    point_layer("parks")
+    published(point_layer("lakes"), "lakes-key")
+    dialog, server = make_dialog()
+    (lakes,) = QgsProject.instance().mapLayersByName("lakes")
+    dialog.in_map[lakes.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    run_analyze(dialog)
+    publish(dialog)
+    assert not asked and dialog.jobs.runs
+
+
+def test_a_skipped_layer_unticked_during_the_export_is_not_named(
+    make_dialog, monkeypatch, tmp_path
+):
+    skipped = left_out("skipped raster", tmp_path)
+    point_layer("parks")
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    export_task = publish_module.ExportTask
+
+    def untick_after_plan(*args):
+        task = export_task(*args)
+        dialog.in_map[skipped.id()].setChecked(False)
+        return task
+
+    monkeypatch.setattr(publish_module, "ExportTask", untick_after_plan)
+    run_analyze(dialog)
+    assert server.manifests and not server.received(UNSHARED)
+
+
+def join(layer, table, names=None, target="name"):
+    info = QgsVectorLayerJoinInfo()
+    info.setJoinLayer(table)
+    info.setJoinFieldName("name")
+    info.setTargetFieldName(target)
+    info.setUsingMemoryCache(True)
+    if names is not None:
+        info.setJoinFieldNamesSubset(names)
+    assert layer.addJoin(info)
+
+
+def owners_table(name="owners", extra="owner", listed=True):
+    table = QgsVectorLayer(
+        f"None?field=name:string&field={extra}:string", name, "memory"
+    )
+    feature = QgsFeature(table.fields())
+    feature.setAttributes(["parks", UNSHARED])
+    table.dataProvider().addFeatures([feature])
+    QgsProject.instance().addMapLayer(table, listed)
+    return table
+
+
+def join_rows(dialog):
+    return [m for m in dialog.messages if "joined from" in m.message]
+
+
+@pytest.mark.parametrize("where", ["unticked", "hidden", "not listed", "layer mode"])
+def test_analyze_warns_about_fields_joined_from_an_unpublished_table(
+    make_dialog, where
+):
+    parks = point_layer("parks")
+    table = owners_table(listed=where != "not listed")
+    join(parks, table)
+    if where == "hidden":
+        hide(table)
+    server = RecordingServer()
+    layers = [parks] if where == "layer mode" else None
+    mode = "layer" if where == "layer mode" else "map"
+    dialog, _ = make_dialog(server, mode=mode, layers=layers)
+    if where == "unticked":
+        dialog.in_map[table.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    (row,) = join_rows(dialog)
+    assert row.severity == "warning" and row.layer == "parks"
+    assert '"owners"' in row.message
+    assert "values will be published with this layer" in row.message
+    assert "Removing the join" in row.message
+    # The joined values do go with the layer, so the warning is true.
+    assert server.received(UNSHARED)
+    assert len(server.manifests[-1]["datasets"]) == 1
+    assert dialog.publish_allowed()
+
+
+def test_a_joined_table_unticked_during_the_export_is_named(make_dialog, monkeypatch):
+    parks, table = point_layer("parks"), owners_table()
+    join(parks, table)
+    dialog, _ = make_dialog()
+    export_task = publish_module.ExportTask
+
+    def untick(*args):
+        task = export_task(*args)
+        dialog.in_map[table.id()].setChecked(False)
+        return task
+
+    monkeypatch.setattr(publish_module, "ExportTask", untick)
+    run_analyze(dialog)
+    assert [m.layer for m in join_rows(dialog)] == ["parks"]
+
+
+@pytest.mark.parametrize("case", ["published too", "no fields", "layer unticked"])
+def test_a_join_that_gives_nothing_away_has_no_warning(make_dialog, case):
+    parks, table = point_layer("parks"), owners_table()
+    point_layer("lakes")
+    join(parks, table, [] if case == "no fields" else None)
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    if case != "published too":
+        dialog.in_map[table.id()].setChecked(False)
+    if case == "layer unticked":
+        dialog.in_map[parks.id()].setChecked(False)
+    run_analyze(dialog)
+    assert not join_rows(dialog)
+    assert server.received(UNSHARED) == (case == "published too")
+
+
+def test_a_join_of_a_joined_table_is_named_too(make_dialog):
+    parks, owners = point_layer("parks"), owners_table()
+    phones = owners_table("phones", "phone")
+    join(owners, phones)
+    join(parks, owners)
+    dialog, _ = make_dialog()
+    for table in (owners, phones):
+        dialog.in_map[table.id()].setChecked(False)
+    run_analyze(dialog)
+    named = {
+        t for t in ("owners", "phones") for m in join_rows(dialog) if t in m.message
+    }
+    assert named == {"owners", "phones"} and len(join_rows(dialog)) == 2
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "join",
+        "unjoin",
+        "other join field",
+        "nested join",
+        "virtual field",
+        "expression",
+        "metadata",
+    ],
+)
+def test_a_field_change_after_analyze_needs_a_new_analyze(make_dialog, change, mode):
+    parks, owners = point_layer("parks"), owners_table()
+    phones = owners_table("phones", "phone")
+    field = QgsField("double", parks.fields().at(0).type())
+    if change != "join":
+        join(parks, owners)
+    if change in ("expression", "other join field"):
+        parks.addExpressionField("1", field)
+    server = RecordingServer()
+    dialog, _ = make_dialog(
+        server, mode=mode, layers=[parks] if mode == "layer" else None
+    )
+    if mode == "map":
+        for table in (owners, phones):
+            dialog.in_map[table.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    if change == "join":
+        join(parks, owners)
+    elif change == "unjoin":
+        assert parks.removeJoin(owners.id())
+    elif change == "other join field":
+        # The fields keep their names, but hold other values.
+        assert parks.removeJoin(owners.id())
+        join(parks, owners, target="double")
+    elif change == "nested join":
+        join(owners, phones)
+    elif change == "virtual field":
+        parks.addExpressionField("name", field)
+    elif change == "metadata":
+        metadata = parks.metadata()
+        metadata.setAbstract("Changed")
+        parks.setMetadata(metadata)
+    else:
+        parks.updateExpressionField(parks.fields().indexOf("double"), "2")
+    server.sent.clear()
+    dialog.publish()
+    settle(dialog)
+    assert not server.sent and not dialog.jobs.runs
+    assert "Run Analyze again." in dialog.messages[0].message
+
+
+def test_an_edit_in_a_joined_table_needs_a_new_analyze(make_dialog):
+    parks, owners, other = point_layer("parks"), owners_table(), owners_table("other")
+    join(parks, owners)
+    dialog, _ = make_dialog()
+    for table in (owners, other):
+        dialog.in_map[table.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert other.startEditing()
+    change_value(other)
+    assert dialog.publish_allowed()
+    assert owners.startEditing()
+    change_value(owners)
+    assert not dialog.publish_allowed()
+    for table in (owners, other):
+        table.rollBack()
+
+
+@pytest.mark.parametrize("publishing", [False, True])
+def test_the_step_after_the_export_starts_outside_its_finish_handlers(
+    make_dialog, monkeypatch, publishing
+):
+    parks = point_layer("parks")
+    dialog, _ = make_dialog(mode="layer", layers=[parks])
+    dialog.sharing_combo.setCurrentIndex(0)
+    if publishing:
+        run_analyze(dialog)
+    handled, started = [], []
+    track = dialog._track
+
+    def track_last(task, publishing=False):
+        track(task, publishing=publishing)
+        if isinstance(task, publish_module.ExportTask):
+            # Connected after the dialog's own handler, so it runs last.
+            task.taskCompleted.connect(lambda: handled.append(True))
+
+    def next_step(original):
+        def build(*args, **kwargs):
+            started.append(bool(handled))
+            return original(*args, **kwargs)
+
+        return build
+
+    monkeypatch.setattr(dialog, "_track", track_last)
+    owner, name = (
+        (publish_module.publish_run, "PublishTask")
+        if publishing
+        else (publish_module, "DryRunTask")
+    )
+    monkeypatch.setattr(owner, name, next_step(getattr(owner, name)))
+    if publishing:
+        dialog.publish()
+    else:
+        dialog.analyze()
+    settle(dialog)
+    assert started == [True]
+
+
+@pytest.mark.parametrize("action", ["cancel", "close", "switch"])
+def test_stopping_between_the_export_and_the_check_removes_the_export(
+    make_dialog, monkeypatch, action
+):
+    point_layer("parks")
+    dialog, server = make_dialog()
+    folders = []
+    after_task = dialog._after_task
+
+    def stop(resume, publishing):
+        after_task(resume, publishing)
+        folder = dialog._export_folder
+        if folder is not None:
+            assert folder.exists()
+            folders.append(folder)
+            if action == "cancel":
+                dialog.cancel_button.click()
+            elif action == "switch":
+                dialog._connection_chosen()
+            else:
+                dialog.done(0)
+
+    monkeypatch.setattr(dialog, "_after_task", stop)
+    run_analyze(dialog)
+    QTest.qWait(100)
+    assert len(folders) == 1 and not folders[0].exists()
+    assert not server.uploads and not server.manifests
+    if action == "cancel":
+        assert dialog.status.text() == "Analyze was cancelled."
+
+
 def test_a_map_with_every_layer_unticked_sends_nothing(make_dialog):
     layer = point_layer("parks")
     dialog, server = make_dialog()
@@ -191,7 +472,8 @@ def test_an_unticked_published_layer_leaves_the_map_and_keeps_its_dataset(make_d
     published(lakes, "lakes-key")
     identity.record_map(project, SERVER, {"manifest_key": "map-key", "map_id": MAP_ID})
     server = RecordingServer(
-        prior={"id": MAP_ID, "visibility": "internal", "groups": []}
+        prior={"id": MAP_ID, "visibility": "internal", "groups": []},
+        dataset_action="update",
     )
     server.map_messages = [
         {
@@ -215,7 +497,7 @@ def test_an_unticked_published_layer_leaves_the_map_and_keeps_its_dataset(make_d
     assert "leaves the map" in row.message
     assert "sharing in GeoLens stay as they are" in row.message
     publish(dialog)
-    assert asked[0].datasets == ["parks"] or "lakes" not in asked[0].datasets
+    assert asked[0].datasets == ["parks"]
     for manifest in server.manifests:
         assert [d["key"] for d in manifest.get("datasets", ())] in (["parks-key"], [])
         assert [x["key"] for x in manifest["maps"][0]["layers"]] == ["parks-key"]

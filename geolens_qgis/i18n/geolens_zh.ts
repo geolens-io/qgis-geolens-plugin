@@ -1060,6 +1060,10 @@
         <translation>要移除连接 {name} 吗？它使用的 API 密钥仍会保留在 QGIS 认证数据库中。</translation>
     </message>
     <message>
+        <source>Remove the join, or accept</source>
+        <translation>移除该表连接，或接受</translation>
+    </message>
+    <message>
         <source>Remove the selected connection</source>
         <translation>移除所选连接</translation>
     </message>
@@ -1342,6 +1346,10 @@
     <message>
         <source>The exported file is larger than the server accepts.</source>
         <translation>导出的文件超过服务器接受的大小。</translation>
+    </message>
+    <message>
+        <source>The fields joined from "{table}" and their values will be published with this layer. Removing the join leaves them out.</source>
+        <translation>从“{table}”连接的字段及其值将随此图层一起发布。移除该表连接后，它们不会被包含。</translation>
     </message>
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>

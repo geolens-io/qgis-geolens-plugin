@@ -1060,6 +1060,10 @@
         <translation>¿Quitar la conexión {name}? La clave de API que use seguirá en la base de datos de autenticación de QGIS.</translation>
     </message>
     <message>
+        <source>Remove the join, or accept</source>
+        <translation>Elimine la unión o acéptelo</translation>
+    </message>
+    <message>
         <source>Remove the selected connection</source>
         <translation>Quitar la conexión seleccionada</translation>
     </message>
@@ -1342,6 +1346,10 @@
     <message>
         <source>The exported file is larger than the server accepts.</source>
         <translation>El archivo exportado es más grande de lo que acepta el servidor.</translation>
+    </message>
+    <message>
+        <source>The fields joined from "{table}" and their values will be published with this layer. Removing the join leaves them out.</source>
+        <translation>Los campos unidos desde "{table}" y sus valores se publicarán con esta capa. Si elimina la unión, no se incluirán.</translation>
     </message>
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
