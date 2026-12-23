@@ -1,5 +1,8 @@
 """Analyze's client checks and its reading of a dry run, without QGIS."""
 
+from pathlib import Path
+from xml.etree import ElementTree
+
 import pytest
 
 pytest.importorskip("qgis.PyQt.QtCore", exc_type=ImportError)
@@ -85,6 +88,7 @@ def test_intent_is_the_last_status_unless_metadata_is_required():
         (403, "api_key_scope", "A002"),
         (403, "", "A003"),
         (413, "", "A010"),
+        (422, "file_size_exceeded", "A010"),
         (422, "", "A099"),
         (500, "", "A099"),
     ],
@@ -203,3 +207,100 @@ def test_an_uncoded_map_refusal_keeps_the_servers_reason():
     assert row.code == "A099" and "map_busy" in row.message
     (row,) = analyze.server_messages({"maps": [{"action": "error"}]}, {})
     assert row.message == "GeoLens refused the map."
+
+
+def test_only_expression_labels_suggest_labelling_with_a_field():
+    items = [
+        {
+            "path": "layers[0].style.labeling.fieldName",
+            "kind": "label_style",
+            "detail": "labels built from an expression are not published",
+        },
+        {"path": "layers[0].style.labeling", "kind": "label_style", "detail": "x"},
+    ]
+    rows = analyze.loss_messages(items, "parks", "layer-1")
+    assert [row.fix for row in rows] == [
+        "Label with a field, or accept",
+        "Accept, or restyle the layer in GeoLens",
+    ]
+
+
+def test_analyze_names_the_changes_without_showing_internal_loss_kinds():
+    items = [
+        {
+            "kind": "label_style",
+            "path": "layers[0].style.labeling.format.buffer",
+            "detail": "halo width limited to 20 pixels",
+        },
+        {
+            "kind": "raster_style",
+            "path": "layers[0].style.renderer",
+            "detail": "band combination 3,2,1, brightness, contrast or gamma",
+        },
+        {
+            "kind": "nested_group",
+            "path": "layers[0].group",
+            "detail": 'group "Trails" is folded into folder "Parks"',
+        },
+    ]
+    rows = analyze.loss_messages(items, "Paths", "layer-1")
+    assert codes(rows) == ["A060", "A060", "A060"]
+    for row, item in zip(rows, items):
+        assert item["kind"] not in row.message
+        assert row.action == analyze.FIX_LAYER and row.layer_id == "layer-1"
+    label, raster, group = [row.message for row in rows]
+    assert "halo" in label.lower() and "20 pixels" in label
+    assert "3,2,1" in raster and "brightness, contrast or gamma" in raster
+    assert "Trails" in group and "Parks" in group
+
+
+@pytest.mark.parametrize(
+    "where, detail, suggestion",
+    [
+        (
+            "fieldName.length",
+            "field name exceeds 255 characters, labels omitted",
+            "Choose a field with a shorter name, or accept",
+        ),
+        (
+            "scaleVisibility",
+            "no visible zoom range for labels",
+            "Adjust the label scale range, or accept",
+        ),
+    ],
+)
+def test_label_suggestions_match_the_reason_labels_are_missing(
+    where, detail, suggestion
+):
+    item = {
+        "kind": "label_style",
+        "path": f"layers[0].style.labeling.{where}",
+        "detail": detail,
+    }
+    (row,) = analyze.loss_messages([item], "Paths", "layer-1")
+    assert detail in row.message and row.fix == suggestion
+
+
+def test_analyze_keeps_translated_settings_and_translates_map_units(monkeypatch):
+    catalog = Path(__file__).parents[1] / "geolens_qgis" / "i18n" / "geolens_es.ts"
+    translations = {
+        message.findtext("source"): message.findtext("translation")
+        for message in ElementTree.parse(catalog).iter("message")
+    }
+    monkeypatch.setattr(analyze, "tr", translations.__getitem__)
+    items = [
+        {
+            "kind": "label_style",
+            "path": "layers[0].style.labeling.format.size",
+            "detail": "MapUnits kept as pixels",
+        },
+        {
+            "kind": "raster_style",
+            "path": "layers[1].style.renderer",
+            "detail": "banda 1 en escala de grises",
+        },
+    ]
+    label, raster = analyze.loss_messages(items, "Paths", "layer-1")
+    assert "unidades del mapa" in label.message and "píxeles" in label.message
+    assert "estilo ráster predeterminado" in raster.message
+    assert "banda 1 en escala de grises" in raster.message

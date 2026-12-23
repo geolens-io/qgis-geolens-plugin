@@ -96,6 +96,10 @@
         <translation>关于 GeoLens QGIS 插件</translation>
     </message>
     <message>
+        <source>Accept, or restyle the layer in GeoLens</source>
+        <translation>接受，或在 GeoLens 中重新设置图层样式</translation>
+    </message>
+    <message>
         <source>Action</source>
         <translation>操作</translation>
     </message>
@@ -182,6 +186,10 @@
     <message>
         <source>Adding {title}…</source>
         <translation>正在添加 {title}…</translation>
+    </message>
+    <message>
+        <source>Adjust the label scale range, or accept</source>
+        <translation>调整标注的比例尺范围，或接受此更改</translation>
     </message>
     <message>
         <source>All types</source>
@@ -286,6 +294,10 @@
     <message>
         <source>Choose a GeoLens connection, or add one with New.</source>
         <translation>选择一个 GeoLens 连接，或用“新建”添加一个。</translation>
+    </message>
+    <message>
+        <source>Choose a field with a shorter name, or accept</source>
+        <translation>选择名称较短的字段，或接受此更改</translation>
     </message>
     <message>
         <source>Choose who can open it</source>
@@ -492,6 +504,10 @@
         <translation>您组织中的所有人都可以打开。</translation>
     </message>
     <message>
+        <source>Export a self-contained GeoTIFF and use that copy</source>
+        <translation>导出独立的 GeoTIFF 文件并使用该副本</translation>
+    </message>
+    <message>
         <source>Export layers for GeoLens</source>
         <translation>为 GeoLens 导出图层</translation>
     </message>
@@ -546,6 +562,10 @@
     <message>
         <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
         <translation>GeoLens 无法确认此图层的编辑已同步，因此不会将其作为引用发布。</translation>
+    </message>
+    <message>
+        <source>GeoLens can't keep these label settings ({detail}).</source>
+        <translation>GeoLens 无法保留以下标注设置（{detail}）。</translation>
     </message>
     <message>
         <source>GeoLens connection</source>
@@ -624,12 +644,20 @@
         <translation>GeoLens 一次发布最多接受 100 个数据集和 200 个地图图层。</translation>
     </message>
     <message>
+        <source>GeoLens will use its default raster style and drop these settings ({detail}).</source>
+        <translation>GeoLens 将使用默认栅格样式，忽略以下设置（{detail}）。</translation>
+    </message>
+    <message>
         <source>Help</source>
         <translation>帮助</translation>
     </message>
     <message>
         <source>If Everyone is refused, use Organization</source>
         <translation>如果“所有人”被拒绝，则使用“组织”</translation>
+    </message>
+    <message>
+        <source>If layer styling changed in GeoLens since it was last published, the map keeps all its styling. Otherwise GeoLens applies the project's layer styling and keeps edits to the view, basemap or bookmarks.</source>
+        <translation>如果图层样式自上次发布后在 GeoLens 中被修改过，地图会保留全部样式。否则，GeoLens 会应用项目的图层样式，并保留对视图、底图或书签的修改。</translation>
     </message>
     <message>
         <source>Include in map</source>
@@ -660,12 +688,20 @@
         <translation>键</translation>
     </message>
     <message>
+        <source>Label with a field, or accept</source>
+        <translation>使用字段作为标注，或接受</translation>
+    </message>
+    <message>
         <source>Layer</source>
         <translation>图层</translation>
     </message>
     <message>
         <source>Layer added to the map</source>
         <translation>图层已添加到地图</translation>
+    </message>
+    <message>
+        <source>Layer order changed</source>
+        <translation>图层顺序已更改</translation>
     </message>
     <message>
         <source>Layer removed from the map; its data stays on the server</source>
@@ -718,6 +754,10 @@
     <message>
         <source>More datasets in the GeoLens panel</source>
         <translation>在 GeoLens 面板中查看更多数据集</translation>
+    </message>
+    <message>
+        <source>Move the layer into a top-level group, or accept</source>
+        <translation>将图层移到顶层分组中，或接受</translation>
     </message>
     <message>
         <source>Moving your saved GeoLens API key into the QGIS authentication database.</source>
@@ -810,6 +850,10 @@
     <message>
         <source>Only features in the current map extent</source>
         <translation>仅限当前地图范围内的要素</translation>
+    </message>
+    <message>
+        <source>Only the features matching this layer's filter are published.</source>
+        <translation>只发布符合此图层过滤条件的要素。</translation>
     </message>
     <message>
         <source>Only you and these groups can open it: {groups}.</source>
@@ -1204,10 +1248,6 @@
         <translation>状态</translation>
     </message>
     <message>
-        <source>Styling edited in GeoLens since the last publish is kept. The rest of the map's styling is replaced with this project's.</source>
-        <translation>自上次发布以来在 GeoLens 中编辑的样式会保留。地图的其余样式将替换为此项目的样式。</translation>
-    </message>
-    <message>
         <source>Styling on republish</source>
         <translation>重新发布时的样式</translation>
     </message>
@@ -1292,6 +1332,10 @@
         <translation>数据集在加载期间被服务器上的新数据替换，因此此图层已禁用同步。请重新添加后再编辑。</translation>
     </message>
     <message>
+        <source>The existing map keeps its basemap.</source>
+        <translation>现有地图保留原有底图。</translation>
+    </message>
+    <message>
         <source>The exported file is larger than the server accepts.</source>
         <translation>导出的文件超过服务器接受的大小。</translation>
     </message>
@@ -1314,6 +1358,14 @@
     <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>“添加要素”最多下载的要素数量。瓦片不受此限制。</translation>
+    </message>
+    <message>
+        <source>The new map uses the server default.</source>
+        <translation>新地图使用服务器的默认底图。</translation>
+    </message>
+    <message>
+        <source>The project's basemap is hidden. GeoLens always shows a basemap.</source>
+        <translation>项目的底图已隐藏。GeoLens 始终显示底图。</translation>
     </message>
     <message>
         <source>The publish was cancelled while GeoLens wrote the data, so the map wasn't updated. Publish again once the jobs finish.</source>
@@ -1400,6 +1452,10 @@
         <translation>此 GeoLens 服务器仅允许管理员将项目设为公开。</translation>
     </message>
     <message>
+        <source>This GeoTIFF will be skipped because it has sidecar files.</source>
+        <translation>此 GeoTIFF 带有辅助文件，将被跳过。</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>此数据集在图层加载后被 GeoLens 服务器上的新数据替换，因此您的编辑没有发送。请用“添加要素”重新加载数据集，并在新图层中重做编辑。此图层会保留这些编辑以供参考。</translation>
     </message>
@@ -1444,6 +1500,10 @@
         <translation>此次发布将替换 {server} 上的项目：</translation>
     </message>
     <message>
+        <source>This server does not offer the project's basemap.</source>
+        <translation>此服务器不提供项目使用的底图。</translation>
+    </message>
+    <message>
         <source>This server has no datasets you can see yet.</source>
         <translation>此服务器上暂时没有您可以查看的数据集。</translation>
     </message>
@@ -1478,6 +1538,10 @@
     <message>
         <source>Uploading layers for the check…</source>
         <translation>正在上传图层以进行检查…</translation>
+    </message>
+    <message>
+        <source>Use a basemap this server offers, or accept</source>
+        <translation>使用此服务器提供的底图，或接受</translation>
     </message>
     <message>
         <source>Vector</source>
@@ -1528,36 +1592,200 @@
         <translation>您的 GeoLens 账户没有上传权限。</translation>
     </message>
     <message>
+        <source>background</source>
+        <translation>背景</translation>
+    </message>
+    <message>
+        <source>band 1 in grey</source>
+        <translation>以灰度显示波段 1</translation>
+    </message>
+    <message>
+        <source>band combination {bands}</source>
+        <translation>波段组合 {bands}</translation>
+    </message>
+    <message>
+        <source>band {band}</source>
+        <translation>波段 {band}</translation>
+    </message>
+    <message>
+        <source>basemap</source>
+        <translation>底图</translation>
+    </message>
+    <message>
+        <source>brightness, contrast or gamma</source>
+        <translation>亮度、对比度或伽马值</translation>
+    </message>
+    <message>
+        <source>calculated fields</source>
+        <translation>计算字段</translation>
+    </message>
+    <message>
         <source>cancelled</source>
         <translation>已取消</translation>
+    </message>
+    <message>
+        <source>colour ramp</source>
+        <translation>色带</translation>
     </message>
     <message>
         <source>complete</source>
         <translation>已完成</translation>
     </message>
     <message>
+        <source>contours</source>
+        <translation>等高线</translation>
+    </message>
+    <message>
+        <source>contrast stretch (GeoLens draws 0 to the type's maximum)</source>
+        <translation>对比度拉伸（GeoLens 使用从 0 到该数据类型最大值的范围）</translation>
+    </message>
+    <message>
+        <source>data-defined properties</source>
+        <translation>数据定义的属性</translation>
+    </message>
+    <message>
         <source>failed</source>
         <translation>失败</translation>
+    </message>
+    <message>
+        <source>field name exceeds {limit} characters, labels omitted</source>
+        <translation>字段名称超过 {limit} 个字符，将省略标注</translation>
+    </message>
+    <message>
+        <source>fields in popups</source>
+        <translation>弹窗中的字段</translation>
+    </message>
+    <message>
+        <source>filters</source>
+        <translation>筛选条件</translation>
     </message>
     <message>
         <source>finished</source>
         <translation>已结束</translation>
     </message>
     <message>
+        <source>font size limited to {limit} pixels</source>
+        <translation>字号上限为 {limit} 像素</translation>
+    </message>
+    <message>
+        <source>group "{group}" is folded into folder "{folder}"</source>
+        <translation>组“{group}”将并入文件夹“{folder}”</translation>
+    </message>
+    <message>
+        <source>halo transparency</source>
+        <translation>光晕透明度</translation>
+    </message>
+    <message>
+        <source>halo width limited to {limit} pixels</source>
+        <translation>光晕宽度上限为 {limit} 像素</translation>
+    </message>
+    <message>
+        <source>heatmap labels are not published</source>
+        <translation>不会发布热力图标注</translation>
+    </message>
+    <message>
         <source>held for review</source>
         <translation>待审核</translation>
+    </message>
+    <message>
+        <source>hillshade</source>
+        <translation>山体阴影</translation>
+    </message>
+    <message>
+        <source>horizontal placement (drawn along the line)</source>
+        <translation>水平放置（将沿线放置）</translation>
+    </message>
+    <message>
+        <source>invalid font size, labels omitted</source>
+        <translation>字号无效，将省略标注</translation>
+    </message>
+    <message>
+        <source>invalid halo width, halo omitted</source>
+        <translation>光晕宽度无效，将省略光晕</translation>
+    </message>
+    <message>
+        <source>label {settings}</source>
+        <translation>标注的{settings}</translation>
+    </message>
+    <message>
+        <source>labels</source>
+        <translation>标注</translation>
+    </message>
+    <message>
+        <source>labels built from an expression are not published (GeoLens labels name a field)</source>
+        <translation>不会发布基于表达式的标注（GeoLens 使用字段进行标注）</translation>
+    </message>
+    <message>
+        <source>layer display</source>
+        <translation>图层显示</translation>
+    </message>
+    <message>
+        <source>letter case</source>
+        <translation>字母大小写</translation>
+    </message>
+    <message>
+        <source>line wrapping</source>
+        <translation>自动换行</translation>
     </message>
     <message>
         <source>map</source>
         <translation>地图</translation>
     </message>
     <message>
+        <source>map units treated as pixels</source>
+        <translation>地图单位将按像素处理</translation>
+    </message>
+    <message>
+        <source>metres treated as pixels</source>
+        <translation>米将按像素处理</translation>
+    </message>
+    <message>
+        <source>nested groups</source>
+        <translation>嵌套分组</translation>
+    </message>
+    <message>
         <source>new</source>
         <translation>新建</translation>
     </message>
     <message>
+        <source>no visible zoom range for labels</source>
+        <translation>标注在任何缩放级别下均不可见</translation>
+    </message>
+    <message>
+        <source>none</source>
+        <translation>无</translation>
+    </message>
+    <message>
         <source>not found</source>
         <translation>未找到</translation>
+    </message>
+    <message>
+        <source>number format</source>
+        <translation>数字格式</translation>
+    </message>
+    <message>
+        <source>offset</source>
+        <translation>偏移</translation>
+    </message>
+    <message>
+        <source>overlap only where needed</source>
+        <translation>仅在必要时允许重叠</translation>
+    </message>
+    <message>
+        <source>palette</source>
+        <translation>调色板</translation>
+    </message>
+    <message>
+        <source>percentages treated as pixels</source>
+        <translation>百分比将按像素处理</translation>
+    </message>
+    <message>
+        <source>placement along the outline (drawn at the centre)</source>
+        <translation>沿轮廓放置（将居中放置）</translation>
+    </message>
+    <message>
+        <source>placement outside the polygon (drawn at the centre)</source>
+        <translation>在多边形外放置（将居中放置）</translation>
     </message>
     <message>
         <source>published</source>
@@ -1566,6 +1794,10 @@
     <message>
         <source>queued</source>
         <translation>已排队</translation>
+    </message>
+    <message>
+        <source>raster display</source>
+        <translation>栅格显示</translation>
     </message>
     <message>
         <source>reference</source>
@@ -1580,8 +1812,28 @@
         <translation>替换</translation>
     </message>
     <message>
+        <source>rotation</source>
+        <translation>旋转</translation>
+    </message>
+    <message>
+        <source>rule-based labels are not published</source>
+        <translation>不会发布基于规则的标注</translation>
+    </message>
+    <message>
         <source>running</source>
         <translation>运行中</translation>
+    </message>
+    <message>
+        <source>saturation or colourize</source>
+        <translation>饱和度或着色</translation>
+    </message>
+    <message>
+        <source>shadow</source>
+        <translation>阴影</translation>
+    </message>
+    <message>
+        <source>single colour</source>
+        <translation>单色</translation>
     </message>
     <message>
         <source>split into several datasets</source>
@@ -1590,6 +1842,18 @@
     <message>
         <source>still being written</source>
         <translation>仍在写入</translation>
+    </message>
+    <message>
+        <source>styling rules</source>
+        <translation>样式规则</translation>
+    </message>
+    <message>
+        <source>symbols</source>
+        <translation>符号</translation>
+    </message>
+    <message>
+        <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
+        <translation>标注的比例尺范围为空，QGIS 不显示标注，也不会发布标注</translation>
     </message>
     <message>
         <source>unchanged</source>
@@ -1602,6 +1866,18 @@
     <message>
         <source>upload</source>
         <translation>上传</translation>
+    </message>
+    <message>
+        <source>value range</source>
+        <translation>数值范围</translation>
+    </message>
+    <message>
+        <source>visible scale range</source>
+        <translation>可见比例尺范围</translation>
+    </message>
+    <message>
+        <source>white to black</source>
+        <translation>从白到黑</translation>
     </message>
     <message>
         <source>{count} band</source>
@@ -1650,6 +1926,10 @@
     <message>
         <source>{job} is queued again. Publish again once it finishes to update the map.</source>
         <translation>{job} 已重新排队。完成后请再次发布以更新地图。</translation>
+    </message>
+    <message>
+        <source>{kind} labels are not published</source>
+        <translation>不会发布 {kind} 类型的标注</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

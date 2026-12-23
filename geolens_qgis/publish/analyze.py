@@ -3,7 +3,9 @@
 Client checks read the server's capabilities and the export plan. The server
 half is a dry run of the publish manifest, whose coded messages are shown as
 the server wrote them. Codes the server never sends (A001, A002, A010, A012,
-A013, A030 to A036, A055, A060, A061, A080) are raised here only.
+A013, A030, A031, A034, A035, A036, A051, A055, A060, A061, A080) are raised
+here only; A003 and A032 are raised here too, before a request, with the
+meaning the server gives them.
 """
 
 from __future__ import annotations
@@ -19,6 +21,9 @@ from .style.loss import analyze_code
 ERROR = "error"
 WARNING = "warning"
 INFO = "info"
+# A part of the map (view, basemap or bookmarks) edited in GeoLens that the
+# publish kept while applying the rest: information, never a stop.
+KEPT_PART = "A075"
 
 FIX_CONNECTION = "connection"
 FIX_LAYER = "layer_properties"
@@ -171,37 +176,91 @@ def issue_messages(issues: Iterable[Any]) -> list[Message]:
         Message(
             issue.code,
             issue.severity,
-            texts.get(issue.code, issue.message),
+            (
+                tr("This GeoTIFF will be skipped because it has sidecar files.")
+                if issue.has_sidecars
+                else texts.get(issue.code, issue.message)
+            ),
             layer=issue.layer_name,
             layer_id=issue.layer_id,
-            fix=fixes.get(issue.code, ""),
+            fix=(
+                tr("Export a self-contained GeoTIFF and use that copy")
+                if issue.has_sidecars
+                else fixes.get(issue.code, "")
+            ),
             action=FIX_LAYER if issue.code in fixes else "",
         )
         for issue in issues
     ]
 
 
+def _loss_fix(kind: str, path: str) -> str:
+    if kind == "label_style" and path.endswith(".labeling.fieldName"):
+        return tr("Label with a field, or accept")
+    if kind == "label_style" and path.endswith(".labeling.fieldName.length"):
+        return tr("Choose a field with a shorter name, or accept")
+    if kind == "label_style" and path.endswith(".labeling.scaleVisibility"):
+        return tr("Adjust the label scale range, or accept")
+    fixes = {
+        "label_style": tr("Accept, or restyle the layer in GeoLens"),
+        "nested_group": tr("Move the layer into a top-level group, or accept"),
+        "basemap": tr("Use a basemap this server offers, or accept"),
+        "raster_style": tr("Accept, or restyle the layer in GeoLens"),
+    }
+    return fixes.get(kind, tr("Change the renderer, or accept"))
+
+
+def _loss_text(code: str, kind: str, detail: str) -> str:
+    if code == "A061":
+        return tr("The renderer isn't supported, so a single symbol is published.")
+    if kind in {"basemap", "nested_group"} and detail:
+        return detail
+    if kind == "label_style" and detail:
+        units = {
+            "MapUnits kept as pixels": tr("map units treated as pixels"),
+            "MetersInMapUnits kept as pixels": tr("metres treated as pixels"),
+            "Percentage kept as pixels": tr("percentages treated as pixels"),
+        }
+        return tr("GeoLens can't keep these label settings ({detail}).").format(
+            detail=units.get(detail, detail)
+        )
+    if kind == "raster_style" and detail:
+        return tr(
+            "GeoLens will use its default raster style and drop these settings "
+            "({detail})."
+        ).format(detail=detail)
+    names = {
+        "symbol_style": tr("symbols"),
+        "rule_style": tr("styling rules"),
+        "computed_fields": tr("calculated fields"),
+        "excluded_field": tr("fields in popups"),
+        "filter_not_representable": tr("filters"),
+        "scale_range_clamped": tr("visible scale range"),
+        "label_style": tr("labels"),
+        "raster_style": tr("raster display"),
+        "nested_group": tr("nested groups"),
+        "basemap": tr("basemap"),
+    }
+    return tr("Styling will be simplified: {kind}{detail}.").format(
+        kind=names.get(kind, tr("layer display")),
+        detail=f" ({detail})" if detail else "",
+    )
+
+
 def loss_messages(items: Iterable[dict], layer_name: str, layer_id: str) -> list:
     """One row per styling loss item."""
     found = []
     for item in items:
-        code = analyze_code(item["kind"], item.get("path", ""))
-        detail = f" ({item['detail']})" if item.get("detail") else ""
-        text = (
-            tr("The renderer isn't supported, so a single symbol is published.")
-            if code == "A061"
-            else tr("Styling will be simplified: {kind}{detail}.").format(
-                kind=item["kind"], detail=detail
-            )
-        )
+        kind, path = item["kind"], item.get("path", "")
+        code = analyze_code(kind, path)
         found.append(
             Message(
                 code,
                 WARNING,
-                text,
+                _loss_text(code, kind, item.get("detail", "")),
                 layer=layer_name,
                 layer_id=layer_id,
-                fix=tr("Change the renderer, or accept"),
+                fix=_loss_fix(kind, path),
                 action=FIX_LAYER,
             )
         )
@@ -235,7 +294,7 @@ def error_message(error: Exception) -> Message:
             tr("Your GeoLens account doesn't have the upload permission."),
             fix=tr("Ask an admin"),
         )
-    if status == 413:
+    if status == 413 or (status == 422 and code == "file_size_exceeded"):
         return Message(
             "A010", ERROR, tr("The exported file is larger than the server accepts.")
         )
@@ -247,6 +306,8 @@ def _server_message(raw: Any, layer: str, key: str = "") -> Message | None:
     if not isinstance(raw, dict) or not isinstance(raw.get("code"), str):
         return None
     severity = raw.get("severity")
+    if raw["code"] == KEPT_PART:
+        severity = INFO
     return Message(
         raw["code"],
         severity if severity in (ERROR, WARNING, INFO) else ERROR,

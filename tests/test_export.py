@@ -22,6 +22,7 @@ from qgis.core import (  # noqa: E402
 )
 
 
+from geolens_qgis.publish.analyze import issue_messages  # noqa: E402
 from geolens_qgis.publish.export import (  # noqa: E402
     ExportTask,
     plan_export,
@@ -333,17 +334,35 @@ def skipped_with_a030(layer):
     assert plan.to_export == []
     assert [(i.code, i.severity) for i in plan.issues] == [("A030", "warning")]
     assert "GeoTIFF" in plan.issues[0].message
+    return plan.issues
 
 
-def test_a_geotiff_with_a_pam_sidecar_is_skipped(tmp_path):
+@pytest.mark.parametrize("after_planning", [False, True])
+def test_a_geotiff_with_a_pam_sidecar_is_skipped(tmp_path, after_planning):
     from osgeo import gdal
 
     layer = geotiff(tmp_path / "dem.tif")
+    if after_planning:
+        plan = plan_export([layer], SERVER)
+        assert len(plan.to_export) == 1
     dataset = gdal.Open(str(tmp_path / "dem.tif"))
     dataset.GetRasterBand(1).ComputeStatistics(False)
     dataset = None
     assert (tmp_path / "dem.tif.aux.xml").exists()
-    skipped_with_a030(layer)
+    if after_planning:
+        task = ExportTask(plan, tmp_path, QgsCoordinateTransformContext())
+        assert task.run(), task.error
+        assert task.result.exported == []
+        issues = task.result.issues
+    else:
+        issues = skipped_with_a030(layer)
+    (issue,) = issues
+    assert issue.loss_kind == "unsupported_layer"
+    assert issue.loss_detail == "only GeoTIFF rasters are published"
+    (row,) = issue_messages(issues)
+    assert (row.code, row.severity, row.layer) == ("A030", "warning", "dem")
+    assert row.message == "This GeoTIFF will be skipped because it has sidecar files."
+    assert row.fix == "Export a self-contained GeoTIFF and use that copy"
 
 
 def test_a_geotiff_georeferenced_by_a_world_file_is_skipped(tmp_path):
@@ -360,7 +379,9 @@ def test_a_geotiff_georeferenced_by_a_world_file_is_skipped(tmp_path):
 def test_a_geotiff_whose_layer_crs_was_overridden_is_skipped(tmp_path):
     layer = geotiff(tmp_path / "dem.tif")
     layer.setCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
-    skipped_with_a030(layer)
+    (row,) = issue_messages(skipped_with_a030(layer))
+    assert row.message == "This layer can't be published and will be skipped."
+    assert row.fix == "Remove it, or accept the skip"
 
 
 def test_other_raster_formats_are_skipped(tmp_path):
@@ -375,7 +396,9 @@ def test_other_raster_formats_are_skipped(tmp_path):
     ]
     plan = plan_export(layers, SERVER)
     assert [planned.layer.name() for planned in plan.to_export] == ["points"]
-    assert [(i.code, i.layer_name) for i in plan.issues] == [("A030", "grid")]
+    assert [(i.code, i.layer_name, i.loss_kind) for i in plan.issues] == [
+        ("A030", "grid", "unsupported_layer")
+    ]
 
 
 def test_layers_are_locked_for_the_task(tmp_path):
@@ -419,10 +442,14 @@ def test_layer_types_geolens_cannot_take_are_reported(tmp_path):
     ]
     plan = plan_export(layers, SERVER)
     assert plan.to_export == []
-    assert [(i.code, i.layer_name) for i in plan.issues] == [
-        ("A030", "vt"),
-        ("A030", "xyz"),
+    assert [(i.code, i.layer_name, i.loss_kind) for i in plan.issues] == [
+        ("A030", "vt", "external_layer"),
+        ("A030", "xyz", "external_layer"),
     ]
+    assert plan.issues[1].loss_detail == "tiles or a service (wms) GeoLens doesn't host"
+    for row in issue_messages(plan.issues):
+        assert row.message == "This layer can't be published and will be skipped."
+        assert row.fix == "Remove it, or accept the skip"
 
 
 def test_layers_whose_source_is_unavailable_are_skipped_not_fatal(tmp_path):
@@ -433,9 +460,9 @@ def test_layers_whose_source_is_unavailable_are_skipped_not_fatal(tmp_path):
     good = memory_layer("Point", "points")
     task = run([*broken, good], tmp_path)
     assert [item.layer_name for item in task.result.exported] == ["points"]
-    assert [(i.code, i.layer_name) for i in task.result.issues] == [
-        ("A030", "gone"),
-        ("A030", "lost"),
+    assert [(i.code, i.layer_name, i.loss_kind) for i in task.result.issues] == [
+        ("A030", "gone", "unsupported_layer"),
+        ("A030", "lost", "unsupported_layer"),
     ]
 
 

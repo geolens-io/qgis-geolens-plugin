@@ -6,6 +6,7 @@ from typing import Any
 
 from qgis.PyQt.QtGui import QPainter
 
+from .labels import label_config
 from .loss import LossLog
 from .renderers import convert_renderer
 from .units import scale_to_zoom
@@ -136,6 +137,9 @@ def convert_layer(
         paint=style.paint,
         layout=style.layout,
         filter=style.filter,
-        popup_config=popup_config(layer, losses),
     )
+    labels = label_config(layer, losses, entry)
+    if labels:
+        entry["label_config"] = labels
+    entry["popup_config"] = popup_config(layer, losses)
     return entry, losses.items

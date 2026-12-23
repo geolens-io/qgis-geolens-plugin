@@ -18,7 +18,6 @@ LOSS_KINDS = frozenset(
         "basemap",
         "unsupported_layer",
         "non_spatial_layer",
-        "file_too_large",
         "scale_range_clamped",
     }
 )
@@ -27,7 +26,6 @@ _ANALYZE_CODES = {
     "external_layer": "A030",
     "unsupported_layer": "A030",
     "non_spatial_layer": "A032",
-    "file_too_large": "A010",
 }
 
 

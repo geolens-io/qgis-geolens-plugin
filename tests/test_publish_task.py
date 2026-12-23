@@ -12,15 +12,17 @@ import pytest
 
 pytest.importorskip("pytest_qgis")
 
-from qgis.core import QgsProject  # noqa: E402
+from qgis.core import QgsProject, QgsRasterLayer, QgsVectorTileLayer  # noqa: E402
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
+from test_manifest_map import OSM, POSITRON, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     GROUP,
     MAP_ID,
     SERVER,
     FakeServer,
+    capabilities,
     make_dialog,  # noqa: F401  # a fixture used by the tests below
     point_layer,
     published,
@@ -70,6 +72,8 @@ class PublishServer(FakeServer):
         self.map_messages: list = []
         self.map_links = {"viewer": VIEWER, "share": None, "embed": None}
         self.map_visibility = "internal"
+        self.map_styling = "applied"
+        self.map_messages = []
         self.dataset_override = None
         self.details: dict[str, dict] = {}
         self.retries: list[str] = []
@@ -161,10 +165,10 @@ class PublishServer(FakeServer):
                         "map_key": m["key"],
                         "action": "create",
                         "map_id": MAP_ID,
-                        "messages": [],
+                        "messages": list(self.map_messages),
                         "visibility": m.get("visibility", self.map_visibility),
                         "groups": [],
-                        "styling": "applied",
+                        "styling": self.map_styling,
                         "links": dict(self.map_links),
                         "removed_layers": [],
                     }
@@ -635,6 +639,42 @@ def test_compare_lists_layers_added_removed_restyled_and_data_replaced():
             (compare.NEW, "Lakes"),
             (compare.ADDED, "Lakes"),
             (compare.RESTYLED, "Parks"),
+            (compare.REMOVED, "Trails"),
+        ]
+    )
+
+
+def test_an_overwrite_lists_the_layers_that_moved():
+    look = compare.style_print({"key": "x"})
+    map_entry = {
+        "map_id": MAP_ID,
+        "layers": {
+            key: {"name": key.title(), "style": look}
+            for key in ("parks", "roads", "lakes", "trails")
+        },
+    }
+    manifest = {
+        "maps": [
+            {
+                "key": "m",
+                "name": "Parks map",
+                # Trails removed, roads kept in place between the two that swapped.
+                "layers": [{"key": "lakes"}, {"key": "roads"}, {"key": "parks"}],
+            }
+        ]
+    }
+    info = compare.overwrite(
+        manifest=manifest,
+        response={"maps": [{"map_key": "m", "action": "update", "messages": []}]},
+        names={"parks": "Parks", "roads": "Roads", "lakes": "Lakes"},
+        map_entry=map_entry,
+        published_keys=[],
+        styling="replace",
+    )
+    assert sorted(info.changes) == sorted(
+        [
+            (compare.MOVED, "Lakes"),
+            (compare.MOVED, "Parks"),
             (compare.REMOVED, "Trails"),
         ]
     )
@@ -2088,6 +2128,62 @@ def published_two_layer_map(make_dialog):
     return dialog, server
 
 
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize("after_planning", [False, True])
+def test_sidecar_after_analyze_requires_a_new_check(
+    make_dialog, tmp_path, monkeypatch, mode, after_planning
+):
+    from osgeo import gdal
+
+    point_layer("parks")
+    path = tmp_path / "terrain.tif"
+    QgsProject.instance().addMapLayer(geotiff(path))
+    dialog, server = make_dialog(PublishServer(), mode)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert len(server.manifests[-1]["datasets"]) == 2
+    uploads = list(server.uploads)
+
+    def add_sidecar():
+        dataset = gdal.Open(str(path))
+        dataset.GetRasterBand(1).ComputeStatistics(False)
+        dataset = None
+        assert path.with_suffix(".tif.aux.xml").is_file()
+
+    if after_planning:
+        plan_export = publish_module.plan_export
+
+        def plan_then_change(*args):
+            plan = plan_export(*args)
+            assert len(plan.to_export) == 2
+            add_sidecar()
+            return plan
+
+        with monkeypatch.context() as patch:
+            patch.setattr(publish_module, "plan_export", plan_then_change)
+            publish(dialog)
+    else:
+        add_sidecar()
+        publish(dialog)
+
+    assert applies(server) == []
+    assert server.uploads == uploads
+    assert not dialog.jobs.runs
+    assert not dialog.publish_allowed()
+    assert dialog.tabs.currentWidget() is dialog.messages_tab
+    assert dialog.messages[0].code == "A099"
+    assert "Run Analyze again." in dialog.messages_table.item(0, 3).text()
+    assert any(
+        m.code == "A030" and m.layer == "terrain" and "sidecar" in m.message
+        for m in dialog.messages
+    )
+
+    run_analyze(dialog)
+    assert any(m.code == "A030" for m in dialog.messages)
+    publish(dialog)
+    assert [d["title"] for d in applies(server)[0]["datasets"]] == ["parks"]
+
+
 def test_unchecking_a_layer_after_continue_publishes_nothing(make_dialog):
     dialog, server = published_two_layer_map(make_dialog)
     run_analyze(dialog)
@@ -2335,3 +2431,143 @@ def test_cancel_during_a_refused_upload_shows_the_refusal(make_dialog):
     assert applies(server) == []
     assert dialog.status.text() == "Nothing was published. See Messages."
     assert dialog.jobs.runs[0].status == "failed"
+
+
+def test_the_basemap_goes_with_a_new_map_and_again_only_once_it_changes(
+    make_dialog,
+):
+    project = QgsProject.instance()
+    project.addMapLayer(QgsRasterLayer(OSM, "OpenStreetMap", "wms"))
+    point_layer("parks")
+    offered = [
+        {"id": "openstreetmap", "name": "OSM"},
+        {"id": "openfreemap-positron", "name": "Positron"},
+    ]
+    server = PublishServer(capabilities(basemaps=offered))
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    assert applies(server)[0]["maps"][0]["basemap_style"] == "openstreetmap"
+    assert identity.map_entry(project, SERVER)["basemap"] == "openstreetmap"
+    run_analyze(dialog)
+    assert "basemap_style" not in server.manifests[-1]["maps"][0]
+    # A new basemap at the bottom of the project is sent.
+    positron = QgsVectorTileLayer(POSITRON, "Positron")
+    project.addMapLayer(positron, False)
+    root = project.layerTreeRoot()
+    root.insertLayer(len(root.children()), positron)
+    run_analyze(dialog)
+    assert server.manifests[-1]["maps"][0]["basemap_style"] == "openfreemap-positron"
+
+
+def test_the_basemap_is_recorded_only_when_geolens_applied_the_styling(
+    make_dialog,
+):
+    project = QgsProject.instance()
+    project.addMapLayer(QgsRasterLayer(OSM, "OpenStreetMap", "wms"))
+    point_layer("parks")
+    server = PublishServer(
+        capabilities(basemaps=[{"id": "openstreetmap", "name": "OSM"}])
+    )
+    server.map_styling = "kept"
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    publish(dialog)
+    assert applies(server)[0]["maps"][0]["basemap_style"] == "openstreetmap"
+    # GeoLens kept the map's styling, its basemap included, so the next
+    # publish still differs from what the project last recorded.
+    assert identity.map_entry(project, SERVER)["basemap"] is None
+    server.map_styling = "applied"
+    server.dataset_action = "skip"
+    run_analyze(dialog)
+    publish(dialog)
+    assert identity.map_entry(project, SERVER)["basemap"] == "openstreetmap"
+
+
+def test_a_basemap_geolens_kept_while_applying_styling_is_not_recorded(
+    make_dialog,
+):
+    project = QgsProject.instance()
+    project.addMapLayer(QgsRasterLayer(OSM, "OpenStreetMap", "wms"))
+    point_layer("parks")
+    server = PublishServer(
+        capabilities(basemaps=[{"id": "openstreetmap", "name": "OSM"}])
+    )
+    # No severity: the code alone makes it information.
+    server.map_messages = [
+        {
+            "code": "A075",
+            "message": "The basemap set in GeoLens was kept.",
+            "part": "basemap",
+        }
+    ]
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    publish(dialog)
+    entry = identity.map_entry(project, SERVER)
+    assert entry["map_id"] == MAP_ID
+    assert entry["basemap"] is None
+    (kept,) = [m for m in dialog.messages if m.code == "A075"]
+    assert (kept.severity, kept.message) == (
+        analyze.INFO,
+        "The basemap set in GeoLens was kept.",
+    )
+    # A kept view leaves the basemap GeoLens took to be recorded.
+    server.map_messages = [
+        {"code": "A075", "severity": "info", "message": "", "part": "view"}
+    ]
+    server.dataset_action = "skip"
+    run_analyze(dialog)
+    publish(dialog)
+    assert identity.map_entry(project, SERVER)["basemap"] == "openstreetmap"
+
+
+def test_the_thumbnail_draws_the_layers_in_the_order_qgis_does(
+    make_dialog, monkeypatch
+):
+    first = point_layer("first")
+    second = point_layer("second")
+    root = QgsProject.instance().layerTreeRoot()
+    root.setCustomLayerOrder([first, second])
+    root.setHasCustomLayerOrder(True)
+    drawn = []
+    real = thumbnail.map_settings
+
+    def record(canvas, layers):
+        drawn.append([layer.name() for layer in layers])
+        return real(canvas, layers)
+
+    monkeypatch.setattr(thumbnail, "map_settings", record)
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    assert drawn == [["first", "second"]]
+
+
+def test_a_map_published_before_basemaps_were_recorded_keeps_its_basemap(
+    make_dialog,
+):
+    project = QgsProject.instance()
+    project.addMapLayer(QgsRasterLayer(OSM, "OpenStreetMap", "wms"))
+    point_layer("parks")
+    identity.record_map(project, SERVER, {"manifest_key": "map-key", "map_id": MAP_ID})
+    server = PublishServer(
+        capabilities(basemaps=[{"id": "openstreetmap", "name": "OSM"}]),
+        prior={"id": MAP_ID, "visibility": "internal", "groups": []},
+    )
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    assert "basemap_style" not in server.manifests[-1]["maps"][0]
+    publish(dialog)
+    assert all("basemap_style" not in m["maps"][0] for m in applies(server))
+    # Recorded now, so a later change of basemap in QGIS is sent.
+    assert identity.map_entry(project, SERVER)["basemap"] == "openstreetmap"

@@ -128,6 +128,10 @@ class Record:
     # A publish as new: the project stops naming the earlier map even when the
     # new one isn't written yet, so the next publish can't replace the old map.
     as_new: bool = False
+    # The server basemap the project's basemap matched, "" for none; None
+    # keeps what the last publish recorded, as does a publish whose basemap
+    # GeoLens kept.
+    basemap: str | None = None
     # Set when the project is cleared, as opening or starting another one
     # does, so keys aren't written into a project the publish didn't start from.
     moved: bool = field(default=False, init=False)
@@ -218,6 +222,11 @@ class Record:
                 "embed": links.get("embed") or (before.get("embed") if same else None),
                 "visibility": result.get("visibility"),
                 "groups": list(result.get("groups") or ()),
+                "basemap": (
+                    self.basemap
+                    if self.basemap is not None and not _basemap_kept(result)
+                    else (before.get("basemap") if same else None)
+                ),
                 "layers": {
                     key: layer
                     for key, layer in self.map_layers.items()
@@ -232,6 +241,16 @@ def apply_refused(error) -> bool:
     may come from a proxy after GeoLens applied the manifest."""
     status = getattr(error, "status", None)
     return status is not None and status < 500
+
+
+def _basemap_kept(map_result: dict[str, Any]) -> bool:
+    """Whether GeoLens kept the map's basemap instead of the one sent."""
+    return map_result.get("styling") == "kept" or any(
+        isinstance(m, dict)
+        and m.get("code") == analyze.KEPT_PART
+        and m.get("part") == "basemap"
+        for m in map_result.get("messages") or ()
+    )
 
 
 def only_waiting_on_jobs(map_result: dict[str, Any]) -> bool:

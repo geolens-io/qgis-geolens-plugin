@@ -96,6 +96,10 @@
         <translation>Acerca del complemento GeoLens para QGIS</translation>
     </message>
     <message>
+        <source>Accept, or restyle the layer in GeoLens</source>
+        <translation>Acéptelo o cambie el estilo de la capa en GeoLens</translation>
+    </message>
+    <message>
         <source>Action</source>
         <translation>Acción</translation>
     </message>
@@ -182,6 +186,10 @@
     <message>
         <source>Adding {title}…</source>
         <translation>Añadiendo {title}…</translation>
+    </message>
+    <message>
+        <source>Adjust the label scale range, or accept</source>
+        <translation>Ajuste el intervalo de escalas de las etiquetas o acéptelo</translation>
     </message>
     <message>
         <source>All types</source>
@@ -286,6 +294,10 @@
     <message>
         <source>Choose a GeoLens connection, or add one with New.</source>
         <translation>Elija una conexión de GeoLens o añada una con Nueva.</translation>
+    </message>
+    <message>
+        <source>Choose a field with a shorter name, or accept</source>
+        <translation>Elija un campo con un nombre más corto o acéptelo</translation>
     </message>
     <message>
         <source>Choose who can open it</source>
@@ -492,6 +504,10 @@
         <translation>Todos en su organización pueden abrirlo.</translation>
     </message>
     <message>
+        <source>Export a self-contained GeoTIFF and use that copy</source>
+        <translation>Exporte un GeoTIFF autónomo y use esa copia</translation>
+    </message>
+    <message>
         <source>Export layers for GeoLens</source>
         <translation>Exportar capas para GeoLens</translation>
     </message>
@@ -546,6 +562,10 @@
     <message>
         <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
         <translation>GeoLens no puede confirmar que las ediciones de esta capa estén sincronizadas, por lo que no se publicará como referencia.</translation>
+    </message>
+    <message>
+        <source>GeoLens can't keep these label settings ({detail}).</source>
+        <translation>GeoLens no puede conservar estos ajustes de etiquetado ({detail}).</translation>
     </message>
     <message>
         <source>GeoLens connection</source>
@@ -624,12 +644,20 @@
         <translation>GeoLens acepta como máximo 100 conjuntos de datos y 200 capas de mapa en una publicación.</translation>
     </message>
     <message>
+        <source>GeoLens will use its default raster style and drop these settings ({detail}).</source>
+        <translation>GeoLens usará el estilo ráster predeterminado y omitirá estos ajustes ({detail}).</translation>
+    </message>
+    <message>
         <source>Help</source>
         <translation>Ayuda</translation>
     </message>
     <message>
         <source>If Everyone is refused, use Organization</source>
         <translation>Si se rechaza Todos, usar Organización</translation>
+    </message>
+    <message>
+        <source>If layer styling changed in GeoLens since it was last published, the map keeps all its styling. Otherwise GeoLens applies the project's layer styling and keeps edits to the view, basemap or bookmarks.</source>
+        <translation>Si el estilo de las capas cambió en GeoLens desde que se publicó por última vez, el mapa conserva todos sus estilos. En caso contrario, GeoLens aplica el estilo de las capas del proyecto y conserva los cambios en la vista, el mapa base o los marcadores.</translation>
     </message>
     <message>
         <source>Include in map</source>
@@ -660,12 +688,20 @@
         <translation>Clave</translation>
     </message>
     <message>
+        <source>Label with a field, or accept</source>
+        <translation>Etiquete con un campo o acéptelo</translation>
+    </message>
+    <message>
         <source>Layer</source>
         <translation>Capa</translation>
     </message>
     <message>
         <source>Layer added to the map</source>
         <translation>Capa añadida al mapa</translation>
+    </message>
+    <message>
+        <source>Layer order changed</source>
+        <translation>Orden de las capas cambiado</translation>
     </message>
     <message>
         <source>Layer removed from the map; its data stays on the server</source>
@@ -718,6 +754,10 @@
     <message>
         <source>More datasets in the GeoLens panel</source>
         <translation>Más conjuntos de datos en el panel de GeoLens</translation>
+    </message>
+    <message>
+        <source>Move the layer into a top-level group, or accept</source>
+        <translation>Mueva la capa a un grupo de primer nivel o acéptelo</translation>
     </message>
     <message>
         <source>Moving your saved GeoLens API key into the QGIS authentication database.</source>
@@ -810,6 +850,10 @@
     <message>
         <source>Only features in the current map extent</source>
         <translation>Solo los objetos espaciales de la extensión actual del mapa</translation>
+    </message>
+    <message>
+        <source>Only the features matching this layer's filter are published.</source>
+        <translation>Solo se publican los objetos espaciales que cumplen el filtro de esta capa.</translation>
     </message>
     <message>
         <source>Only you and these groups can open it: {groups}.</source>
@@ -1204,10 +1248,6 @@
         <translation>Estado</translation>
     </message>
     <message>
-        <source>Styling edited in GeoLens since the last publish is kept. The rest of the map's styling is replaced with this project's.</source>
-        <translation>Se conserva el estilo editado en GeoLens desde la última publicación. El resto del estilo del mapa se reemplaza por el de este proyecto.</translation>
-    </message>
-    <message>
         <source>Styling on republish</source>
         <translation>Estilo al volver a publicar</translation>
     </message>
@@ -1292,6 +1332,10 @@
         <translation>El conjunto de datos se reemplazó en el servidor mientras se cargaba, por lo que la sincronización queda desactivada para esta capa. Vuelva a añadirlo para editarlo.</translation>
     </message>
     <message>
+        <source>The existing map keeps its basemap.</source>
+        <translation>El mapa existente conserva su mapa base.</translation>
+    </message>
+    <message>
         <source>The exported file is larger than the server accepts.</source>
         <translation>El archivo exportado es más grande de lo que acepta el servidor.</translation>
     </message>
@@ -1314,6 +1358,14 @@
     <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>El máximo de objetos espaciales que descarga Añadir objetos espaciales. Las teselas no están limitadas por esto.</translation>
+    </message>
+    <message>
+        <source>The new map uses the server default.</source>
+        <translation>El mapa nuevo usa el mapa base predeterminado del servidor.</translation>
+    </message>
+    <message>
+        <source>The project's basemap is hidden. GeoLens always shows a basemap.</source>
+        <translation>El mapa base del proyecto está oculto. GeoLens siempre muestra un mapa base.</translation>
     </message>
     <message>
         <source>The publish was cancelled while GeoLens wrote the data, so the map wasn't updated. Publish again once the jobs finish.</source>
@@ -1400,6 +1452,10 @@
         <translation>Este servidor GeoLens solo permite a los administradores hacer públicos los elementos.</translation>
     </message>
     <message>
+        <source>This GeoTIFF will be skipped because it has sidecar files.</source>
+        <translation>Se omitirá este GeoTIFF porque tiene archivos auxiliares.</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>Este conjunto de datos se reemplazó en el servidor de GeoLens después de cargar la capa, por lo que sus ediciones no se enviaron. Vuelva a cargar el conjunto de datos con Añadir objetos espaciales y rehaga allí sus ediciones. Esta capa las conserva como referencia.</translation>
     </message>
@@ -1444,6 +1500,10 @@
         <translation>Esta publicación reemplaza elementos en {server}:</translation>
     </message>
     <message>
+        <source>This server does not offer the project's basemap.</source>
+        <translation>Este servidor no ofrece el mapa base del proyecto.</translation>
+    </message>
+    <message>
         <source>This server has no datasets you can see yet.</source>
         <translation>Este servidor aún no tiene conjuntos de datos que pueda ver.</translation>
     </message>
@@ -1478,6 +1538,10 @@
     <message>
         <source>Uploading layers for the check…</source>
         <translation>Subiendo capas para la comprobación…</translation>
+    </message>
+    <message>
+        <source>Use a basemap this server offers, or accept</source>
+        <translation>Use un mapa base que ofrezca este servidor o acéptelo</translation>
     </message>
     <message>
         <source>Vector</source>
@@ -1528,36 +1592,200 @@
         <translation>Su cuenta de GeoLens no tiene el permiso de subida.</translation>
     </message>
     <message>
+        <source>background</source>
+        <translation>fondo</translation>
+    </message>
+    <message>
+        <source>band 1 in grey</source>
+        <translation>banda 1 en escala de grises</translation>
+    </message>
+    <message>
+        <source>band combination {bands}</source>
+        <translation>combinación de bandas {bands}</translation>
+    </message>
+    <message>
+        <source>band {band}</source>
+        <translation>banda {band}</translation>
+    </message>
+    <message>
+        <source>basemap</source>
+        <translation>mapa base</translation>
+    </message>
+    <message>
+        <source>brightness, contrast or gamma</source>
+        <translation>brillo, contraste o gamma</translation>
+    </message>
+    <message>
+        <source>calculated fields</source>
+        <translation>campos calculados</translation>
+    </message>
+    <message>
         <source>cancelled</source>
         <translation>cancelado</translation>
+    </message>
+    <message>
+        <source>colour ramp</source>
+        <translation>rampa de color</translation>
     </message>
     <message>
         <source>complete</source>
         <translation>completado</translation>
     </message>
     <message>
+        <source>contours</source>
+        <translation>curvas de nivel</translation>
+    </message>
+    <message>
+        <source>contrast stretch (GeoLens draws 0 to the type's maximum)</source>
+        <translation>estiramiento del contraste (GeoLens usa de 0 al valor máximo del tipo de datos)</translation>
+    </message>
+    <message>
+        <source>data-defined properties</source>
+        <translation>propiedades definidas por datos</translation>
+    </message>
+    <message>
         <source>failed</source>
         <translation>fallido</translation>
+    </message>
+    <message>
+        <source>field name exceeds {limit} characters, labels omitted</source>
+        <translation>el nombre del campo supera los {limit} caracteres y se omitirán las etiquetas</translation>
+    </message>
+    <message>
+        <source>fields in popups</source>
+        <translation>campos de las ventanas emergentes</translation>
+    </message>
+    <message>
+        <source>filters</source>
+        <translation>filtros</translation>
     </message>
     <message>
         <source>finished</source>
         <translation>finalizado</translation>
     </message>
     <message>
+        <source>font size limited to {limit} pixels</source>
+        <translation>tamaño de letra limitado a {limit} píxeles</translation>
+    </message>
+    <message>
+        <source>group "{group}" is folded into folder "{folder}"</source>
+        <translation>el grupo «{group}» se integra en la carpeta «{folder}»</translation>
+    </message>
+    <message>
+        <source>halo transparency</source>
+        <translation>transparencia del halo</translation>
+    </message>
+    <message>
+        <source>halo width limited to {limit} pixels</source>
+        <translation>ancho del halo limitado a {limit} píxeles</translation>
+    </message>
+    <message>
+        <source>heatmap labels are not published</source>
+        <translation>no se publicarán las etiquetas del mapa de calor</translation>
+    </message>
+    <message>
         <source>held for review</source>
         <translation>retenido para revisión</translation>
+    </message>
+    <message>
+        <source>hillshade</source>
+        <translation>sombreado del relieve</translation>
+    </message>
+    <message>
+        <source>horizontal placement (drawn along the line)</source>
+        <translation>posición horizontal (las etiquetas seguirán la línea)</translation>
+    </message>
+    <message>
+        <source>invalid font size, labels omitted</source>
+        <translation>el tamaño de letra no es válido y se omitirán las etiquetas</translation>
+    </message>
+    <message>
+        <source>invalid halo width, halo omitted</source>
+        <translation>el ancho del halo no es válido y se omitirá el halo</translation>
+    </message>
+    <message>
+        <source>label {settings}</source>
+        <translation>etiquetado ({settings})</translation>
+    </message>
+    <message>
+        <source>labels</source>
+        <translation>etiquetas</translation>
+    </message>
+    <message>
+        <source>labels built from an expression are not published (GeoLens labels name a field)</source>
+        <translation>no se publicarán las etiquetas basadas en expresiones (GeoLens usa un campo para las etiquetas)</translation>
+    </message>
+    <message>
+        <source>layer display</source>
+        <translation>visualización de la capa</translation>
+    </message>
+    <message>
+        <source>letter case</source>
+        <translation>mayúsculas y minúsculas</translation>
+    </message>
+    <message>
+        <source>line wrapping</source>
+        <translation>ajuste de línea</translation>
     </message>
     <message>
         <source>map</source>
         <translation>mapa</translation>
     </message>
     <message>
+        <source>map units treated as pixels</source>
+        <translation>las unidades del mapa se interpretarán como píxeles</translation>
+    </message>
+    <message>
+        <source>metres treated as pixels</source>
+        <translation>los metros se interpretarán como píxeles</translation>
+    </message>
+    <message>
+        <source>nested groups</source>
+        <translation>grupos anidados</translation>
+    </message>
+    <message>
         <source>new</source>
         <translation>nuevo</translation>
     </message>
     <message>
+        <source>no visible zoom range for labels</source>
+        <translation>las etiquetas no serán visibles en ningún nivel de zoom</translation>
+    </message>
+    <message>
+        <source>none</source>
+        <translation>ninguna</translation>
+    </message>
+    <message>
         <source>not found</source>
         <translation>no encontrado</translation>
+    </message>
+    <message>
+        <source>number format</source>
+        <translation>formato numérico</translation>
+    </message>
+    <message>
+        <source>offset</source>
+        <translation>desplazamiento</translation>
+    </message>
+    <message>
+        <source>overlap only where needed</source>
+        <translation>superposición solo cuando sea necesario</translation>
+    </message>
+    <message>
+        <source>palette</source>
+        <translation>paleta</translation>
+    </message>
+    <message>
+        <source>percentages treated as pixels</source>
+        <translation>los porcentajes se interpretarán como píxeles</translation>
+    </message>
+    <message>
+        <source>placement along the outline (drawn at the centre)</source>
+        <translation>posición en el contorno (las etiquetas se colocarán en el centro)</translation>
+    </message>
+    <message>
+        <source>placement outside the polygon (drawn at the centre)</source>
+        <translation>posición fuera del polígono (las etiquetas se colocarán en el centro)</translation>
     </message>
     <message>
         <source>published</source>
@@ -1566,6 +1794,10 @@
     <message>
         <source>queued</source>
         <translation>en cola</translation>
+    </message>
+    <message>
+        <source>raster display</source>
+        <translation>visualización del ráster</translation>
     </message>
     <message>
         <source>reference</source>
@@ -1580,8 +1812,28 @@
         <translation>reemplazar</translation>
     </message>
     <message>
+        <source>rotation</source>
+        <translation>rotación</translation>
+    </message>
+    <message>
+        <source>rule-based labels are not published</source>
+        <translation>no se publicarán las etiquetas basadas en reglas</translation>
+    </message>
+    <message>
         <source>running</source>
         <translation>en ejecución</translation>
+    </message>
+    <message>
+        <source>saturation or colourize</source>
+        <translation>saturación o coloreado</translation>
+    </message>
+    <message>
+        <source>shadow</source>
+        <translation>sombra</translation>
+    </message>
+    <message>
+        <source>single colour</source>
+        <translation>color único</translation>
     </message>
     <message>
         <source>split into several datasets</source>
@@ -1590,6 +1842,18 @@
     <message>
         <source>still being written</source>
         <translation>aún se está escribiendo</translation>
+    </message>
+    <message>
+        <source>styling rules</source>
+        <translation>reglas de estilo</translation>
+    </message>
+    <message>
+        <source>symbols</source>
+        <translation>símbolos</translation>
+    </message>
+    <message>
+        <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
+        <translation>el intervalo de escalas está vacío, por lo que QGIS no muestra etiquetas y no se publicará ninguna</translation>
     </message>
     <message>
         <source>unchanged</source>
@@ -1602,6 +1866,18 @@
     <message>
         <source>upload</source>
         <translation>subir</translation>
+    </message>
+    <message>
+        <source>value range</source>
+        <translation>intervalo de valores</translation>
+    </message>
+    <message>
+        <source>visible scale range</source>
+        <translation>intervalo de escalas visibles</translation>
+    </message>
+    <message>
+        <source>white to black</source>
+        <translation>de blanco a negro</translation>
     </message>
     <message>
         <source>{count} band</source>
@@ -1650,6 +1926,10 @@
     <message>
         <source>{job} is queued again. Publish again once it finishes to update the map.</source>
         <translation>{job} está de nuevo en cola. Vuelva a publicar cuando termine para actualizar el mapa.</translation>
+    </message>
+    <message>
+        <source>{kind} labels are not published</source>
+        <translation>no se publicarán las etiquetas de tipo {kind}</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

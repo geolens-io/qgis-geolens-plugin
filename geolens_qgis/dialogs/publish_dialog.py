@@ -7,8 +7,15 @@ import threading
 import traceback
 from pathlib import Path
 
-from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProject, QgsTask
-from qgis.PyQt.QtCore import Qt, QUrl, pyqtSlot
+from qgis.core import (
+    Qgis,
+    QgsApplication,
+    QgsMessageLog,
+    QgsProject,
+    QgsTask,
+    QgsVectorLayer,
+)
+from qgis.PyQt.QtCore import Qt, QTimer, QUrl, pyqtSlot
 from qgis.PyQt.QtGui import QDesktopServices, QFont
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
@@ -42,14 +49,18 @@ from ..connections import current_connection_name, saved_connections
 from ..i18n import tr
 from ..publish import analyze, compare, identity, thumbnail
 from ..publish import run as publish_run
-from ..publish.export import TABLE, ExportTask, plan_export
+from ..publish.export import RASTER, TABLE, ExportTask, plan_export
 from ..publish.manifest import (
     LEVEL_RANK,
     LayerChoice,
     Sharing,
+    Skipped,
+    basemap_layer,
     client_block,
     dataset_entry,
     draft,
+    draw_rank,
+    folders,
     item_sharing,
     set_public_fallback,
     set_sharing,
@@ -392,6 +403,7 @@ def change_text(kind: str) -> str:
         compare.ADDED: tr("Layer added to the map"),
         compare.REMOVED: tr("Layer removed from the map; its data stays on the server"),
         compare.RESTYLED: tr("Layer styling changed"),
+        compare.MOVED: tr("Layer order changed"),
         compare.REPLACED: tr("Data replaced"),
         compare.NEW: tr("New data"),
     }.get(kind, kind)
@@ -417,8 +429,10 @@ class OverwriteDialog(QDialog):
         if info.styling == "replace_if_unedited":
             lines.append(
                 tr(
-                    "Styling edited in GeoLens since the last publish is kept. "
-                    "The rest of the map's styling is replaced with this project's."
+                    "If layer styling changed in GeoLens since it was last published, "
+                    "the map keeps all its styling. Otherwise GeoLens applies the "
+                    "project's layer styling and keeps edits to the view, basemap "
+                    "or bookmarks."
                 )
             )
         elif info.styling == "replace":
@@ -526,8 +540,10 @@ class PublishDialog(QDialog):
         # Layer choices and styles changed, and their count when Analyze began.
         self._layer_edits = 0
         self._analyze_edits = 0
+        self._analyzed_layout: tuple = ()
         # The keys the project linked to GeoLens when Analyze built its draft.
         self._analyzed_keys: tuple | None = None
+        self._analyzed_selection: tuple | None = None
         self.last_manifest: dict | None = None
         # The map's (level, group ids) on the server, read just before each
         # Analyze and publish; None when unknown.
@@ -537,6 +553,7 @@ class PublishDialog(QDialog):
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
         self._tasks: list[QgsTask] = []
+        self._pending_check = None
         self._export_folder: Path | None = None
         self._generation = 0
         # The Name Analyze submitted, which Content lists even if the field changes.
@@ -741,6 +758,9 @@ class PublishDialog(QDialog):
             self.in_map[layer.id()] = include
             include.toggled.connect(self._layers_changed)
             layer.styleChanged.connect(self._layers_changed)
+            if isinstance(layer, QgsVectorLayer):
+                layer.selectionChanged.connect(self._selection_changed)
+                layer.subsetStringChanged.connect(self._source_changed)
         layout.addWidget(self.layers_table, 1)
         form = QFormLayout()
         self.editing_label = QLabel(tr("Unknown until connected."))
@@ -986,6 +1006,23 @@ class PublishDialog(QDialog):
     def _sharing_changed(self, *_):
         self._update_publish()
 
+    @pyqtSlot()
+    def _selection_changed(self):
+        # Let the export take the only copy of the selected feature ids.
+        box = self.selected_only.get(self.sender().id())
+        if box is not None and box.isChecked():
+            self._source_changed()
+
+    def _source_changed(self):
+        warn = (
+            self.analyzed
+            and not self.busy
+            and not analyze.blocks_publish(self.messages)
+        )
+        self._layers_changed()
+        if warn:
+            self._stale(self._saved())
+
     def _layers_changed(self, *_):
         # Analyze's draft, and the Compare built from it, no longer match.
         self._layer_edits += 1
@@ -1052,29 +1089,55 @@ class PublishDialog(QDialog):
 
     # Tasks
 
-    def _run(self, description, work, done, failed=None):
+    def _run(
+        self, description, work, done, failed=None, *, defer=False, publishing=False
+    ):
         generation = self._generation
 
         def run(_task):
             return (work(),)
 
+        def report(error):
+            if not isinstance(error, (ValueError, OSError)) and not hasattr(
+                error, "status"
+            ):
+                QgsMessageLog.logMessage(
+                    "".join(traceback.format_exception(error)),
+                    LOG_TAG,
+                    Qgis.MessageLevel.Critical,
+                )
+            (failed or self._load_failed)(error)
+
         def finished(exception, value=None):
             self._tasks.remove(task)
             if generation != self._generation:
+                return
+
+            if defer and exception is None:
+                # QGIS can leave the export queued indefinitely if it is
+                # submitted while the manager is finishing the connection check.
+                pending = (done, publishing)
+                self._pending_check = pending
+
+                def resume():
+                    if self._pending_check is not pending:
+                        return
+                    self._pending_check = None
+                    if generation != self._generation:
+                        return
+                    self._set_busy(False)
+                    try:
+                        done(value[0])
+                    except Exception as error:  # broad: Qt slots must not raise
+                        report(error)
+
+                QTimer.singleShot(0, resume)
                 return
             self._set_busy(False)
             if exception is None:
                 done(value[0])
             else:
-                if not isinstance(exception, (ValueError, OSError)) and not hasattr(
-                    exception, "status"
-                ):
-                    QgsMessageLog.logMessage(
-                        "".join(traceback.format_exception(exception)),
-                        LOG_TAG,
-                        Qgis.MessageLevel.Critical,
-                    )
-                (failed or self._load_failed)(exception)
+                report(exception)
 
         task = QgsTask.fromFunction(
             description, run, on_finished=finished, flags=QgsTask.Flag.Silent
@@ -1087,6 +1150,7 @@ class PublishDialog(QDialog):
     def busy(self) -> bool:
         return (
             bool(self._tasks)
+            or self._pending_check is not None
             or self._publish_task is not None
             or self._thumbnail_job is not None
         )
@@ -1119,7 +1183,19 @@ class PublishDialog(QDialog):
     def _show_progress(self, value):
         self.progress.setValue(int(value))
 
+    def _export_cancelled(self, publishing):
+        self._set_busy(False)
+        self.status.setText(
+            tr("The publish was cancelled. Nothing was sent.")
+            if publishing
+            else tr("Analyze was cancelled.")
+        )
+
     def cancel_analyze(self):
+        if self._pending_check is not None:
+            _, publishing = self._pending_check
+            self._pending_check = None
+            self._export_cancelled(publishing)
         for task in self._tasks:
             task.cancel()
 
@@ -1142,6 +1218,7 @@ class PublishDialog(QDialog):
         if publish is None:
             self.analyzed = False
             self._analyze_edits = self._layer_edits
+            self._analyzed_layout = self._map_layout()
         saved = self._saved()
         if saved is None or self.connection is None:
             self._show_messages(
@@ -1198,6 +1275,8 @@ class PublishDialog(QDialog):
             read,
             lambda value: self._checked_connection(saved, value, publish),
             failed=lambda error: self._show_messages([read_failed_message(error)]),
+            defer=True,
+            publishing=publish is not None,
         )
 
     def _checked_connection(self, saved, value, publish=None):
@@ -1249,12 +1328,7 @@ class PublishDialog(QDialog):
         result = task.result
         if task.isCanceled():
             self._remove_export()
-            self._set_busy(False)
-            self.status.setText(
-                tr("Analyze was cancelled.")
-                if publish is None
-                else tr("The publish was cancelled. Nothing was sent.")
-            )
+            self._export_cancelled(publish is not None)
             return
         if task.error:
             rows.append(analyze.Message("A099", analyze.ERROR, task.error))
@@ -1299,6 +1373,19 @@ class PublishDialog(QDialog):
                     visible=visible.get(layer.id(), True),
                 )
             )
+            if item is not None and item.kind != RASTER and layer.subsetString():
+                rows.append(
+                    analyze.Message(
+                        "A035",
+                        analyze.INFO,
+                        tr(
+                            "Only the features matching this layer's filter "
+                            "are published."
+                        ),
+                        layer=layer.name(),
+                        layer_id=layer.id(),
+                    )
+                )
             if reference and reference.editable and self.dock is not None:
                 if layer.id() not in self.dock.baselines:
                     rows.append(
@@ -1407,9 +1494,12 @@ class PublishDialog(QDialog):
             uploads.append((entry, item.path))
         map_key = None
         map_sharing, map_spec = shown, None
+        new_map, basemap_before = True, None
         if self.mode == "map":
             stored_map = identity.map_entry(self.project, saved.url)
             if not as_new:
+                new_map = not stored_map.get("map_id")
+                basemap_before = stored_map.get("basemap")
                 map_key = stored_map.get("manifest_key")
                 # Levels nobody would mistake for a change made in GeoLens.
                 map_spec = (stored_map.get("visibility"), self._loaded_level)
@@ -1446,6 +1536,16 @@ class PublishDialog(QDialog):
             datasets=datasets,
             dry_run=publish is None,
             rule_legends=version >= analyze.RULE_LEGENDS_FROM,
+            basemaps=self._basemaps(document, choices),
+            skipped=[
+                Skipped(
+                    issue.layer_id, issue.layer_name, issue.loss_kind, issue.loss_detail
+                )
+                for issue in result.issues
+                if issue.loss_kind
+            ],
+            new_map=new_map,
+            basemap_before=basemap_before,
         )
         if map_key:
             # The server names a layer the map no longer lists by its key.
@@ -1457,6 +1557,29 @@ class PublishDialog(QDialog):
         for key, items in result_draft.losses.items():
             layer = by_key[key]
             rows += analyze.loss_messages(items, layer.name(), layer.id())
+        base = result_draft.basemap_layer
+        if base is not None:
+            # A basemap mismatch has its own warning below.
+            rows = [
+                row
+                for row in rows
+                if not (row.code == "A030" and row.layer_id == base.id())
+            ]
+            rows += analyze.loss_messages(
+                result_draft.basemap_losses, base.name(), base.id()
+            )
+        # An export can skip a layer without a QGIS edit. Publish as New
+        # changes manifest keys, so compare the actual choices by layer id.
+        selection = (
+            tuple((c.layer.id(), c.kind, c.dataset_id, c.in_map) for c in choices),
+            result_draft.basemap_id,
+        )
+        if publish is None:
+            self._analyzed_selection = selection
+        elif self._stale(saved, selection=selection, rows=rows):
+            self._remove_export()
+            self._set_busy(False)
+            return
         self.last_manifest = result_draft.manifest
         self._choice_names = dict(result_draft.names)
         sizes = {
@@ -1469,10 +1592,6 @@ class PublishDialog(QDialog):
         ):
             self._remove_export()
             self._finish(rows, choices, map_key, {}, sizes)
-            return
-        if publish is not None and self._stale(saved):
-            self._remove_export()
-            self._set_busy(False)
             return
         if publish is not None:
             refresh = sharing_refresh(
@@ -1587,10 +1706,14 @@ class PublishDialog(QDialog):
             ),
         )
 
-    def _stale(self, saved) -> bool:
+    def _stale(self, saved, *, selection=None, rows=()) -> bool:
         """Whether what Analyze compared no longer describes the publish, so
         Analyze must run again; says why in Messages."""
-        if self._layer_edits != self._analyze_edits:
+        if (
+            self._layer_edits != self._analyze_edits
+            or self._map_layout() != self._analyzed_layout
+            or (selection is not None and selection != self._analyzed_selection)
+        ):
             text = tr(
                 "The layers changed after Analyze, so nothing was published. "
                 "Run Analyze again."
@@ -1602,7 +1725,7 @@ class PublishDialog(QDialog):
             )
         else:
             return False
-        self._show_messages([analyze.Message("A099", analyze.ERROR, text)])
+        self._show_messages([analyze.Message("A099", analyze.ERROR, text), *rows])
         self.analyzed = False
         self._update_publish()
         return True
@@ -1660,6 +1783,7 @@ class PublishDialog(QDialog):
             sharing_level=sharing.level,
             sharing_groups=list(sharing.groups or ()),
             as_new=bool(publish.get("as_new")),
+            basemap=result_draft.basemap_id,
         )
         folder, self._export_folder = self._export_folder, None
         names = dict(result_draft.names)
@@ -1672,7 +1796,7 @@ class PublishDialog(QDialog):
         def start(uri=None):
             drawn.append(True)
             self._thumbnail_job = None
-            if generation != self._generation:
+            if generation != self._generation or self._stale(saved):
                 if folder is not None:
                     shutil.rmtree(folder, ignore_errors=True)
                 self._set_busy(False)
@@ -1685,9 +1809,15 @@ class PublishDialog(QDialog):
 
         generation = self._generation
         if has_map and self.mode == "map":
-            layers = [
-                c.layer for c in choices if c.in_map and c.kind != TABLE and c.visible
-            ]
+            rank = draw_rank(self.project)
+            layers = sorted(
+                (
+                    c.layer
+                    for c in choices
+                    if c.in_map and c.kind != TABLE and c.visible
+                ),
+                key=lambda layer: rank.get(layer.id(), len(rank)),
+            )
             self._set_busy(True, tr("Drawing the map thumbnail…"))
             job = thumbnail.render(
                 thumbnail.map_settings(self.iface.mapCanvas(), layers), start
@@ -1807,6 +1937,39 @@ class PublishDialog(QDialog):
         found = self.collection_combo.itemData(index) if index >= 0 else None
         return {"id": found} if found else {"name": text}
 
+    def _basemap_excluded(self, layer):
+        box = self.in_map.get(layer.id())
+        return box is not None and not box.isChecked()
+
+    def _basemaps(self, document, choices):
+        if self.mode != "map":
+            return None
+        base = basemap_layer(self.project, {c.layer.id() for c in choices})
+        if base is not None and self._basemap_excluded(base):
+            return None
+        return [
+            str(b["id"])
+            for b in document.get("basemaps") or ()
+            if isinstance(b, dict) and b.get("id")
+        ]
+
+    def _map_layout(self):
+        if self.mode != "map":
+            return ()
+        visible = self._tree_visibility()
+        placement = folders(self.project)
+        rank = draw_rank(self.project)
+        included = (lid for lid, box in self.in_map.items() if box.isChecked())
+        layers = tuple(
+            (lid, visible.get(lid, True), placement.get(lid))
+            for lid in sorted(included, key=lambda lid: rank.get(lid, len(rank)))
+        )
+        # The project can gain a basemap after the dialog lists its layers.
+        base = basemap_layer(self.project)
+        if base is None or self._basemap_excluded(base):
+            return layers, None
+        return layers, (base.id(), visible.get(base.id(), False))
+
     def _tree_visibility(self):
         root = self.project.layerTreeRoot()
         return {
@@ -1864,6 +2027,15 @@ class PublishDialog(QDialog):
     def _finish(self, rows, choices, map_key, compared, sizes):
         self._set_busy(False)
         self._fill_content(choices, map_key, compared, sizes)
+        # Keep showing results for layers removed during the upload. Publish
+        # checks the project's links again before it can use those results.
+        saved = self._saved()
+        if (
+            saved is not None
+            and self._linked_keys(saved) == self._analyzed_keys
+            and self._stale(saved, rows=rows)
+        ):
+            return
         self._show_messages(rows)
 
     def _fill_content(self, choices, map_key, compared, sizes):
@@ -2033,6 +2205,9 @@ class PublishDialog(QDialog):
         for layer in self.layers:
             try:
                 layer.styleChanged.disconnect(self._layers_changed)
+                if isinstance(layer, QgsVectorLayer):
+                    layer.selectionChanged.disconnect(self._selection_changed)
+                    layer.subsetStringChanged.disconnect(self._source_changed)
             except (TypeError, RuntimeError):
                 pass
         # A closed dialog's layers may be deleted; its publishes show in the dock.
