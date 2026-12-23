@@ -2454,6 +2454,7 @@ def test_the_basemap_goes_with_a_new_map_and_again_only_once_it_changes(
     publish(dialog)
     assert applies(server)[0]["maps"][0]["basemap_style"] == "openstreetmap"
     assert identity.map_entry(project, SERVER)["basemap"] == "openstreetmap"
+    server.prior = {"id": MAP_ID, "visibility": "internal", "groups": []}
     run_analyze(dialog)
     assert "basemap_style" not in server.manifests[-1]["maps"][0]
     # A new basemap at the bottom of the project is sent.
