@@ -1151,7 +1151,9 @@ def test_publish_as_new_names_only_items_it_replaces(make_dialog):
 @pytest.mark.parametrize("change", ["narrowed in GeoLens", "sharing level"])
 def test_a_copy_that_opens_wider_than_the_warning_said_is_not_sent(make_dialog, change):
     now = ("internal", []) if change == "narrowed in GeoLens" else ("private", [])
-    dialog, server, _ = as_new_dialog(make_dialog, now, "internal")
+    # At another level the same items open wider, to other people.
+    map_level = "private" if change == "sharing level" else "internal"
+    dialog, server, _ = as_new_dialog(make_dialog, now, "internal", map_level=map_level)
     combo = dialog.sharing_combo
 
     def meanwhile():
@@ -1162,7 +1164,8 @@ def test_a_copy_that_opens_wider_than_the_warning_said_is_not_sent(make_dialog, 
 
     publish_as_new(dialog, meanwhile)
     assert not applies(server) and not dialog.jobs.runs
-    assert "Who can open the new copies changed" in dialog.messages[0].message
+    what = "new copies" if change == "sharing level" else "original items"
+    assert f"Who can open the {what} changed" in dialog.messages[0].message
     assert not dialog.publish_allowed()
 
 
@@ -1231,13 +1234,136 @@ def test_a_copy_is_not_sent_when_its_original_changes_during_the_uploads(
     publish_as_new(dialog, uploading(server, during))
     assert not applies(server)
     (row,) = [m for m in dialog.messages if m.code == "A099"]
-    assert "Who can open the new copies changed" in row.message
+    # Nothing was agreed to for an original as open as its copy.
+    what = "original items" if now == "internal" else "new copies"
+    assert f"Who can open the {what} changed" in row.message
     assert "Nothing was published" in dialog.status.text()
     # The uploads of Analyze and those of the publish.
     assert len(server.uploads) == 2
     assert sorted(server.cancelled) == sorted(server.uploads)
     assert identity.layer_entry(parks, SERVER) == before
     assert not dialog.publish_allowed()
+
+
+@pytest.mark.parametrize("when", ["warning open", "uploading"])
+@pytest.mark.parametrize("path", [PARKS, TOWN])
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("level", ["internal", "public"])
+def test_an_original_hidden_since_analyze_stops_a_copy_nobody_was_warned_about(
+    make_dialog, level, status, path, when
+):
+    dialog, server, _ = as_new_dialog(make_dialog, (level, []), level)
+
+    def hidden():
+        fail_detail(server, path, status)
+
+    info = publish_as_new(
+        dialog, uploading(server, hidden) if when == "uploading" else hidden
+    )
+    assert info.widened == ()
+    assert not applies(server)
+    (row,) = [m for m in dialog.messages if m.code == "A099"]
+    assert "original items changed or couldn't be read" in row.message
+    assert sorted(server.cancelled) == sorted(server.uploads)
+
+
+def while_jobs_run(server, change):
+    """`change` runs when the publish first asks about its jobs."""
+    answer = type(server).__call__
+    changes = [change]
+
+    def poll(self, request, timeout=0):
+        if urlparse(request.full_url).path == "/api/jobs/status/" and changes:
+            changes.pop()()
+        return answer(self, request, timeout)
+
+    server.__class__ = type("Polled", (type(server),), {"__call__": poll})
+
+
+@pytest.mark.parametrize(
+    "now, change",
+    [
+        ("internal", "narrowed"),
+        ("internal", (TOWN, 404)),
+        ("internal", (TOWN, 403)),
+        ("internal", (PARKS, 404)),
+        ("private", (TOWN, 404)),
+        ("private", (TOWN, 503)),
+    ],
+)
+def test_a_map_copy_is_not_created_when_an_original_changes_while_jobs_run(
+    make_dialog, now, change
+):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, (now, []), "internal")
+
+    def during():
+        if change == "narrowed":
+            server.prior = {"id": MAP_ID, "visibility": "private", "groups": []}
+        else:
+            fail_detail(server, *change)
+
+    while_jobs_run(server, during)
+    publish_as_new(dialog)
+    # The datasets' apply; no second one creates the map.
+    (sent,) = applies(server)
+    assert sent["datasets"]
+    assert "the new map wasn't created" in dialog.status.text()
+    assert "copied data stays" in dialog.status.text()
+    assert not identity.map_entry(QgsProject.instance(), SERVER).get("map_id")
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] != "parks-key"
+
+
+def test_a_map_copy_is_created_when_its_originals_stay_the_same(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "internal")
+    polled = []
+    while_jobs_run(server, lambda: polled.append(1))
+    publish_as_new(dialog)
+    assert polled and len(applies(server)) == 2
+    assert applies(server)[1]["maps"][0]["visibility"] == "internal"
+
+
+def test_cancelling_during_the_check_before_the_map_is_a_cancel(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
+
+    def during():
+        fail_detail(server, TOWN, 404)
+        refuse = type(server).__call__
+
+        def cancel_first(self, request, timeout=0):
+            if urlparse(request.full_url).path == TOWN:
+                dialog._publish_task.cancel()
+            return refuse(self, request, timeout)
+
+        server.__class__ = type(
+            "Cancelling", (type(server),), {"__call__": cancel_first}
+        )
+
+    while_jobs_run(server, during)
+    publish_as_new(dialog)
+    assert len(applies(server)) == 1
+    assert "was cancelled while GeoLens wrote the data" in dialog.status.text()
+
+
+@pytest.mark.parametrize("when", ["warning open", "uploading"])
+@pytest.mark.parametrize("other_narrowed", [False, True])
+def test_an_original_that_opens_up_does_not_stop_the_other_copies(
+    make_dialog, other_narrowed, when
+):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("private", []), "internal", names=("parks", "lakes", "trails")
+    )
+    server.details["id-trails-key"] = {"visibility": "internal", "groups": []}
+
+    def widened():
+        server.details["id-lakes-key"] = {"visibility": "public", "groups": []}
+        if other_narrowed:
+            server.details["id-trails-key"] = {"visibility": "private", "groups": []}
+
+    info = publish_as_new(
+        dialog, uploading(server, widened) if when == "uploading" else widened
+    )
+    assert sorted(info.widened) == ["lakes", "parks"]
+    assert bool(applies(server)) != other_narrowed
 
 
 @pytest.mark.parametrize("now", ["private", "internal"])

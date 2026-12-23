@@ -1628,6 +1628,14 @@
         <translation>Wer die neuen Kopien öffnen kann, hat sich geändert, nachdem Sie Als neu veröffentlichen gewählt haben. Daher wurde nichts veröffentlicht. Führen Sie die Analyse erneut aus.</translation>
     </message>
     <message>
+        <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
+        <translation>Wer die Originale öffnen kann, hat sich geändert oder konnte nicht gelesen werden. Daher wurde nichts veröffentlicht. Führen Sie die Analyse erneut aus.</translation>
+    </message>
+    <message>
+        <source>Who can open the original items changed or couldn't be read, so the new map wasn't created. The copied data stays in GeoLens. Run Analyze again.</source>
+        <translation>Wer die Originale öffnen kann, hat sich geändert oder konnte nicht gelesen werden. Daher wurde die neue Karte nicht erstellt. Die kopierten Daten bleiben in GeoLens. Führen Sie die Analyse erneut aus.</translation>
+    </message>
+    <message>
         <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
         <translation>Mit Als neu veröffentlichen könnten mehr Personen die Kopien dieser Elemente öffnen, als die Elemente jetzt öffnen können:</translation>
     </message>

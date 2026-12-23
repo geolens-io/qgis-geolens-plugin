@@ -302,7 +302,7 @@ class PublishRun:
         # Decides the manifest's sharing again from a new read, just before
         # the apply; the decision made at Analyze stands if the read fails.
         self.refresh = refresh
-        # Raises to stop the publish right before the apply.
+        # Raises a GeoLensError to stop the publish right before an apply.
         self.confirm = confirm
         self.upload_jobs: dict[str, str] = {}
         self.jobs: dict[str, JobState] = {}
@@ -617,6 +617,17 @@ class PublishRun:
                 outcome.map_waiting = tr(
                     "GeoLens didn't say who can open the map, so the map wasn't "
                     "updated. Publish again."
+                )
+                return
+        if self.confirm is not None:
+            try:
+                self.confirm()
+            except GeoLensError:
+                self._check(canceled)
+                outcome.map_waiting = tr(
+                    "Who can open the original items changed or couldn't be read, "
+                    "so the new map wasn't created. The copied data stays in "
+                    "GeoLens. Run Analyze again."
                 )
                 return
         response = self._apply(manifest, canceled)

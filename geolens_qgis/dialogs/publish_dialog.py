@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import threading
 import traceback
+from collections import Counter
 from functools import partial
 from pathlib import Path
 
@@ -337,7 +338,14 @@ def opens_wider(state, shown: Sharing) -> bool:
     return rank > now or (rank == now == 0 and bool(groups - state[1]))
 
 
-def copies_changed_text() -> str:
+def copies_changed_text(originals: bool) -> str:
+    """Why Publish as new stopped: the sharing of the `originals` changed, or
+    what the user agreed to for the copies no longer holds."""
+    if originals:
+        return tr(
+            "Who can open the original items changed or couldn't be read, so "
+            "nothing was published. Run Analyze again."
+        )
     return tr(
         "Who can open the new copies changed after you chose Publish as "
         "new, so nothing was published. Run Analyze again."
@@ -345,36 +353,38 @@ def copies_changed_text() -> str:
 
 
 def copies_check(client, originals, shown: Sharing, agreed: tuple, text: str):
-    """A function for the publish task to call right before an apply that
+    """A function for the publish task to call right before each apply that
     makes new copies. It reads who can open the `originals` again and raises
-    `text` when the copies would open more of them to more people than the
-    `agreed` labels say.
+    `text` when a copy not among the `agreed` labels would open to more people.
 
     `originals` holds each original's (is the map, id, label, state read
-    before). When something was agreed to, one that can't be read stops the
-    publish too, unless it was already gone before.
+    before). One that GeoLens showed before and now hides or refuses raises
+    too, since its owner may have narrowed it. Any other failed read raises
+    only when something was agreed to.
     """
 
     def check():
         wider = []
         for is_map, item_id, label, before in originals:
             read = client.map_detail if is_map else client.dataset_detail
-            state = UNREAD
+            state, status = UNREAD, None
             try:
                 state = raw_sharing(read(item_id))
             except Exception as error:  # broad: any failure leaves it unread
-                if getattr(error, "status", None) == 404 and before is None:
+                status = getattr(error, "status", None)
+                if status == 404 and before is None:
                     continue
                 QgsMessageLog.logMessage(
                     f"Couldn't read who can open a copied item: {error}",
                     LOG_TAG,
                     Qgis.MessageLevel.Info,
                 )
-            if agreed and (state is None or state is UNREAD):
+            unread = state is None or state is UNREAD
+            if unread and (agreed or status in (403, 404)):
                 raise GeoLensError(text)
             if opens_wider(state, shown):
                 wider.append(label)
-        if wider and tuple(wider) != agreed:
+        if Counter(wider) - Counter(agreed):
             raise GeoLensError(text)
 
     return check
@@ -1937,8 +1947,13 @@ class PublishDialog(QDialog):
             refresh = sharing_refresh(
                 self.connection.client,
                 self.mode,
-                identity.map_entry(self.project, saved.url),
-                [identity.layer_entry(layer, saved.url) for layer in included],
+                # New copies take nothing from the originals' sharing.
+                {} if as_new else identity.map_entry(self.project, saved.url),
+                (
+                    []
+                    if as_new
+                    else [identity.layer_entry(layer, saved.url) for layer in included]
+                ),
                 specs,
                 (
                     (
@@ -1962,7 +1977,7 @@ class PublishDialog(QDialog):
                     self._originals(saved),
                     shown,
                     publish["widened"][0],
-                    copies_changed_text(),
+                    copies_changed_text(originals=not publish["widened"][0]),
                 )
             self._send_publish(
                 saved,
@@ -2136,8 +2151,11 @@ class PublishDialog(QDialog):
                 "Another publish linked these layers or this map to GeoLens after "
                 "Analyze, so nothing was published. Run Analyze again."
             )
-        elif widened[0] and widened != agreed:
-            text = copies_changed_text()
+        elif widened[0] and (
+            widened[1] != agreed[1] or Counter(widened[0]) - Counter(agreed[0])
+        ):
+            same_level = widened[1] == agreed[1]
+            text = copies_changed_text(originals=same_level and not agreed[0])
         else:
             return False
         self._show_messages([analyze.Message("A099", analyze.ERROR, text), *rows])

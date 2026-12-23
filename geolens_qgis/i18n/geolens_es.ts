@@ -1628,6 +1628,14 @@
         <translation>Quién puede abrir las copias nuevas cambió después de que eligiera Publicar como nuevo, por lo que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
     </message>
     <message>
+        <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
+        <translation>Quién puede abrir los elementos originales cambió o no se pudo leer, por lo que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
+    </message>
+    <message>
+        <source>Who can open the original items changed or couldn't be read, so the new map wasn't created. The copied data stays in GeoLens. Run Analyze again.</source>
+        <translation>Quién puede abrir los elementos originales cambió o no se pudo leer, por lo que no se creó el mapa nuevo. Los datos copiados permanecen en GeoLens. Vuelva a ejecutar el análisis.</translation>
+    </message>
+    <message>
         <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
         <translation>Con Publicar como nuevo, las copias de estos elementos las podrían abrir más personas de las que ahora pueden abrir los elementos:</translation>
     </message>

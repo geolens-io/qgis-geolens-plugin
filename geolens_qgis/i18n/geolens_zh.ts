@@ -1628,6 +1628,14 @@
         <translation>在您选择“作为新项目发布”后，可以打开新副本的人发生了变化，因此未发布任何内容。请重新运行分析。</translation>
     </message>
     <message>
+        <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
+        <translation>可以打开原始项目的人发生了变化或无法读取，因此未发布任何内容。请重新运行分析。</translation>
+    </message>
+    <message>
+        <source>Who can open the original items changed or couldn't be read, so the new map wasn't created. The copied data stays in GeoLens. Run Analyze again.</source>
+        <translation>可以打开原始项目的人发生了变化或无法读取，因此未创建新地图。已复制的数据保留在 GeoLens 中。请重新运行分析。</translation>
+    </message>
+    <message>
         <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
         <translation>如果选择“作为新项目发布”，能打开以下项目副本的人会比现在能打开这些项目的人更多：</translation>
     </message>
