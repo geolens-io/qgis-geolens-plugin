@@ -840,6 +840,10 @@
         <translation>没有可发布的内容：所有图层都被跳过或为空。</translation>
     </message>
     <message>
+        <source>Nothing to publish: no layer is ticked under Include in map.</source>
+        <translation>没有可发布的内容：“包含在地图中”下没有勾选任何图层。</translation>
+    </message>
+    <message>
         <source>Nothing was published. See Messages.</source>
         <translation>未发布任何内容。请查看消息。</translation>
     </message>
@@ -1528,6 +1532,10 @@
         <translation>此服务器上暂时没有您可以查看的数据集。</translation>
     </message>
     <message>
+        <source>Tick a layer under Include in map</source>
+        <translation>在“包含在地图中”下勾选一个图层</translation>
+    </message>
+    <message>
         <source>Title A-Z</source>
         <translation>标题 A-Z</translation>
     </message>
@@ -1546,6 +1554,10 @@
     <message>
         <source>Unknown until connected.</source>
         <translation>连接前未知。</translation>
+    </message>
+    <message>
+        <source>Untick hidden layers under Include in map, or accept</source>
+        <translation>在“包含在地图中”下取消勾选隐藏图层，或接受</translation>
     </message>
     <message>
         <source>Update a GeoLens job</source>
@@ -1952,6 +1964,14 @@
         <translation>已创建 {count} 个要素，但它们的服务器 ID 无法保存到本地。请重新加载图层后再同步。</translation>
     </message>
     <message>
+        <source>{count} hidden layer will become public.</source>
+        <translation>{count} 个隐藏图层将变为公开。</translation>
+    </message>
+    <message>
+        <source>{count} hidden layers will become public.</source>
+        <translation>{count} 个隐藏图层将变为公开。</translation>
+    </message>
+    <message>
         <source>{datasets} on {server}.</source>
         <translation>{server}：{datasets}。</translation>
     </message>
@@ -1962,6 +1982,10 @@
     <message>
         <source>{kind} labels are not published</source>
         <translation>不会发布 {kind} 类型的标注</translation>
+    </message>
+    <message>
+        <source>{layer} (hidden)</source>
+        <translation>{layer}（已隐藏）</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

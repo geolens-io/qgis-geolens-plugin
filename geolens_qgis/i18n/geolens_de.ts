@@ -840,6 +840,10 @@
         <translation>Nichts zu veröffentlichen: Jeder Layer wird übersprungen oder ist leer.</translation>
     </message>
     <message>
+        <source>Nothing to publish: no layer is ticked under Include in map.</source>
+        <translation>Nichts zu veröffentlichen: Unter In Karte aufnehmen ist kein Layer angehakt.</translation>
+    </message>
+    <message>
         <source>Nothing was published. See Messages.</source>
         <translation>Es wurde nichts veröffentlicht. Siehe Meldungen.</translation>
     </message>
@@ -1528,6 +1532,10 @@
         <translation>Dieser Server hat noch keine Datensätze, die Sie sehen können.</translation>
     </message>
     <message>
+        <source>Tick a layer under Include in map</source>
+        <translation>Haken Sie unter In Karte aufnehmen einen Layer an</translation>
+    </message>
+    <message>
         <source>Title A-Z</source>
         <translation>Titel A–Z</translation>
     </message>
@@ -1546,6 +1554,10 @@
     <message>
         <source>Unknown until connected.</source>
         <translation>Unbekannt, bis eine Verbindung besteht.</translation>
+    </message>
+    <message>
+        <source>Untick hidden layers under Include in map, or accept</source>
+        <translation>Entfernen Sie unter In Karte aufnehmen die Häkchen bei ausgeblendeten Layern oder akzeptieren Sie es</translation>
     </message>
     <message>
         <source>Update a GeoLens job</source>
@@ -1952,6 +1964,14 @@
         <translation>{count} Objekte wurden angelegt, aber ihre Server-IDs konnten nicht lokal gespeichert werden. Laden Sie die Ebene neu, bevor Sie erneut synchronisieren.</translation>
     </message>
     <message>
+        <source>{count} hidden layer will become public.</source>
+        <translation>{count} ausgeblendeter Layer wird öffentlich.</translation>
+    </message>
+    <message>
+        <source>{count} hidden layers will become public.</source>
+        <translation>{count} ausgeblendete Layer werden öffentlich.</translation>
+    </message>
+    <message>
         <source>{datasets} on {server}.</source>
         <translation>{datasets} auf {server}.</translation>
     </message>
@@ -1962,6 +1982,10 @@
     <message>
         <source>{kind} labels are not published</source>
         <translation>Beschriftungen vom Typ {kind} werden nicht veröffentlicht</translation>
+    </message>
+    <message>
+        <source>{layer} (hidden)</source>
+        <translation>{layer} (ausgeblendet)</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

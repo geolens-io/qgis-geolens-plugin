@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import threading
 import traceback
+from functools import partial
 from pathlib import Path
 
 from qgis.core import (
@@ -62,6 +63,7 @@ from ..publish.manifest import (
     draw_rank,
     folders,
     item_sharing,
+    match_basemap,
     set_public_fallback,
     set_sharing,
 )
@@ -178,6 +180,12 @@ def raw_sharing(detail):
     if not all(isinstance(i, str) and i for i in ids):
         return UNREAD
     return detail["visibility"], frozenset(ids)
+
+
+def included_by_default(hidden: bool, published: bool) -> bool:
+    """Whether Include in map starts ticked for a layer the user made no choice
+    about: a hidden one only when it was published to this server before."""
+    return published or not hidden
 
 
 def read_failed_message(error) -> analyze.Message:
@@ -549,6 +557,11 @@ class PublishDialog(QDialog):
         # Analyze and publish; None when unknown.
         self._map_state: tuple | None = None
         self._loaded_level: str | None = None
+        # Layers the user unticked, which stay out whichever server is chosen.
+        self._left_out: set[str] = set()
+        self._setting_includes = False
+        # The sharing level Analyze's messages were written for.
+        self._analyzed_level: str | None = None
         self._loaded_groups: frozenset = frozenset()
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
@@ -582,6 +595,7 @@ class PublishDialog(QDialog):
         self._build_ui()
         self._fill_connections()
         self.project.layersWillBeRemoved.connect(self._layers_removed)
+        self.project.layerTreeRoot().visibilityChanged.connect(self._show_layer_names)
         self.jobs.run_finished.connect(self._run_finished)
 
     # Layout
@@ -746,14 +760,13 @@ class PublishDialog(QDialog):
             self.selected_only[layer.id()] = selected
             selected.toggled.connect(self._layers_changed)
             include = QCheckBox()
-            include.setChecked(self.mode == "map")
             include.setEnabled(self.mode == "map")
             self.layers_table.setCellWidget(row, 2, include)
             self.in_map[layer.id()] = include
-            include.toggled.connect(self._layers_changed)
-            self._show_layer_name(row, layer.name())
+            include.toggled.connect(partial(self._include_toggled, layer.id()))
             for signal, slot in self._layer_signals(layer):
                 signal.connect(slot)
+        self._show_layer_names()
         layout.addWidget(self.layers_table, 1)
         form = QFormLayout()
         self.editing_label = QLabel(tr("Unknown until connected."))
@@ -772,14 +785,59 @@ class PublishDialog(QDialog):
         layout.addLayout(form)
         return page
 
-    def _show_layer_name(self, row, name):
-        self.layers_table.item(row, 0).setText(name)
-        for column, text in (
-            (1, tr("Selected features only: {layer}")),
-            (2, tr("Include in map: {layer}")),
-        ):
-            box = self.layers_table.cellWidget(row, column)
-            box.setAccessibleName(text.format(layer=name))
+    def _show_layer_names(self, *_):
+        """List each layer by its name, and say which ones the project hides."""
+        layers = {layer.id(): layer for layer in self.layers}
+        visible = self._tree_visibility()
+        for row in range(self.layers_table.rowCount()):
+            item = self.layers_table.item(row, 0)
+            layer_id = item.data(Qt.ItemDataRole.UserRole)
+            if layer_id not in layers:
+                continue
+            name = layers[layer_id].name()
+            if not visible.get(layer_id, True):
+                name = tr("{layer} (hidden)").format(layer=name)
+            item.setText(name)
+            for column, text in (
+                (1, tr("Selected features only: {layer}")),
+                (2, tr("Include in map: {layer}")),
+            ):
+                box = self.layers_table.cellWidget(row, column)
+                box.setAccessibleName(text.format(layer=name))
+
+    def _include_toggled(self, layer_id, checked):
+        if not self._setting_includes:
+            if checked:
+                self._left_out.discard(layer_id)
+            else:
+                self._left_out.add(layer_id)
+        self._layers_changed()
+
+    def _set_default_includes(self):
+        """Tick the layers to include on the chosen server. A layer the user
+        unticked stays out; ticking a hidden one counts for one server only."""
+        if self.mode != "map":
+            return
+        saved = self._saved()
+        visible = self._tree_visibility()
+        copies = (
+            identity.assign_keys(self.layers, saved.url)[1]
+            if saved is not None
+            else set()
+        )
+        self._setting_includes = True
+        for layer in self.layers:
+            lid = layer.id()
+            published = (
+                saved is not None
+                and lid not in copies
+                and bool(identity.layer_entry(layer, saved.url).get("manifest_key"))
+            )
+            self.in_map[lid].setChecked(
+                lid not in self._left_out
+                and included_by_default(not visible.get(lid, True), published)
+            )
+        self._setting_includes = False
 
     def _layer_signals(self, layer):
         """The signals that say `layer` no longer is what Analyze read, and the
@@ -884,6 +942,7 @@ class PublishDialog(QDialog):
         self._loaded_states = {}
         self._loaded_id = None
         self.analyzed = False
+        self._set_default_includes()
         saved = self._saved()
         if saved is None:
             self.status.setText(
@@ -1034,6 +1093,13 @@ class PublishDialog(QDialog):
         )
 
     def _sharing_changed(self, *_):
+        if self.sharing().level == "public" and self._analyzed_level != "public":
+            # Analyze has to say which hidden layers Everyone could now see.
+            visible = self._tree_visibility()
+            if self.mode == "map" and any(
+                not visible.get(layer.id(), True) for layer in self._included()
+            ):
+                self._layers_changed()
         self._update_publish()
 
     @pyqtSlot()
@@ -1045,11 +1111,7 @@ class PublishDialog(QDialog):
 
     @pyqtSlot()
     def _name_changed(self):
-        layer = self.sender()
-        for row in range(self.layers_table.rowCount()):
-            item = self.layers_table.item(row, 0)
-            if item.data(Qt.ItemDataRole.UserRole) == layer.id():
-                self._show_layer_name(row, layer.name())
+        self._show_layer_names()
         self._source_changed()
 
     @pyqtSlot()
@@ -1263,6 +1325,7 @@ class PublishDialog(QDialog):
         (`{"as_new": bool}`) the publish itself."""
         if self.busy:
             return
+        self._show_layer_names()
         if publish is None:
             self.analyzed = False
             self._analyze_edits = self._layer_edits
@@ -1390,6 +1453,7 @@ class PublishDialog(QDialog):
         as_new = bool(publish and publish.get("as_new"))
         if publish is None:
             self._analyzed_keys = self._linked_keys(saved)
+            self._analyzed_level = self.sharing().level
         if as_new:
             fresh = publish.setdefault("keys", {})
         else:
@@ -1515,6 +1579,7 @@ class PublishDialog(QDialog):
             update_intent = intent
         specs: dict[str, tuple] = {}
         analyzed_rows: dict = {}
+        hidden_public = 0
         # A narrower level is widened only when the user picked the level
         # shown, not when the dialog filled it in.
         chosen = self._loaded_level is None or LEVEL_RANK.get(
@@ -1556,6 +1621,14 @@ class PublishDialog(QDialog):
                     choice.layer.id(),
                 )
                 rows.append(analyzed_rows[choice.key])
+            state = self._dataset_states.get(dataset_id) if dataset_id else None
+            if (
+                self.mode == "map"
+                and not choice.visible
+                and entry_sharing.level == "public"
+                and (state is None or state[0] != "public")
+            ):
+                hidden_public += 1
             entry = dataset_entry(
                 choice,
                 item,
@@ -1573,6 +1646,20 @@ class PublishDialog(QDialog):
             )
             datasets.append(entry)
             uploads.append((entry, item.path))
+        if hidden_public:
+            text = (
+                tr("{count} hidden layer will become public.")
+                if hidden_public == 1
+                else tr("{count} hidden layers will become public.")
+            )
+            rows.append(
+                analyze.Message(
+                    "A035",
+                    analyze.WARNING,
+                    text.format(count=hidden_public),
+                    fix=tr("Untick hidden layers under Include in map, or accept"),
+                )
+            )
         map_key = None
         map_sharing, map_spec = shown, None
         new_map, basemap_before = True, None
@@ -1639,6 +1726,24 @@ class PublishDialog(QDialog):
         for key, items in result_draft.losses.items():
             layer = by_key[key]
             rows += analyze.loss_messages(items, layer.name(), layer.id())
+        base = basemap_layer(self.project) if self.mode == "map" else None
+        if (
+            base is not None
+            and self._basemap_excluded(base)
+            and not visible.get(base.id(), True)
+        ):
+            # A hidden basemap starts unticked, so the draft doesn't report it.
+            rows += analyze.loss_messages(
+                [
+                    {
+                        "path": "basemap_style",
+                        "kind": "basemap",
+                        "detail": match_basemap(base, False, ())[1],
+                    }
+                ],
+                base.name(),
+                base.id(),
+            )
         base = result_draft.basemap_layer
         if base is not None:
             # A basemap mismatch has its own warning below.
@@ -2081,12 +2186,24 @@ class PublishDialog(QDialog):
     def _count_checks(self, choices, document):
         rows = []
         if not choices:
+            ticked = bool(self._included()) or not self.layers
             rows.append(
                 analyze.Message(
                     "A036",
                     analyze.ERROR,
-                    tr("Nothing to publish: every layer is skipped or empty."),
-                    fix=tr("Add or enable a layer"),
+                    (
+                        tr("Nothing to publish: every layer is skipped or empty.")
+                        if ticked
+                        else tr(
+                            "Nothing to publish: no layer is ticked under "
+                            "Include in map."
+                        )
+                    ),
+                    fix=(
+                        tr("Add or enable a layer")
+                        if ticked
+                        else tr("Tick a layer under Include in map")
+                    ),
                 )
             )
         new = [c for c in choices if c.dataset_id is None and not c.published]
@@ -2292,6 +2409,7 @@ class PublishDialog(QDialog):
         for layer_id in gone:
             self.selected_only.pop(layer_id, None)
             self.in_map.pop(layer_id, None)
+            self._left_out.discard(layer_id)
         for row in reversed(range(self.layers_table.rowCount())):
             item = self.layers_table.item(row, 0)
             if item is not None and item.data(Qt.ItemDataRole.UserRole) in gone:
@@ -2301,6 +2419,12 @@ class PublishDialog(QDialog):
         try:
             self.project.layersWillBeRemoved.disconnect(self._layers_removed)
         except TypeError:
+            pass
+        try:
+            self.project.layerTreeRoot().visibilityChanged.disconnect(
+                self._show_layer_names
+            )
+        except (TypeError, RuntimeError):
             pass
         for layer in self.layers:
             try:

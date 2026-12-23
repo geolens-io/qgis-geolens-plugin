@@ -23,7 +23,7 @@ changelog=
         - Share as Web Map publishes the project's layers and creates or updates a GeoLens map. Share as Web Layer publishes layers on their own. Both need GeoLens 1.35.0 or later and an API key that can publish
         - Analyze lists what will be published, what GeoLens can't keep and what to fix first. The GeoLens Jobs dock shows progress and results
         - Supported vector styles, field labels and layer order carry over. Top-level groups become folders, and groups inside them are folded in
-        - You can publish only the selected features of a layer. Layers you untick under Include in map aren't sent to GeoLens
+        - You can publish only the selected features of a layer. Layers you untick under Include in map aren't sent to GeoLens, and layers hidden in the project start unticked until you have published them
         - Before a publish replaces items, you can compare the changes, publish new items instead or cancel. Save the QGIS project after publishing to keep its links to GeoLens
         - Limit: a change someone else makes between Analyze and Publish isn't detected, and Publish replaces it. Run Analyze again just before publishing
         - Limit: Synchronize can overwrite an edit someone else made after you loaded the layer, without a warning

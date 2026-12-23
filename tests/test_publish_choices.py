@@ -25,6 +25,7 @@ from test_manifest_map import OSM, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     MAP_ID,
     SERVER,
+    STAGING,
     FakeServer,
     capabilities,
     codes,
@@ -36,6 +37,10 @@ from test_publish_dialog import (  # noqa: E402
 )
 from test_publish_task import PublishServer, publish  # noqa: E402
 
+from geolens_qgis.connections import (  # noqa: E402
+    SavedConnection,
+    save_connection,
+)
 from geolens_qgis.dialogs import publish_dialog as publish_module  # noqa: E402
 from geolens_qgis.publish import identity  # noqa: E402
 
@@ -472,3 +477,150 @@ def test_a_deleted_map_is_created_again_with_the_projects_basemap(make_dialog):
     dialog, server = make_dialog(FakeServer(offered))
     run_analyze(dialog)
     assert server.manifests[-1]["maps"][0]["basemap_style"] == "openstreetmap"
+
+
+def hide(layer, grouped=False):
+    root = QgsProject.instance().layerTreeRoot()
+    node = root.findLayer(layer.id())
+    if not grouped:
+        node.setItemVisibilityChecked(False)
+        return
+    group = root.addGroup("Drafts")
+    group.addChildNode(node.clone())
+    root.removeChildNode(node)
+    group.setItemVisibilityChecked(False)
+
+
+def listed(dialog):
+    return {
+        dialog.layers_table.item(row, 0).text()
+        for row in range(dialog.layers_table.rowCount())
+    }
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("before", [None, SERVER, STAGING])
+def test_a_hidden_layer_is_ticked_only_when_published_to_that_server(
+    make_dialog, grouped, before
+):
+    notes, parks = point_layer("notes"), point_layer("parks")
+    hide(notes, grouped)
+    if before:
+        published(notes, "notes-key", before)
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    assert listed(dialog) == {"notes (hidden)", "parks"}
+    assert "notes (hidden)" in dialog.in_map[notes.id()].accessibleName()
+    assert dialog.in_map[parks.id()].isChecked()
+    assert dialog.in_map[notes.id()].isChecked() == (before == SERVER)
+    run_analyze(dialog)
+    assert server.received("notes") == (before == SERVER)
+
+
+def test_a_hidden_copy_of_a_published_layer_starts_unticked(make_dialog):
+    layers = [point_layer("parks"), point_layer("parks copy")]
+    for layer in layers:
+        published(layer, "parks-key")
+        hide(layer)
+    dialog, _ = make_dialog()
+    first, copy = dialog.layers
+    assert dialog.in_map[first.id()].isChecked()
+    assert not dialog.in_map[copy.id()].isChecked()
+
+
+def test_the_hidden_mark_follows_the_layers_panel(make_dialog):
+    parks = point_layer("parks")
+    dialog, _ = make_dialog()
+    hide(parks)
+    assert listed(dialog) == {"parks (hidden)"}
+    # Only a default looks at visibility; what is ticked stays ticked.
+    assert dialog.in_map[parks.id()].isChecked()
+    QgsProject.instance().layerTreeRoot().findLayer(
+        parks.id()
+    ).setItemVisibilityChecked(True)
+    assert listed(dialog) == {"parks"}
+
+
+def test_another_server_keeps_unticked_layers_out(make_dialog):
+    parks, notes = point_layer("parks"), point_layer("notes")
+    draft, old = point_layer("draft"), point_layer("old")
+    hide(draft)
+    hide(old)
+    published(old, "old-key", STAGING)
+    save_connection(SavedConnection("staging", STAGING, ""))
+    dialog, _ = make_dialog()
+    dialog.in_map[parks.id()].setChecked(False)
+    dialog.in_map[draft.id()].setChecked(True)
+    combo = dialog.connection_combo
+    combo.setCurrentIndex(combo.findText("staging"))
+    settle(dialog)
+    ticked = {layer.name() for layer in dialog._included()}
+    assert ticked == {"notes", "old"}
+    assert notes.id() in dialog.in_map
+
+
+@pytest.mark.parametrize(
+    "level, hidden, text",
+    [
+        ("public", 1, "1 hidden layer will become public."),
+        ("public", 2, "2 hidden layers will become public."),
+        ("public", 0, None),
+        ("internal", 2, None),
+    ],
+)
+def test_analyze_counts_the_hidden_layers_everyone_will_see(
+    make_dialog, level, hidden, text
+):
+    point_layer("parks")
+    layers = [point_layer("one"), point_layer("two"), point_layer("left out")]
+    for layer in layers:
+        hide(layer)
+    dialog, _ = make_dialog(FakeServer(capabilities(scope="full")))
+    for layer in layers[:hidden]:
+        dialog.in_map[layer.id()].setChecked(True)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+    run_analyze(dialog)
+    rows = [m for m in dialog.messages if "become public" in m.message]
+    assert [row.message for row in rows] == ([text] if text else [])
+    assert all(row.severity == "warning" for row in rows)
+    assert dialog.publish_allowed()
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_choosing_everyone_after_analyze_checks_hidden_layers_again(
+    make_dialog, hidden
+):
+    parks = point_layer("parks")
+    if hidden:
+        hide(parks)
+    dialog, _ = make_dialog(FakeServer(capabilities(scope="full")))
+    dialog.in_map[parks.id()].setChecked(True)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("public"))
+    assert dialog.publish_allowed() != hidden
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+
+def test_a_hidden_basemap_is_still_reported(make_dialog):
+    osm = QgsRasterLayer(OSM, "OpenStreetMap", "wms")
+    QgsProject.instance().addMapLayer(osm)
+    hide(osm)
+    point_layer("parks")
+    offered = capabilities(basemaps=[{"id": "openstreetmap"}])
+    dialog, server = make_dialog(FakeServer(offered))
+    assert not dialog.in_map[osm.id()].isChecked()
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if m.layer_id == osm.id()]
+    assert "basemap is hidden" in row.message
+    assert "basemap_style" not in server.manifests[-1]["maps"][0]
+
+
+def test_analyze_says_when_every_layer_is_hidden_and_unticked(make_dialog):
+    hide(point_layer("parks"))
+    dialog, server = make_dialog()
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if m.code == "A036"]
+    assert "no layer is ticked" in row.message
+    assert not server.uploads
