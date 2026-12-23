@@ -1,6 +1,6 @@
 # GeoLens for QGIS
 
-A QGIS plugin for browsing and using datasets from a GeoLens server. It brings the [GeoLens](https://github.com/geolens-io/geolens) catalog workflow from [GeoLibre](https://github.com/opengeos/GeoLibre) into QGIS.
+A QGIS plugin for working with GeoLens datasets and publishing layers and web maps. It brings the [GeoLens](https://github.com/geolens-io/geolens) catalog workflow from [GeoLibre](https://github.com/opengeos/GeoLibre) into QGIS.
 
 ![The GeoLens panel and Browser entries in QGIS, with major Atlantic hurricane tracks from the GeoLens demo over OpenStreetMap](.github/assets/qgis-geolens.png)
 
@@ -17,6 +17,7 @@ A QGIS plugin for browsing and using datasets from a GeoLens server. It brings t
 - Open a dataset's GeoLens metadata page.
 - Find datasets in the QGIS Browser panel under GeoLens, listed by saved connection. Double-click or drag one onto the map to add its tiles, or right-click to add editable features or open its metadata page.
 - Edit loaded feature layers in QGIS and synchronize creates, updates, and deletes back to GeoLens when the server permits editing. Sync sends only the fields you changed, stops if the dataset was re-imported on the server, and reports fields you removed instead of clearing them on the server.
+- Publish a project's layers and a web map to GeoLens with **Share as Web Map**, or layers on their own with **Share as Web Layer**. See [Publish layers and web maps](#publish-layers-and-web-maps).
 - Open the About dialog from **Web → GeoLens**. The interface is translated into Spanish, French, German and Chinese.
 
 ## Install
@@ -51,6 +52,49 @@ python install.py --plugin-dir /path/to/profile/python/plugins
 
 GeoLens writes are per-feature and are not transactional. The plugin reports partial failures and requires confirmation before deleting server features.
 
+**Synchronize can overwrite someone else's edit.** The plugin doesn't check whether a feature changed on the server after you loaded the layer. If someone else changed the same field of the same feature, your value replaces theirs, and a feature you delete is deleted even if they had just edited it. There is no warning. Agree with other editors on who edits which features, and add the layer again to get the current data before you start.
+
+## Publish layers and web maps
+
+### What you need
+
+- A GeoLens server running 1.35.0 or later. With 1.37.0 or later, the legend also lists each rule of a layer styled by rules.
+- A saved connection with an API key that has the **Publish** or **Full** scope. A Publish key can't make anything public.
+- A GeoLens account with the upload permission. Publishing a map also needs the permission to edit metadata.
+
+### Share a web map
+
+1. Open **Web → GeoLens → Share as Web Map…** and choose a saved connection. To publish layers without a map, select them in the Layers panel and choose **Share as Web Layer…** instead.
+2. Under **General**, enter a name and choose a sharing level. **Private (owner and administrators)** can be widened to groups you pick.
+3. Under **Configuration**, choose the layers to include. You can publish only a layer's selected features. A layer with a filter publishes only the features that match it.
+4. Click **Analyze**. It lists what will be published, what GeoLens can't keep and anything you have to fix first. It can upload files temporarily to check them, but it changes nothing you have published. If you change the layers afterwards, the plugin asks you to run Analyze again.
+5. Click **Publish** and follow the progress in **GeoLens Jobs**. The result has a link to the map.
+6. Save the QGIS project. It holds the links to the map and datasets, and publishing again from it updates them instead of making new ones.
+
+Before a publish replaces anything, a warning names the items. **Compare** lists the changes, and **Publish as new** leaves the existing items alone and creates new ones. By default a republish keeps the map's styling if someone edited the layer styling in GeoLens. You can choose to replace it with the project's.
+
+### What carries over
+
+- Vector layers and tables from any source QGIS can read are copied to GeoLens. Tables aren't shown on the map. Layers you added from the same GeoLens server aren't uploaded again. The map uses their existing dataset.
+- Vector styles: single symbol, categorized, graduated, rule-based, heatmap, point cluster and 2.5D. Any other renderer is published as a single symbol.
+- Labels that show one field, with their font size, colour, halo and scale range. Expression, rule-based and heatmap labels aren't published.
+- Layer order, visibility and opacity. Each top-level group becomes a folder, and groups inside it are folded into that folder.
+- GeoTIFF rasters whose data is all in one file, drawn in GeoLens's default raster style. Other raster formats, and GeoTIFFs with sidecar files, are skipped.
+- The basemap, when the server offers the same one. Other tile and web service layers are skipped.
+
+Analyze reports each setting it has to simplify and each layer it skips.
+
+### Limits
+
+- **A change someone else makes between Analyze and Publish isn't detected.** If they edit a published layer's data after you ran Analyze, the warning doesn't mention it and Publish replaces their edit. Run Analyze again just before publishing, and coordinate with anyone else who edits the same layers.
+- Publishing replaces a dataset as a whole. It doesn't merge your features with edits made in GeoLens.
+- One publish holds up to 100 datasets and 200 map layers.
+- If the project is closed without saving after a publish, its links are lost and the next publish creates new items. Restore them from a copy of the project that still has them.
+
+### Before you change plugin versions
+
+Updating or removing the plugin can delete the temporary files behind layers added with **Add features**. Save a copy of any edits you haven't synchronized, and check recently synchronized features on the server. To go back, install [0.2.2 from GitHub](https://github.com/geolens-io/qgis-geolens-plugin/releases/tag/v0.2.2) with **Install from ZIP**. Published maps and datasets stay on the server.
+
 ## Keys and authentication
 
 Each connection has its own authentication configuration. In the connection dialog you can choose an existing configuration or paste an API key. A pasted key is saved as an API Header configuration (`X-Api-Key`) in the QGIS authentication database, encrypted with the QGIS master password, and the connection uses that configuration. A key pasted in the panel and not saved stays in memory for the QGIS session, for that connection only.
@@ -72,14 +116,14 @@ python -m compileall -q geolens_qgis
 python package_plugin.py
 ```
 
-Tests that need pytest-qgis are skipped there. CI runs the full suite with pytest-qgis inside the `qgis/qgis` images for QGIS 4.2 and the 3.44 LTR; the workflow pins each image by digest. To do the same locally:
+Tests that need pytest-qgis are skipped there. CI runs the full suite with pytest-qgis inside the `qgis/qgis` images for QGIS 4.2, QGIS 4.4 and the 3.44 LTR; the workflow pins each image by digest. To do the same locally:
 
 ```bash
 docker run --rm -v "$PWD":/src:ro -e QT_QPA_PLATFORM=offscreen qgis/qgis:4.2.2 sh -c \
   'cp -r /src /w && cd /w && python3 -m pip install -q --break-system-packages pytest-qgis==5.0.1 && python3 -m pytest tests -q'
 ```
 
-Use `qgis/qgis:3.44.14` for the LTR.
+Use `qgis/qgis:4.4.0` for QGIS 4.4 and `qgis/qgis:3.44.14` for the LTR. The images are built for amd64, so on an ARM machine add `--platform linux/amd64`.
 
 `python scripts/update_translations.py` refreshes the `.ts` files from the `tr()` calls and compiles the `.qm` files; it needs `lrelease`, so run it inside a `qgis/qgis` image.
 
@@ -91,7 +135,12 @@ The generated `dist/geolens_qgis-<version>.zip` has the directory layout expecte
 geolens_qgis/
 ├── dialogs/
 │   ├── geolens_dock.py      # Catalog, layer, and edit-sync panel
-│   └── connection_dialog.py # New and edit connection dialog
+│   ├── connection_dialog.py # New and edit connection dialog
+│   ├── publish_dialog.py    # Share as Web Map and Share as Web Layer
+│   ├── jobs_dock.py         # GeoLens Jobs panel
+│   └── result_card.py       # Links and audience after a publish
+├── publish/                 # Analyze, export, publish manifest and upload
+│   └── style/               # QGIS symbology and labels to GeoLens styles
 ├── i18n/                    # Spanish, French, German and Chinese translations
 ├── icons/                   # Toolbar and About SVG assets
 ├── browser.py               # GeoLens entries in the QGIS Browser panel
@@ -103,7 +152,7 @@ geolens_qgis/
 ├── plugin.py                # QGIS lifecycle, menu, toolbar and About dialog
 ├── metadata.txt
 └── LICENSE
-tests/                       # API, package, connection, sync and PyQt6 import tests
+tests/                       # API, package, connection, sync, publish and PyQt6 import tests
 scripts/
 ├── update_translations.py   # Translation refresh and .qm build
 └── upload_to_qgis_plugin_repo.py

@@ -2,9 +2,9 @@
 name=GeoLens
 qgisMinimumVersion=3.44
 qgisMaximumVersion=4.99
-description=Browse, visualize, and edit datasets hosted by a GeoLens server.
-about=Connect to public or private GeoLens catalogs. Search datasets, open metadata, add signed vector tiles, add raster XYZ tiles, or load OGC API Features as editable QGIS layers. Edited feature layers can be synchronized back to GeoLens when server-side editing is enabled.
-version=0.2.2
+description=Browse and edit GeoLens datasets, and publish QGIS layers and web maps.
+about=Connect to public or private GeoLens catalogs. Search datasets, open metadata, add signed vector tiles, add raster XYZ tiles, or load OGC API Features as editable QGIS layers. Edited feature layers can be synchronized back to GeoLens when server-side editing is enabled. Publish layers or a web map from your QGIS project and track progress in GeoLens Jobs.
+version=0.3.0
 author=Qiusheng Wu, Ian Shiland
 email=support@getgeolens.com
 repository=https://github.com/geolens-io/qgis-geolens-plugin
@@ -19,6 +19,15 @@ hasProcessingProvider=no
 supportsQt6=True
 
 changelog=
+    0.3.0 - Publish layers and web maps from QGIS
+        - Share as Web Map publishes the project's layers and creates or updates a GeoLens map. Share as Web Layer publishes layers on their own. Both need GeoLens 1.35.0 or later and an API key that can publish
+        - Analyze lists what will be published, what GeoLens can't keep and what to fix first. The GeoLens Jobs dock shows progress and results
+        - Supported vector styles, field labels and layer order carry over. Top-level groups become folders, and groups inside them are folded in
+        - You can publish only the selected features of a layer
+        - Before a publish replaces items, you can compare the changes, publish new items instead or cancel. Save the QGIS project after publishing to keep its links to GeoLens
+        - Limit: a change someone else makes between Analyze and Publish isn't detected, and Publish replaces it. Run Analyze again just before publishing
+        - Limit: Synchronize can overwrite an edit someone else made after you loaded the layer, without a warning
+        - Before updating, check your recently synchronized features in GeoLens and save a copy of edits you haven't synchronized. Updating deletes the temporary files of layers added with Add features
     0.2.2 - Synchronize no longer sends outdated edits
         - While QGIS was drawing a layer, Synchronize could read an older copy of it. It could then send a feature's earlier shape or values back to GeoLens and undo an edit it had already sent, or offer to delete a feature you hadn't deleted
         - Synchronize now checks what it read against the layer's file and sends nothing when they disagree. Synchronize again to send the edits
