@@ -652,6 +652,10 @@
         <translation>GeoLens verwendet den Standardstil für Raster und übernimmt folgende Einstellungen nicht ({detail}).</translation>
     </message>
     <message>
+        <source>HTML formatting</source>
+        <translation>HTML-Formatierung</translation>
+    </message>
+    <message>
         <source>Help</source>
         <translation>Hilfe</translation>
     </message>
@@ -1092,6 +1096,10 @@
         <translation>Problem melden</translation>
     </message>
     <message>
+        <source>Reset these settings in QGIS, or accept</source>
+        <translation>Diese Einstellungen in QGIS zurücksetzen oder akzeptieren</translation>
+    </message>
+    <message>
         <source>Result</source>
         <translation>Ergebnis</translation>
     </message>
@@ -1334,6 +1342,10 @@
     <message>
         <source>The authentication configuration saved for {server} is selected again.</source>
         <translation>Die für {server} gespeicherte Authentifizierungskonfiguration ist wieder ausgewählt.</translation>
+    </message>
+    <message>
+        <source>The basemap is published without its display settings ({detail}).</source>
+        <translation>Die Hintergrundkarte wird ohne ihre Anzeigeeinstellungen veröffentlicht ({detail}).</translation>
     </message>
     <message>
         <source>The configuration is no longer selected.</source>
@@ -1934,6 +1946,10 @@
     <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>der Maßstabsbereich ist leer, daher zeigt QGIS keine Beschriftungen an und es werden keine veröffentlicht</translation>
+    </message>
+    <message>
+        <source>transparency band</source>
+        <translation>Transparenzkanal</translation>
     </message>
     <message>
         <source>transparent pixel values</source>

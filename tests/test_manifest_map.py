@@ -29,6 +29,7 @@ from test_publish_dialog import (  # noqa: E402
     run_analyze,
 )
 
+from geolens_qgis.publish.analyze import loss_messages  # noqa: E402
 from geolens_qgis.publish.export import RASTER, VECTOR  # noqa: E402
 from geolens_qgis.publish.manifest import (  # noqa: E402
     LayerChoice,
@@ -396,6 +397,35 @@ def test_the_lowest_visible_tile_layer_is_the_basemap():
     assert result.basemap_layer.id() == osm.id()
     assert entry["basemap_style"] == "openstreetmap"
     assert losses(entry) == []
+
+
+@pytest.mark.parametrize("new_map", [True, False])
+@pytest.mark.parametrize(
+    "change, detail",
+    [
+        (lambda b: b.brightnessFilter().setBrightness(40), "brightness, contrast or"),
+        (lambda b: b.brightnessFilter().setContrast(40), "brightness, contrast or"),
+        (lambda b: b.brightnessFilter().setGamma(2), "brightness, contrast or"),
+        (lambda b: b.hueSaturationFilter().setSaturation(-100), "saturation or"),
+    ],
+)
+def test_display_settings_of_a_matched_basemap_are_reported(change, detail, new_map):
+    parks = add(vector("parks"))
+    osm = add(QgsRasterLayer(OSM, "OpenStreetMap", "wms"))
+    change(osm)
+    entry, result = build(
+        [parks],
+        basemaps=["openstreetmap"],
+        new_map=new_map,
+        basemap_before="openstreetmap",
+    )
+    assert result.basemap_id == "openstreetmap"
+    assert entry.get("basemap_style") == ("openstreetmap" if new_map else None)
+    (item,) = losses(entry)
+    assert item["kind"] == "basemap" and detail in item["detail"]
+    (row,) = loss_messages(result.basemap_losses, osm.name(), osm.id())
+    assert row.message.startswith("The basemap is published without its display")
+    assert row.fix == "Reset these settings in QGIS, or accept"
 
 
 @pytest.mark.parametrize(

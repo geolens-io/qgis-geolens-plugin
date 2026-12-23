@@ -202,6 +202,8 @@ def _loss_fix(kind: str, path: str) -> str:
         return tr("Choose a field with a shorter name, or accept")
     if kind == "label_style" and path.endswith(".labeling.scaleVisibility"):
         return tr("Adjust the label scale range, or accept")
+    if kind == "basemap" and path.endswith(".display"):
+        return tr("Reset these settings in QGIS, or accept")
     fixes = {
         "label_style": tr("Accept, or restyle the layer in GeoLens"),
         "nested_group": tr("Move the layer into a top-level group, or accept"),

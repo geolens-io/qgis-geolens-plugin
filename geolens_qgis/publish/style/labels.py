@@ -172,6 +172,8 @@ def _dropped_format(layer, text_format, settings, dropped: list) -> None:
         dropped.append(tr("shadow"))
     if enum_name(text_format.capitalization()) != "MixedCase":
         dropped.append(tr("letter case"))
+    if text_format.allowHtmlFormatting():
+        dropped.append(tr("HTML formatting"))
     if settings.formatNumbers:
         dropped.append(tr("number format"))
     if settings.angleOffset:

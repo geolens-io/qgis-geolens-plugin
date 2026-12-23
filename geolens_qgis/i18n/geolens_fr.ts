@@ -652,6 +652,10 @@
         <translation>GeoLens utilisera le style raster par défaut et ignorera ces réglages ({detail}).</translation>
     </message>
     <message>
+        <source>HTML formatting</source>
+        <translation>mise en forme HTML</translation>
+    </message>
+    <message>
         <source>Help</source>
         <translation>Aide</translation>
     </message>
@@ -1092,6 +1096,10 @@
         <translation>Signaler un problème</translation>
     </message>
     <message>
+        <source>Reset these settings in QGIS, or accept</source>
+        <translation>Réinitialisez ces réglages dans QGIS, ou acceptez</translation>
+    </message>
+    <message>
         <source>Result</source>
         <translation>Résultat</translation>
     </message>
@@ -1334,6 +1342,10 @@
     <message>
         <source>The authentication configuration saved for {server} is selected again.</source>
         <translation>La configuration d'authentification enregistrée pour {server} est de nouveau sélectionnée.</translation>
+    </message>
+    <message>
+        <source>The basemap is published without its display settings ({detail}).</source>
+        <translation>Le fond de carte est publié sans ses réglages d'affichage ({detail}).</translation>
     </message>
     <message>
         <source>The configuration is no longer selected.</source>
@@ -1629,11 +1641,11 @@
     </message>
     <message>
         <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
-        <translation>Les personnes pouvant ouvrir les éléments d'origine ont changé ou n'ont pas pu être lues. Rien n'a donc été publié. Relancez l'analyse.</translation>
+        <translation>Les droits d'accès aux éléments d'origine ont changé ou n'ont pas pu être lus. Rien n'a donc été publié. Relancez l'analyse.</translation>
     </message>
     <message>
         <source>Who can open the original items changed or couldn't be read, so the new map wasn't created. The copied data stays in GeoLens. Run Analyze again.</source>
-        <translation>Les personnes pouvant ouvrir les éléments d'origine ont changé ou n'ont pas pu être lues. La nouvelle carte n'a donc pas été créée. Les données copiées restent dans GeoLens. Relancez l'analyse.</translation>
+        <translation>Les droits d'accès aux éléments d'origine ont changé ou n'ont pas pu être lus. La nouvelle carte n'a donc pas été créée. Les données copiées restent dans GeoLens. Relancez l'analyse.</translation>
     </message>
     <message>
         <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
@@ -1934,6 +1946,10 @@
     <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>la plage d’échelles est vide, donc QGIS n’affiche aucune étiquette et aucune ne sera publiée</translation>
+    </message>
+    <message>
+        <source>transparency band</source>
+        <translation>bande de transparence</translation>
     </message>
     <message>
         <source>transparent pixel values</source>

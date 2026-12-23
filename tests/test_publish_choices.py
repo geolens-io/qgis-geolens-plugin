@@ -1234,9 +1234,7 @@ def test_a_copy_is_not_sent_when_its_original_changes_during_the_uploads(
     publish_as_new(dialog, uploading(server, during))
     assert not applies(server)
     (row,) = [m for m in dialog.messages if m.code == "A099"]
-    # Nothing was agreed to for an original as open as its copy.
-    what = "original items" if now == "internal" else "new copies"
-    assert f"Who can open the {what} changed" in row.message
+    assert "Who can open the original items changed" in row.message
     assert "Nothing was published" in dialog.status.text()
     # The uploads of Analyze and those of the publish.
     assert len(server.uploads) == 2
@@ -1320,6 +1318,41 @@ def test_a_map_copy_is_created_when_its_originals_stay_the_same(make_dialog):
     publish_as_new(dialog)
     assert polled and len(applies(server)) == 2
     assert applies(server)[1]["maps"][0]["visibility"] == "internal"
+
+
+@pytest.mark.parametrize("answers", [True, False])
+@pytest.mark.parametrize("when", ["before the datasets", "before the map"])
+def test_a_cancel_stops_the_reads_of_the_other_originals(make_dialog, when, answers):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("internal", []), "internal", names=("parks", "lakes", "trails")
+    )
+    read = []
+
+    def during():
+        answer = type(server).__call__
+
+        def cancel_first(self, request, timeout=0):
+            path = urlparse(request.full_url).path
+            if path.startswith(("/api/datasets/id-", TOWN)):
+                read.append(path)
+                dialog._publish_task.cancel()
+                if not answers:
+                    raise URLError("aborted")
+            return answer(self, request, timeout)
+
+        server.__class__ = type(
+            "Cancelling", (type(server),), {"__call__": cancel_first}
+        )
+        server.on_upload = None
+
+    if when == "before the map":
+        while_jobs_run(server, during)
+    publish_as_new(
+        dialog, uploading(server, during) if when == "before the datasets" else None
+    )
+    assert len(read) == 1
+    assert len(applies(server)) == (when == "before the map")
+    assert "was cancelled" in dialog.status.text()
 
 
 def test_cancelling_during_the_check_before_the_map_is_a_cancel(make_dialog):

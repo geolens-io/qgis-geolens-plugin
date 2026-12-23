@@ -6,6 +6,7 @@ pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
     QgsContrastEnhancement,
+    QgsRasterLayer,
     QgsRasterTransparency,
     QgsSingleBandGrayRenderer,
 )
@@ -21,6 +22,8 @@ def test_band_one_in_grey_warns_only_when_geolens_draws_rgb(
 ):
     layer = geotiff(tmp_path / "scan.tif", bands=bands)
     renderer = QgsSingleBandGrayRenderer(layer.dataProvider(), 1)
+    # The layer properties keep the transparency band when the renderer changes.
+    renderer.setAlphaBand(layer.renderer().alphaBand())
     origin = renderer.minMaxOrigin()
     origin.setLimits(type(origin.limits()).MinMax)
     renderer.setMinMaxOrigin(origin)
@@ -69,3 +72,31 @@ def test_transparent_pixel_values_are_reported(real_qgis, qgis_app, tmp_path):
     values.initializeTransparentPixelList(40)
     layer.renderer().setRasterTransparency(values)
     assert details(layer) == [*before, "transparent pixel values"]
+
+
+@pytest.mark.parametrize("bands", [1, 2, 3, 4])
+def test_a_transparency_band_that_is_not_the_files_own_is_reported(
+    real_qgis, qgis_app, tmp_path, bands
+):
+    path = tmp_path / "scan.tif"
+    geotiff(path, bands=bands)
+    has_alpha = bands in (2, 4)
+    if has_alpha:
+        from osgeo import gdal
+
+        dataset = gdal.Open(str(path), gdal.GA_Update)
+        dataset.GetRasterBand(bands).SetColorInterpretation(gdal.GCI_AlphaBand)
+        dataset = None
+    layer = QgsRasterLayer(str(path), "scan")
+    assert layer.renderer().alphaBand() == (bands if has_alpha else -1)
+    assert details(layer) == []
+    for other in (1, -1) if has_alpha else (1,):
+        layer.renderer().setAlphaBand(other)
+        assert details(layer) == ["transparency band"]
+
+
+def test_a_transparency_band_on_a_palette_is_reported(real_qgis, qgis_app, tmp_path):
+    layer = geotiff(tmp_path / "land.tif", palette={40: (10, 20, 30, 255)})
+    assert layer.renderer().type() == "paletted" and details(layer) == []
+    layer.renderer().setAlphaBand(1)
+    assert details(layer) == ["transparency band"]

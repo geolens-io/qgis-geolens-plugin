@@ -66,6 +66,38 @@ def _transparent_values(renderer) -> bool:
     )
 
 
+def _other_alpha_band(layer, renderer) -> bool:
+    """Whether the transparency band isn't the file's own, which GeoLens uses."""
+    provider = layer.dataProvider()
+    own = next(
+        (
+            band
+            for band in range(1, provider.bandCount() + 1)
+            if enum_name(provider.colorInterpretation(band)) == "AlphaBand"
+        ),
+        0,
+    )
+    return max(renderer.alphaBand(), 0) != own
+
+
+def color_adjustments(layer) -> list[str]:
+    """The colour changes QGIS makes to a raster layer after its renderer."""
+    found = []
+    brightness = layer.brightnessFilter()
+    if brightness is not None and (
+        brightness.brightness() or brightness.contrast() or brightness.gamma() != 1
+    ):
+        found.append(tr("brightness, contrast or gamma"))
+    hue = layer.hueSaturationFilter()
+    if hue is not None and (
+        hue.saturation()
+        or getattr(hue.grayscaleMode(), "value", hue.grayscaleMode())
+        or hue.colorizeOn()
+    ):
+        found.append(tr("saturation or colourize"))
+    return found
+
+
 def raster_losses(layer, losses: LossLog) -> None:
     """Add a `raster_style` loss for each display setting the default drops."""
     renderer = layer.renderer()
@@ -98,18 +130,11 @@ def raster_losses(layer, losses: LossLog) -> None:
         dropped.append(tr("value range"))
     elif kind == "multibandcolor" and _stretched(layer, renderer):
         dropped.append(tr("contrast stretch (GeoLens draws 0 to the type's maximum)"))
-    brightness = layer.brightnessFilter()
-    if brightness is not None and (
-        brightness.brightness() or brightness.contrast() or brightness.gamma() != 1
+    dropped += color_adjustments(layer)
+    if kind in {"multibandcolor", "singlebandgray", "paletted"} and _other_alpha_band(
+        layer, renderer
     ):
-        dropped.append(tr("brightness, contrast or gamma"))
-    hue = layer.hueSaturationFilter()
-    if hue is not None and (
-        hue.saturation()
-        or getattr(hue.grayscaleMode(), "value", hue.grayscaleMode())
-        or hue.colorizeOn()
-    ):
-        dropped.append(tr("saturation or colourize"))
+        dropped.append(tr("transparency band"))
     if _transparent_values(renderer):
         dropped.append(tr("transparent pixel values"))
     if dropped:

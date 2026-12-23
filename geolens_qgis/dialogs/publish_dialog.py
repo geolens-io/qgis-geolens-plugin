@@ -340,7 +340,7 @@ def opens_wider(state, shown: Sharing) -> bool:
 
 def copies_changed_text(originals: bool) -> str:
     """Why Publish as new stopped: the sharing of the `originals` changed, or
-    what the user agreed to for the copies no longer holds."""
+    the sharing chosen for the copies did."""
     if originals:
         return tr(
             "Who can open the original items changed or couldn't be read, so "
@@ -360,12 +360,15 @@ def copies_check(client, originals, shown: Sharing, agreed: tuple, text: str):
     `originals` holds each original's (is the map, id, label, state read
     before). One that GeoLens showed before and now hides or refuses raises
     too, since its owner may have narrowed it. Any other failed read raises
-    only when something was agreed to.
+    only when something was agreed to. The check ends without an answer once
+    `canceled` says so; the caller stops the publish then.
     """
 
-    def check():
+    def check(canceled):
         wider = []
         for is_map, item_id, label, before in originals:
+            if canceled():
+                return
             read = client.map_detail if is_map else client.dataset_detail
             state, status = UNREAD, None
             try:
@@ -1977,7 +1980,7 @@ class PublishDialog(QDialog):
                     self._originals(saved),
                     shown,
                     publish["widened"][0],
-                    copies_changed_text(originals=not publish["widened"][0]),
+                    copies_changed_text(originals=True),
                 )
             self._send_publish(
                 saved,
@@ -2154,8 +2157,7 @@ class PublishDialog(QDialog):
         elif widened[0] and (
             widened[1] != agreed[1] or Counter(widened[0]) - Counter(agreed[0])
         ):
-            same_level = widened[1] == agreed[1]
-            text = copies_changed_text(originals=same_level and not agreed[0])
+            text = copies_changed_text(originals=widened[1] == agreed[1])
         else:
             return False
         self._show_messages([analyze.Message("A099", analyze.ERROR, text), *rows])

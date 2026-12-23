@@ -24,7 +24,7 @@ from .export import _SERVICE_RASTER_PROVIDERS, RASTER, TABLE, VECTOR
 from .metadata import dataset_metadata
 from .style.layer import MAX_NAME, convert_layer
 from .style.loss import LossLog
-from .style.raster import raster_losses
+from .style.raster import color_adjustments, raster_losses
 from .style.units import scale_to_zoom
 
 CLIENT_ID = "geolens-qgis"
@@ -574,6 +574,21 @@ def draft(
                 or (basemap_before is not None and found != basemap_before)
             ):
                 entry["basemap_style"] = found
+            # A vector tile layer has none.
+            changed = (
+                color_adjustments(base) if hasattr(base, "brightnessFilter") else []
+            )
+            if changed:
+                result.basemap_losses = [
+                    {
+                        "path": "basemap_style.display",
+                        "kind": "basemap",
+                        "detail": tr(
+                            "The basemap is published without its display settings "
+                            "({detail})."
+                        ).format(detail=", ".join(changed)),
+                    }
+                ]
         else:
             fallback = (
                 tr("The new map uses the server default.")

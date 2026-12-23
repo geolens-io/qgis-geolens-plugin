@@ -652,6 +652,10 @@
         <translation>GeoLens 将使用默认栅格样式，忽略以下设置（{detail}）。</translation>
     </message>
     <message>
+        <source>HTML formatting</source>
+        <translation>HTML 格式</translation>
+    </message>
+    <message>
         <source>Help</source>
         <translation>帮助</translation>
     </message>
@@ -1092,6 +1096,10 @@
         <translation>报告问题</translation>
     </message>
     <message>
+        <source>Reset these settings in QGIS, or accept</source>
+        <translation>在 QGIS 中重置这些设置，或接受</translation>
+    </message>
+    <message>
         <source>Result</source>
         <translation>结果</translation>
     </message>
@@ -1334,6 +1342,10 @@
     <message>
         <source>The authentication configuration saved for {server} is selected again.</source>
         <translation>已重新选择为 {server} 保存的认证配置。</translation>
+    </message>
+    <message>
+        <source>The basemap is published without its display settings ({detail}).</source>
+        <translation>底图发布时不包含其显示设置（{detail}）。</translation>
     </message>
     <message>
         <source>The configuration is no longer selected.</source>
@@ -1629,11 +1641,11 @@
     </message>
     <message>
         <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
-        <translation>可以打开原始项目的人发生了变化或无法读取，因此未发布任何内容。请重新运行分析。</translation>
+        <translation>原始项目的访问权限发生了变化或无法读取，因此未发布任何内容。请重新运行分析。</translation>
     </message>
     <message>
         <source>Who can open the original items changed or couldn't be read, so the new map wasn't created. The copied data stays in GeoLens. Run Analyze again.</source>
-        <translation>可以打开原始项目的人发生了变化或无法读取，因此未创建新地图。已复制的数据保留在 GeoLens 中。请重新运行分析。</translation>
+        <translation>原始项目的访问权限发生了变化或无法读取，因此未创建新地图。已复制的数据保留在 GeoLens 中。请重新运行分析。</translation>
     </message>
     <message>
         <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
@@ -1934,6 +1946,10 @@
     <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>标注的比例尺范围为空，QGIS 不显示标注，也不会发布标注</translation>
+    </message>
+    <message>
+        <source>transparency band</source>
+        <translation>透明度波段</translation>
     </message>
     <message>
         <source>transparent pixel values</source>

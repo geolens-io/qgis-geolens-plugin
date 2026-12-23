@@ -241,6 +241,17 @@ def test_bold_and_italic_labels_are_reported(style):
     assert [item["detail"] for item in label_losses(losses)] == [f"label {style}"]
 
 
+def test_html_label_formatting_is_reported():
+    label_settings = settings()
+    text_format = label_settings.format()
+    text_format.setAllowHtmlFormatting(True)
+    label_settings.setFormat(text_format)
+    _, losses = convert(labelled(make_layer(), label_settings))
+    assert [item["detail"] for item in label_losses(losses)] == [
+        "label HTML formatting"
+    ]
+
+
 def with_font(family):
     label_settings = settings()
     text_format = label_settings.format()
