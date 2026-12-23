@@ -1728,6 +1728,10 @@
         <translation>finalizado</translation>
     </message>
     <message>
+        <source>font</source>
+        <translation>tipo de letra</translation>
+    </message>
+    <message>
         <source>font size limited to {limit} pixels</source>
         <translation>tamaño de letra limitado a {limit} píxeles</translation>
     </message>

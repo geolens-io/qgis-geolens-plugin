@@ -5,6 +5,8 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
+from qgis.core import QgsStyle, QgsTextFormat
+
 from ...i18n import tr
 from .loss import LossLog
 from .units import enum_name, scale_to_zoom, to_pixels
@@ -134,7 +136,24 @@ def _placement(settings, geometry: str, config: dict, dropped: list) -> None:
         dropped.append(tr("offset"))
 
 
-def _dropped_format(text_format, settings, dropped: list) -> None:
+def _font_family(text_format) -> str:
+    # QGIS swaps a font this computer lacks and keeps the name asked for.
+    return text_format.resolvedFontFamily() or text_format.font().family()
+
+
+def _default_font(layer, text_format) -> bool:
+    """Whether the labels use a font nobody chose: QGIS's own default, the one
+    set for this project or profile, or the application's."""
+    return _font_family(text_format) in {
+        "Open Sans",
+        _font_family(QgsStyle.defaultTextFormatForProject(layer.project())),
+        _font_family(QgsTextFormat()),
+    }
+
+
+def _dropped_format(layer, text_format, settings, dropped: list) -> None:
+    if not _default_font(layer, text_format):
+        dropped.append(tr("font"))
     font = text_format.font()
     if font.bold() or text_format.forcedBold():
         dropped.append(tr("bold"))
@@ -250,7 +269,7 @@ def label_config(layer, losses: LossLog, entry: dict) -> dict[str, Any] | None:
         config["allowOverlap"] = True
     elif overlap == "AllowOverlapIfRequired":
         dropped.append(tr("overlap only where needed"))
-    _dropped_format(text_format, settings, dropped)
+    _dropped_format(layer, text_format, settings, dropped)
     if dropped:
         losses.add(
             "label_style",

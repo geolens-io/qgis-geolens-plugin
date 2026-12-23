@@ -887,6 +887,29 @@ def test_choosing_everyone_after_analyze_checks_hidden_layers_again(
     assert dialog.publish_allowed()
 
 
+@pytest.mark.parametrize("tiles", [False, True])
+def test_a_new_basemap_source_after_analyze_needs_a_new_analyze(make_dialog, tiles):
+    point_layer("parks")
+    base = QgsRasterLayer(OSM, "OpenStreetMap", "wms")
+    if tiles:
+        base.setCustomProperty("geolens/dataset_id", "imagery-id")
+    dialog, server = make_dialog()
+    # The dialog has no signals from a basemap added while it is open.
+    QgsProject.instance().addMapLayer(base, False)
+    QgsProject.instance().layerTreeRoot().addLayer(base)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    server.manifests.clear()
+    base.setDataSource(OSM.replace("tile.open", "a.tile.open"), base.name(), "wms")
+    dialog.publish()
+    settle(dialog)
+    # A GeoLens tile layer's source changes whenever its token renews.
+    assert bool(server.manifests) == tiles
+    if not tiles:
+        assert "Run Analyze again." in dialog.messages[0].message
+
+
 def test_a_hidden_basemap_is_still_reported(make_dialog):
     osm = QgsRasterLayer(OSM, "OpenStreetMap", "wms")
     QgsProject.instance().addMapLayer(osm)

@@ -79,7 +79,7 @@ Before a publish replaces anything, a warning names the items. **Compare** lists
 
 - Vector layers and tables from any source QGIS can read are copied to GeoLens. Tables aren't shown on the map. Layers you added from the same GeoLens server aren't uploaded again. The map uses their existing dataset.
 - Vector styles: single symbol, categorized, graduated, rule-based, heatmap, point cluster and 2.5D. Any other renderer is published as a single symbol.
-- Labels that show one field, with their font size, colour, halo and scale range. Expression, rule-based and heatmap labels aren't published. Labels use GeoLens's own font, and Analyze doesn't mention the change of font family.
+- Labels that show one field, with their font size, colour, halo and scale range. Expression, rule-based and heatmap labels aren't published. Labels use GeoLens's own font. Analyze says so for a layer whose font isn't the default one.
 - Layer order, visibility and opacity. Each top-level group becomes a folder, and groups inside it are folded into that folder.
 - GeoTIFF rasters whose data is all in one file, drawn in GeoLens's default raster style. Other raster formats, and GeoTIFFs with sidecar files, are skipped.
 - The basemap, when the server offers the same one. Other tile and web service layers are skipped.

@@ -1728,6 +1728,10 @@
         <translation>terminé</translation>
     </message>
     <message>
+        <source>font</source>
+        <translation>police</translation>
+    </message>
+    <message>
         <source>font size limited to {limit} pixels</source>
         <translation>taille de police limitée à {limit} pixels</translation>
     </message>

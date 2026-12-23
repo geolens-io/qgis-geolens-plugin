@@ -10,10 +10,13 @@ pytest.importorskip("pytest_qgis")
 import jsonschema  # noqa: E402
 from qgis.core import (  # noqa: E402
     Qgis,
+    QgsAbstractVectorLayerLabeling,
     QgsFeature,
     QgsField,
     QgsPalLayerSettings,
+    QgsProject,
     QgsProperty,
+    QgsReadWriteContext,
     QgsRuleBasedLabeling,
     QgsTextBufferSettings,
     QgsTextFormat,
@@ -21,7 +24,8 @@ from qgis.core import (  # noqa: E402
     QgsVectorLayerSimpleLabeling,
 )
 from qgis.PyQt.QtCore import QVariant  # noqa: E402
-from qgis.PyQt.QtGui import QColor  # noqa: E402
+from qgis.PyQt.QtGui import QColor, QFont  # noqa: E402
+from qgis.PyQt.QtXml import QDomDocument  # noqa: E402
 
 from geolens_qgis.publish.style.layer import convert_layer  # noqa: E402
 
@@ -235,6 +239,57 @@ def test_bold_and_italic_labels_are_reported(style):
     label_settings.setFormat(text_format)
     _, losses = convert(labelled(make_layer(), label_settings))
     assert [item["detail"] for item in label_losses(losses)] == [f"label {style}"]
+
+
+def with_font(family):
+    label_settings = settings()
+    text_format = label_settings.format()
+    text_format.setFont(QFont(family))
+    label_settings.setFormat(text_format)
+    return label_settings
+
+
+def reopened(label_settings):
+    """The settings as a saved project gives them back."""
+    context = QgsReadWriteContext()
+    found = QgsPalLayerSettings()
+    found.readXml(label_settings.writeXml(QDomDocument(), context), context)
+    return found
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_chosen_label_font_is_reported(saved):
+    label_settings = with_font("Font Nobody Has")
+    if saved:
+        # QGIS then uses another font here, but the project still names this one.
+        label_settings = reopened(label_settings)
+    _, losses = convert(labelled(make_layer(), label_settings))
+    assert [item["detail"] for item in label_losses(losses)] == ["label font"]
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("default", ["new labels", "Open Sans", "project", "script"])
+def test_the_default_label_font_is_not_reported(default, saved):
+    layer = make_layer()
+    project = QgsProject.instance()
+    project.clear()
+    project.addMapLayer(layer)
+    if default == "new labels":
+        found = QgsAbstractVectorLayerLabeling.defaultSettingsForLayer(layer)
+        found.fieldName = "name"
+    elif default == "project":
+        found = with_font("Font Nobody Has")
+        project.styleSettings().setDefaultTextFormat(found.format())
+    else:
+        found = settings()
+    if default == "Open Sans":
+        # QGIS's own default, in a project that has since got another one.
+        found = with_font(default)
+        other = with_font("Font Nobody Has").format()
+        project.styleSettings().setDefaultTextFormat(other)
+    _, losses = convert(labelled(layer, reopened(found) if saved else found))
+    project.clear()
+    assert not [i for i in label_losses(losses) if "font" in i["detail"]]
 
 
 def test_a_label_size_in_map_units_is_kept_as_pixels_and_said():

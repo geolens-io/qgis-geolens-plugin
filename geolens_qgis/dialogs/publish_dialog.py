@@ -2339,7 +2339,10 @@ class PublishDialog(QDialog):
         base = basemap_layer(self.project)
         if base is None or self._basemap_excluded(base):
             return layers, None
-        return layers, (base.id(), visible.get(base.id(), False))
+        # A GeoLens tile layer gets a new source whenever its token renews.
+        tiles = base.customProperty("geolens/dataset_id")
+        source = "" if tiles else base.source()
+        return layers, (base.id(), visible.get(base.id(), False), source)
 
     def _tree_visibility(self):
         root = self.project.layerTreeRoot()

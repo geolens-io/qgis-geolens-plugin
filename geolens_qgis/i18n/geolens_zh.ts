@@ -1728,6 +1728,10 @@
         <translation>已结束</translation>
     </message>
     <message>
+        <source>font</source>
+        <translation>字体</translation>
+    </message>
+    <message>
         <source>font size limited to {limit} pixels</source>
         <translation>字号上限为 {limit} 像素</translation>
     </message>
