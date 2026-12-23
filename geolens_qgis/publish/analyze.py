@@ -388,9 +388,11 @@ def server_messages(
     return found
 
 
-def explain_removals(rows: list[Message], left_out: dict[str, Any]) -> list[Message]:
+def explain_removals(
+    rows: list[Message], left_out: dict[str, tuple[str, str]]
+) -> list[Message]:
     """`rows` with the server's removal rows reworded for `left_out`, the
-    unticked layers by manifest key."""
+    (name, id) of each unticked layer by manifest key."""
     return [
         (
             Message(
@@ -400,8 +402,8 @@ def explain_removals(rows: list[Message], left_out: dict[str, Any]) -> list[Mess
                     "This layer isn't ticked under Include in map, so it leaves the "
                     "map. Its dataset and sharing in GeoLens stay as they are."
                 ),
-                layer=left_out[row.key].name(),
-                layer_id=left_out[row.key].id(),
+                layer=left_out[row.key][0],
+                layer_id=left_out[row.key][1],
                 key=row.key,
             )
             if row.code == REMOVED_LAYER and row.key in left_out

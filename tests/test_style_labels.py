@@ -24,7 +24,7 @@ from qgis.core import (  # noqa: E402
     QgsVectorLayerSimpleLabeling,
 )
 from qgis.PyQt.QtCore import QVariant  # noqa: E402
-from qgis.PyQt.QtGui import QColor, QFont  # noqa: E402
+from qgis.PyQt.QtGui import QColor, QFont, QFontDatabase  # noqa: E402
 from qgis.PyQt.QtXml import QDomDocument  # noqa: E402
 
 from geolens_qgis.publish.style.layer import convert_layer  # noqa: E402
@@ -267,8 +267,39 @@ def test_a_chosen_label_font_is_reported(saved):
     assert [item["detail"] for item in label_losses(losses)] == ["label font"]
 
 
+def font_families():
+    try:
+        return QFontDatabase.families()
+    except TypeError:
+        # Qt 5 has no static call.
+        return QFontDatabase().families()
+
+
+def with_replaced_font():
+    """Settings read with Open Sans and then given another installed font."""
+    label_settings = reopened(with_font("Open Sans"))
+    text_format = label_settings.format()
+    installed = next(
+        family
+        for family in font_families()
+        if family not in ("Open Sans", QgsTextFormat().font().family())
+    )
+    text_format.setFont(QFont(installed))
+    label_settings.setFormat(text_format)
+    # QGIS still names the old font.
+    assert label_settings.format().resolvedFontFamily() == "Open Sans"
+    return label_settings
+
+
+def test_a_font_that_replaces_the_default_is_reported():
+    _, losses = convert(labelled(make_layer(), with_replaced_font()))
+    assert [item["detail"] for item in label_losses(losses)] == ["label font"]
+
+
 @pytest.mark.parametrize("saved", [False, True])
-@pytest.mark.parametrize("default", ["new labels", "Open Sans", "project", "script"])
+@pytest.mark.parametrize(
+    "default", ["new labels", "Open Sans", "project", "replaced", "script"]
+)
 def test_the_default_label_font_is_not_reported(default, saved):
     layer = make_layer()
     project = QgsProject.instance()
@@ -279,6 +310,9 @@ def test_the_default_label_font_is_not_reported(default, saved):
         found.fieldName = "name"
     elif default == "project":
         found = with_font("Font Nobody Has")
+        project.styleSettings().setDefaultTextFormat(found.format())
+    elif default == "replaced":
+        found = with_replaced_font()
         project.styleSettings().setDefaultTextFormat(found.format())
     else:
         found = settings()

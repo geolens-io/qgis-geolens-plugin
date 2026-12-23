@@ -4,6 +4,8 @@ import json
 import threading
 import time
 from io import BytesIO
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 
 import pytest
 
@@ -24,6 +26,11 @@ from qgis.core import (  # noqa: E402
 )
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
+from dock_tasks import settle as settle_dock  # noqa: E402
+from test_dock_ui import (  # noqa: E402
+    _row,
+    make_dock,  # noqa: F401  # a fixture used by the tests below
+)
 from test_manifest_map import OSM, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     MAP_ID,
@@ -39,7 +46,7 @@ from test_publish_dialog import (  # noqa: E402
     run_analyze,
     settle,
 )
-from test_publish_task import PublishServer, applies, publish  # noqa: E402
+from test_publish_task import PublishServer, applies, publish, wait_for  # noqa: E402
 
 from geolens_qgis.connections import (  # noqa: E402
     SavedConnection,
@@ -507,6 +514,42 @@ def test_an_unticked_published_layer_leaves_the_map_and_keeps_its_dataset(make_d
     assert identity.layer_entry(lakes, SERVER) == before
 
 
+def test_an_unticked_layer_removed_during_analyze_is_still_named(make_dialog):
+    project = QgsProject.instance()
+    parks, lakes = point_layer("parks"), point_layer("lakes")
+    lakes_id = lakes.id()
+    published(parks, "parks-key")
+    published(lakes, "lakes-key")
+    identity.record_map(project, SERVER, {"manifest_key": "map-key", "map_id": MAP_ID})
+    server = PublishServer(
+        prior={"id": MAP_ID, "visibility": "internal", "groups": []},
+        dataset_action="update",
+    )
+    server.map_messages = [
+        {"code": "A059", "severity": "info", "message": "", "layer": "lakes-key"}
+    ]
+    dialog, _ = make_dialog(server)
+    dialog.in_map[lakes_id].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(1)
+    reached, resume = threading.Event(), threading.Event()
+
+    def hold():
+        reached.set()
+        resume.wait(20)
+
+    server.on_upload = hold
+    dialog.analyze()
+    try:
+        wait_for(reached.is_set)
+        project.removeMapLayer(lakes_id)
+    finally:
+        resume.set()
+    settle(dialog)
+    (row,) = [m for m in dialog.messages if m.code == "A059"]
+    assert (row.layer, row.layer_id) == ("lakes", lakes_id)
+    assert "leaves the map" in row.message
+
+
 def test_a_copy_never_takes_the_dataset_of_an_unticked_layer(make_dialog):
     layers = [point_layer("parks"), point_layer("parks copy")]
     for layer in layers:
@@ -641,6 +684,26 @@ def test_a_renewed_vector_tile_token_keeps_analyze(make_dialog):
     layer.setDataSource(url + "two", layer.name(), layer.providerType())
     assert layer.source().endswith("two")
     assert dialog.publish_allowed()
+
+
+def test_renewing_a_raster_tile_token_keeps_analyze(make_dock, make_dialog):
+    dock, _ = make_dock()
+    dock.results.setCurrentItem(_row(dock, "Elevation"))
+    dock.add_tiles()
+    settle_dock(dock)
+    (layer,) = QgsProject.instance().mapLayers().values()
+    dialog, _ = make_dialog()
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    sources = []
+    layer.dataSourceChanged.connect(lambda: sources.append(layer.source()))
+    dock.refresh_timers[layer.id()].timeout.emit()
+    settle_dock(dock)
+    assert sources and dialog.publish_allowed()
+    layer.renderer().setOpacity(0.4)
+    layer.styleChanged.emit()
+    assert not dialog.publish_allowed()
 
 
 def test_editing_an_unticked_layer_keeps_analyze(make_dialog, tmp_path):
@@ -1101,6 +1164,139 @@ def test_a_copy_that_opens_wider_than_the_warning_said_is_not_sent(make_dialog, 
     assert not applies(server) and not dialog.jobs.runs
     assert "Who can open the new copies changed" in dialog.messages[0].message
     assert not dialog.publish_allowed()
+
+
+def fail_detail(server, path, status):
+    """`server` answers `path` with `status`, or hangs up without one."""
+    answer = type(server).__call__
+
+    def refuse(self, request, timeout=0):
+        if urlparse(request.full_url).path == path:
+            if status is None:
+                raise URLError("connection reset")
+            raise HTTPError(request.full_url, status, "", {}, BytesIO(b"{}"))
+        return answer(self, request, timeout)
+
+    server.__class__ = type("Refusing", (type(server),), {"__call__": refuse})
+
+
+def uploading(server, change):
+    """A step for the overwrite warning: `change` runs during the uploads."""
+
+    def meanwhile():
+        server.on_upload = change
+
+    return meanwhile
+
+
+PARKS = "/api/datasets/id-parks-key"
+TOWN = f"/api/maps/{MAP_ID}"
+
+
+@pytest.mark.parametrize(
+    "now, map_level, change",
+    [
+        ("internal", "internal", "dataset narrowed"),
+        ("internal", "internal", "map narrowed"),
+        ("private", "internal", "map narrowed"),
+        ("private", "internal", "dataset garbled"),
+        ("private", "internal", "map garbled"),
+        ("private", "internal", (PARKS, 404)),
+        ("private", "internal", (PARKS, 403)),
+        ("private", "internal", (PARKS, 503)),
+        ("private", "internal", (PARKS, None)),
+        ("private", "private", (TOWN, 404)),
+    ],
+)
+def test_a_copy_is_not_sent_when_its_original_changes_during_the_uploads(
+    make_dialog, now, map_level, change
+):
+    dialog, server, (parks,) = as_new_dialog(
+        make_dialog, (now, []), "internal", map_level=map_level
+    )
+    before = identity.layer_entry(parks, SERVER)
+
+    def during():
+        if isinstance(change, tuple):
+            fail_detail(server, *change)
+            return
+        detail = {"id": MAP_ID, "visibility": "private", "groups": []}
+        if change.endswith("garbled"):
+            detail["groups"] = 7
+        if change.startswith("map"):
+            server.prior = detail
+        else:
+            server.details["id-parks-key"] = detail
+
+    publish_as_new(dialog, uploading(server, during))
+    assert not applies(server)
+    (row,) = [m for m in dialog.messages if m.code == "A099"]
+    assert "Who can open the new copies changed" in row.message
+    assert "Nothing was published" in dialog.status.text()
+    # The uploads of Analyze and those of the publish.
+    assert len(server.uploads) == 2
+    assert sorted(server.cancelled) == sorted(server.uploads)
+    assert identity.layer_entry(parks, SERVER) == before
+    assert not dialog.publish_allowed()
+
+
+@pytest.mark.parametrize("now", ["private", "internal"])
+def test_a_copy_is_sent_when_its_original_stays_the_same(make_dialog, now):
+    dialog, server, _ = as_new_dialog(make_dialog, (now, []), "internal")
+    reads = []
+    info = publish_as_new(dialog, uploading(server, lambda: reads.append(1)))
+    assert info.widened == (("parks",) if now == "private" else ())
+    assert reads and applies(server)[0]["datasets"][0]["visibility"] == "internal"
+
+
+def test_an_unread_original_stops_only_a_copy_that_opens_wider(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
+    publish_as_new(dialog, uploading(server, lambda: fail_detail(server, PARKS, 503)))
+    assert applies(server)
+
+
+def test_an_original_deleted_before_analyze_does_not_stop_a_copy(make_dialog):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("private", []), "internal", names=("parks", "lakes")
+    )
+    fail_detail(server, PARKS, 404)
+    assert publish_as_new(dialog).widened == ("lakes",)
+    assert applies(server)
+
+
+@pytest.mark.parametrize("change", ["narrowed", 503])
+def test_a_republish_is_sent_when_its_item_changes_during_the_uploads(
+    make_dialog, change
+):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "internal")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+
+    def during():
+        if change == "narrowed":
+            server.details["id-parks-key"] = {"visibility": "restricted", "groups": []}
+        else:
+            fail_detail(server, PARKS, change)
+
+    server.on_upload = during
+    publish(dialog)
+    assert applies(server)[0]["datasets"][0]["key"] == "parks-key"
+
+
+def test_a_level_changed_while_the_thumbnail_is_drawn_stops_the_copy(
+    make_dialog, monkeypatch
+):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "internal")
+    combo = dialog.sharing_combo
+
+    def render(_settings, done):
+        combo.setCurrentIndex(combo.findData("public"))
+        done()
+
+    monkeypatch.setattr(publish_module.thumbnail, "render", render)
+    publish_as_new(dialog)
+    assert not applies(server) and not dialog.jobs.runs
+    assert "Who can open the new copies changed" in dialog.messages[0].message
 
 
 def test_continue_ignores_what_a_copy_would_open(make_dialog):

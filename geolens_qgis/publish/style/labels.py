@@ -144,11 +144,18 @@ def _font_family(text_format) -> str:
 def _default_font(layer, text_format) -> bool:
     """Whether the labels use a font nobody chose: QGIS's own default, the one
     set for this project or profile, or the application's."""
-    return _font_family(text_format) in {
+    chosen = QgsStyle.defaultTextFormatForProject(layer.project())
+    defaults = {
         "Open Sans",
-        _font_family(QgsStyle.defaultTextFormatForProject(layer.project())),
+        _font_family(chosen),
+        chosen.font().family(),
         _font_family(QgsTextFormat()),
     }
+    # A font set on a format that had another one leaves the old name behind.
+    return (
+        _font_family(text_format) in defaults
+        and text_format.font().family() in defaults
+    )
 
 
 def _dropped_format(layer, text_format, settings, dropped: list) -> None:

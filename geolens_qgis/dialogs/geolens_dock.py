@@ -103,7 +103,7 @@ from ..connections import (
     unique_name,
 )
 from ..i18n import tr
-from ..layer_info import build_metadata, fetch_detail
+from ..layer_info import RENEWING, build_metadata, fetch_detail
 from .connection_dialog import ConnectionDialog
 
 ROLE_DATASET = Qt.ItemDataRole.UserRole
@@ -1266,7 +1266,9 @@ class GeoLensDock(QDockWidget):
             if not live:
                 self._drop_refresh_timer(layer_id)
                 return
+            live.setProperty(RENEWING, True)
             live.setDataSource(self._uri(renewal), live.name(), provider)
+            live.setProperty(RENEWING, False)
             self._schedule_refresh(live, dataset, renewal, provider, client)
 
         def retry(_error):

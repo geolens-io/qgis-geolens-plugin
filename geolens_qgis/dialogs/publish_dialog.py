@@ -48,6 +48,7 @@ from ..client import GeoLensError
 from ..connection import GeoLensConnection, own_client
 from ..connections import current_connection_name, saved_connections
 from ..i18n import tr
+from ..layer_info import RENEWING
 from ..publish import analyze, compare, identity, thumbnail
 from ..publish import run as publish_run
 from ..publish.export import RASTER, TABLE, ExportTask, joined_layers, plan_export
@@ -323,6 +324,60 @@ def sharing_refresh(
         return rows
 
     return refresh
+
+
+def opens_wider(state, shown: Sharing) -> bool:
+    """Whether a new item shared as `shown` opens to more people than `state`
+    (level, group ids) of the item it copies."""
+    if state is None or state is UNREAD:
+        return False
+    rank = LEVEL_RANK.get(shown.level, 0)
+    now = LEVEL_RANK.get(state[0], 0)
+    groups = frozenset(shown.groups or ())
+    return rank > now or (rank == now == 0 and bool(groups - state[1]))
+
+
+def copies_changed_text() -> str:
+    return tr(
+        "Who can open the new copies changed after you chose Publish as "
+        "new, so nothing was published. Run Analyze again."
+    )
+
+
+def copies_check(client, originals, shown: Sharing, agreed: tuple, text: str):
+    """A function for the publish task to call right before an apply that
+    makes new copies. It reads who can open the `originals` again and raises
+    `text` when the copies would open more of them to more people than the
+    `agreed` labels say.
+
+    `originals` holds each original's (is the map, id, label, state read
+    before). When something was agreed to, one that can't be read stops the
+    publish too, unless it was already gone before.
+    """
+
+    def check():
+        wider = []
+        for is_map, item_id, label, before in originals:
+            read = client.map_detail if is_map else client.dataset_detail
+            state = UNREAD
+            try:
+                state = raw_sharing(read(item_id))
+            except Exception as error:  # broad: any failure leaves it unread
+                if getattr(error, "status", None) == 404 and before is None:
+                    continue
+                QgsMessageLog.logMessage(
+                    f"Couldn't read who can open a copied item: {error}",
+                    LOG_TAG,
+                    Qgis.MessageLevel.Info,
+                )
+            if agreed and (state is None or state is UNREAD):
+                raise GeoLensError(text)
+            if opens_wider(state, shown):
+                wider.append(label)
+        if wider and tuple(wider) != agreed:
+            raise GeoLensError(text)
+
+    return check
 
 
 def server_sharing(detail) -> tuple | None:
@@ -878,7 +933,7 @@ class PublishDialog(QDialog):
         """The signals that say `layer` no longer is what Analyze read, and the
         slot for each."""
         found = [
-            (layer.styleChanged, self._layers_changed),
+            (layer.styleChanged, self._style_changed),
             (layer.nameChanged, self._name_changed),
         ]
         if isinstance(layer, QgsVectorLayer) or not layer.customProperty(
@@ -1169,6 +1224,11 @@ class PublishDialog(QDialog):
         self._layers_changed()
         if warn:
             self._stale(self._saved())
+
+    @pyqtSlot()
+    def _style_changed(self):
+        if not self.sender().property(RENEWING):
+            self._layers_changed()
 
     def _layers_changed(self, *_):
         # Analyze's draft, and the Compare built from it, no longer match.
@@ -1895,8 +1955,24 @@ class PublishDialog(QDialog):
                 group_names,
                 analyzed_rows,
             )
+            confirm = None
+            if as_new:
+                confirm = copies_check(
+                    self.connection.client,
+                    self._originals(saved),
+                    shown,
+                    publish["widened"][0],
+                    copies_changed_text(),
+                )
             self._send_publish(
-                saved, choices, map_key, result_draft, uploads, shown, publish, refresh
+                saved,
+                choices,
+                map_key,
+                result_draft,
+                uploads,
+                shown,
+                publish,
+                {"refresh": refresh, "confirm": confirm},
             )
             return
         folder, self._export_folder = self._export_folder, None
@@ -1910,7 +1986,7 @@ class PublishDialog(QDialog):
         )
         generation = self._generation
         left_out = {
-            keys[layer.id()]: layer
+            keys[layer.id()]: (layer.name(), layer.id())
             for layer in self.layers
             if layer.id() not in included_ids
         }
@@ -2001,28 +2077,11 @@ class PublishDialog(QDialog):
         now, hidden layers first, and who could open the copies."""
         shown = self.sharing()
         rank = LEVEL_RANK.get(shown.level, 0)
-        groups = frozenset(shown.groups or ())
-
-        def wider(state):
-            if state is None or state is UNREAD:
-                return False
-            now = LEVEL_RANK.get(state[0], 0)
-            return rank > now or (rank == now == 0 and bool(groups - state[1]))
-
-        visible = self._tree_visibility()
-        hidden, items = [], []
-        for layer in self._included():
-            dataset_id = self._analyzed_updates.get(layer.id())
-            if not wider(self._dataset_states.get(dataset_id)):
-                continue
-            if visible.get(layer.id(), True):
-                items.append(layer.name())
-            else:
-                hidden.append(tr("{layer} (hidden)").format(layer=layer.name()))
-        stored = identity.map_entry(self.project, saved.url)
-        if self.mode == "map" and stored.get("map_id") and wider(self._map_state):
-            name = self._analyzed_name or tr("Map")
-            items.append(tr("Map: {name}").format(name=name))
+        items = tuple(
+            label
+            for _is_map, _id, label, state in self._originals(saved)
+            if opens_wider(state, shown)
+        )
         if rank == 2:
             who = tr("everyone")
         elif rank == 1:
@@ -2033,8 +2092,29 @@ class PublishDialog(QDialog):
                 for g in (self.document.get("me") or {}).get("groups") or ()
                 if isinstance(g, dict) and g.get("id")
             }
-            who = ", ".join(sorted(names.get(g, g) for g in groups))
-        return tuple(hidden + items), who
+            who = ", ".join(sorted(names.get(g, g) for g in shown.groups or ()))
+        return items, who
+
+    def _originals(self, saved) -> list[tuple]:
+        """The (is the map, id, label, sharing read last) of each published
+        item that Publish as new copies, hidden layers first and the map last."""
+        visible = self._tree_visibility()
+        hidden, items = [], []
+        for layer in self._included():
+            dataset_id = self._analyzed_updates.get(layer.id())
+            if not dataset_id:
+                continue
+            state = self._dataset_states.get(dataset_id)
+            if visible.get(layer.id(), True):
+                items.append((False, dataset_id, layer.name(), state))
+            else:
+                label = tr("{layer} (hidden)").format(layer=layer.name())
+                hidden.append((False, dataset_id, label, state))
+        map_id = identity.map_entry(self.project, saved.url).get("map_id")
+        if self.mode == "map" and map_id:
+            label = tr("Map: {name}").format(name=self._analyzed_name or tr("Map"))
+            items.append((True, map_id, label, self._map_state))
+        return hidden + items
 
     def _stale(self, saved, *, selection=None, rows=(), agreed=None) -> bool:
         """Whether what Analyze compared no longer describes the publish, so
@@ -2057,10 +2137,7 @@ class PublishDialog(QDialog):
                 "Analyze, so nothing was published. Run Analyze again."
             )
         elif widened[0] and widened != agreed:
-            text = tr(
-                "Who can open the new copies changed after you chose Publish as "
-                "new, so nothing was published. Run Analyze again."
-            )
+            text = copies_changed_text()
         else:
             return False
         self._show_messages([analyze.Message("A099", analyze.ERROR, text), *rows])
@@ -2104,9 +2181,10 @@ class PublishDialog(QDialog):
         self.jobs.raise_()
 
     def _send_publish(
-        self, saved, choices, map_key, result_draft, uploads, sharing, publish, refresh
+        self, saved, choices, map_key, result_draft, uploads, sharing, publish, checks
     ):
         manifest = result_draft.manifest
+        agreed = publish["widened"] if publish.get("as_new") else None
         has_map = bool(manifest.get("maps"))
         record = publish_run.Record(
             project=self.project,
@@ -2137,7 +2215,7 @@ class PublishDialog(QDialog):
         def start(uri=None):
             drawn.append(True)
             self._thumbnail_job = None
-            if generation != self._generation or self._stale(saved):
+            if generation != self._generation or self._stale(saved, agreed=agreed):
                 if folder is not None:
                     shutil.rmtree(folder, ignore_errors=True)
                 self._set_busy(False)
@@ -2145,7 +2223,7 @@ class PublishDialog(QDialog):
             if uri:
                 manifest["maps"][0]["thumbnail"] = uri
             self._start_publish(
-                saved, manifest, uploads, names, folder, record, title, refresh
+                saved, manifest, uploads, names, folder, record, title, checks
             )
 
         generation = self._generation
@@ -2169,12 +2247,12 @@ class PublishDialog(QDialog):
             start()
 
     def _start_publish(
-        self, saved, manifest, uploads, names, folder, record, title, refresh
+        self, saved, manifest, uploads, names, folder, record, title, checks
     ):
         connection = self.connection
         task = publish_run.PublishTask(
             publish_run.PublishRun(
-                connection.client, manifest, uploads, names, refresh=refresh
+                connection.client, manifest, uploads, names, **checks
             ),
             tr("Publish to GeoLens"),
             folder=folder,

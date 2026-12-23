@@ -289,6 +289,7 @@ class PublishRun:
         poll_seconds: float | None = None,
         deadline_seconds: float | None = None,
         refresh: Callable[..., list] | None = None,
+        confirm: Callable[[], None] | None = None,
     ):
         self.client = client
         self.manifest = manifest
@@ -301,6 +302,8 @@ class PublishRun:
         # Decides the manifest's sharing again from a new read, just before
         # the apply; the decision made at Analyze stands if the read fails.
         self.refresh = refresh
+        # Raises to stop the publish right before the apply.
+        self.confirm = confirm
         self.upload_jobs: dict[str, str] = {}
         self.jobs: dict[str, JobState] = {}
         self.outcome = Outcome()
@@ -340,6 +343,8 @@ class PublishRun:
                 )
         # The map's own A056 rows, which a map sent again replaces.
         self.map_kept = [row for row in kept if not row.layer_id]
+        if self.confirm is not None:
+            self.confirm()
         self._check(canceled)
         try:
             response = self._apply(self.manifest, canceled)
