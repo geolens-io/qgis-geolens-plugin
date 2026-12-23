@@ -22,12 +22,14 @@ from qgis.core import (  # noqa: E402
     QgsVectorLayerJoinInfo,
     QgsVectorTileLayer,
 )
+from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from test_manifest_map import OSM, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     MAP_ID,
     SERVER,
     STAGING,
+    GROUP,
     FakeServer,
     capabilities,
     codes,
@@ -37,7 +39,7 @@ from test_publish_dialog import (  # noqa: E402
     run_analyze,
     settle,
 )
-from test_publish_task import PublishServer, publish  # noqa: E402
+from test_publish_task import PublishServer, applies, publish  # noqa: E402
 
 from geolens_qgis.connections import (  # noqa: E402
     SavedConnection,
@@ -897,6 +899,217 @@ def test_a_hidden_basemap_is_still_reported(make_dialog):
     (row,) = [m for m in dialog.messages if m.layer_id == osm.id()]
     assert "basemap is hidden" in row.message
     assert "basemap_style" not in server.manifests[-1]["maps"][0]
+
+
+def test_a_hidden_geolens_tile_layer_is_not_called_the_basemap(make_dialog):
+    tiles = QgsRasterLayer(OSM, "imagery", "wms")
+    tiles.setCustomProperty("geolens/dataset_id", "imagery-id")
+    QgsProject.instance().addMapLayer(tiles)
+    hide(tiles)
+    point_layer("parks")
+    dialog, _ = make_dialog()
+    run_analyze(dialog)
+    assert not [m for m in dialog.messages if "basemap is hidden" in m.message]
+
+
+def test_a_hidden_layer_everyone_already_sees_is_not_counted(make_dialog):
+    parks = point_layer("parks")
+    shared = {"visibility": "public", "groups": []}
+    identity.record_layer(
+        parks,
+        SERVER,
+        {"manifest_key": "parks-key", "dataset_id": "id-parks-key", "sent": shared},
+    )
+    hide(parks)
+    server = RecordingServer(capabilities(scope="full"))
+    server.details["id-parks-key"] = shared
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("public"))
+    run_analyze(dialog)
+    assert server.manifests[-1]["datasets"][0]["visibility"] == "public"
+    assert not [m for m in dialog.messages if "become public" in m.message]
+
+
+def test_a_default_tick_is_not_the_users_choice(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    hide(parks)
+    save_connection(SavedConnection("staging", STAGING, ""))
+    dialog, _ = make_dialog()
+    combo = dialog.connection_combo
+    first = combo.currentIndex()
+    assert dialog.in_map[parks.id()].isChecked()
+    combo.setCurrentIndex(combo.findText("staging"))
+    settle(dialog)
+    assert not dialog.in_map[parks.id()].isChecked()
+    combo.setCurrentIndex(first)
+    settle(dialog)
+    assert dialog.in_map[parks.id()].isChecked()
+
+
+OTHER_GROUP = "9b2f6a10-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+
+
+def as_new_dialog(make_dialog, now, level, groups=(), names=("parks",), map_level=None):
+    """A dialog, analyzed at `level`, whose published layers are open to `now`
+    (visibility, group ids)."""
+    layers = [point_layer(name) for name in names]
+    document = capabilities(scope="full")
+    document["me"]["groups"].append({"id": OTHER_GROUP, "name": "Rangers"})
+    server = RecordingServer(
+        document,
+        dataset_action="update",
+        prior={"id": MAP_ID, "visibility": map_level or level, "groups": []},
+    )
+    for layer in layers:
+        published(layer, f"{layer.name()}-key")
+        server.details[f"id-{layer.name()}-key"] = {
+            "visibility": now[0],
+            "groups": [{"id": g} for g in now[1]],
+        }
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+    for row in range(dialog.groups_list.count()):
+        item = dialog.groups_list.item(row)
+        ticked = item.data(Qt.ItemDataRole.UserRole) in groups
+        item.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
+    dialog.name_edit.setText("Town")
+    return dialog, server, layers
+
+
+def publish_as_new(dialog, meanwhile=None):
+    asked = []
+
+    def prompt(info):
+        asked.append(info)
+        if meanwhile:
+            meanwhile()
+        return publish_module.AS_NEW
+
+    dialog.overwrite_prompt = prompt
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    publish(dialog)
+    (info,) = asked
+    return info
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize(
+    "now, level, groups, who",
+    [
+        (("private", []), "public", [], "everyone"),
+        (("restricted", [GROUP]), "public", [], "everyone"),
+        (("internal", []), "public", [], "everyone"),
+        (("private", []), "internal", [], "your organization"),
+        (("restricted", [GROUP]), "internal", [], "your organization"),
+        (("private", []), "private", [GROUP], "Parks staff"),
+        (("restricted", [OTHER_GROUP]), "private", [GROUP], "Parks staff"),
+        (("private", []), "private", [], None),
+        (("restricted", [GROUP]), "private", [GROUP], None),
+        (("restricted", [GROUP, OTHER_GROUP]), "private", [GROUP], None),
+        (("internal", []), "internal", [], None),
+        (("internal", []), "internal", [GROUP], None),
+        (("public", []), "internal", [], None),
+        (("public", []), "public", [], None),
+    ],
+)
+def test_publish_as_new_says_who_more_can_open_the_copy(
+    make_dialog, now, level, groups, who, hidden
+):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, now, level, groups)
+    if hidden:
+        hide(parks)
+    info = publish_as_new(dialog)
+    # What the copy is sent with is what the warning has to describe.
+    (sent,) = applies(server)[0]["datasets"]
+    assert sent["key"] != "parks-key" and sent["visibility"] == level
+    assert sent.get("groups", []) == groups
+    ranks = ["private", "restricted", "internal", "public"]
+    wider = (
+        bool(set(groups) - set(now[1]))
+        if level == "private"
+        else ranks.index(level) > ranks.index(now[0])
+    )
+    assert wider == bool(who)
+    name = "parks (hidden)" if hidden else "parks"
+    # The map is shared at the level chosen, but in none of its groups.
+    items = [i for i in info.widened if not i.startswith("Map: ")]
+    assert items == ([name] if who else [])
+    if who:
+        assert info.audience == who
+
+
+@pytest.mark.parametrize("map_level, named", [("internal", True), ("public", False)])
+def test_publish_as_new_names_a_map_more_can_open(make_dialog, map_level, named):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("public", []), "public", map_level=map_level
+    )
+    info = publish_as_new(dialog)
+    assert applies(server)[0]["maps"][0]["visibility"] == "public"
+    assert info.widened == (("Map: Town",) if named else ())
+
+
+def test_publish_as_new_names_only_items_it_replaces(make_dialog):
+    dialog, _, (parks, lakes) = as_new_dialog(
+        make_dialog, ("private", []), "public", names=("parks", "lakes")
+    )
+    dialog.in_map[lakes.id()].setChecked(False)
+    point_layer("not in the dialog")
+    assert publish_as_new(dialog).widened == ("parks",)
+
+
+@pytest.mark.parametrize("change", ["narrowed in GeoLens", "sharing level"])
+def test_a_copy_that_opens_wider_than_the_warning_said_is_not_sent(make_dialog, change):
+    now = ("internal", []) if change == "narrowed in GeoLens" else ("private", [])
+    dialog, server, _ = as_new_dialog(make_dialog, now, "internal")
+    combo = dialog.sharing_combo
+
+    def meanwhile():
+        if change == "sharing level":
+            combo.setCurrentIndex(combo.findData("public"))
+        else:
+            server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+
+    publish_as_new(dialog, meanwhile)
+    assert not applies(server) and not dialog.jobs.runs
+    assert "Who can open the new copies changed" in dialog.messages[0].message
+    assert not dialog.publish_allowed()
+
+
+def test_continue_ignores_what_a_copy_would_open(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+    publish(dialog)
+    assert applies(server)[0]["datasets"][0]["key"] == "parks-key"
+
+
+def test_the_overwrite_warning_ties_the_wider_copies_to_publish_as_new(qgis_app):
+    names = [f"layer <b>{n}</b>" for n in range(8)]
+    info = publish_module.compare.Overwrite(
+        map_name="Parks", widened=tuple(names), audience="everyone"
+    )
+    dialog = publish_module.OverwriteDialog(info, "GeoLens")
+    text = dialog.widened.text()
+    assert dialog.widened.isVisibleTo(dialog)
+    assert dialog.widened.textFormat() == Qt.TextFormat.PlainText
+    assert "With Publish as new" in text and "open to: everyone." in text
+    assert [n for n in names if n in text] == names[:5]
+    assert "Other items: 3" in text
+    assert dialog.new_button.accessibleDescription() == text
+
+    info.widened = tuple(names[:5])
+    assert "Other items" not in publish_module.widened_text(info)
+    info.widened = ()
+    dialog = publish_module.OverwriteDialog(info, "GeoLens")
+    assert not dialog.widened.isVisibleTo(dialog)
+    assert not dialog.new_button.accessibleDescription()
+    assert "more people" not in dialog.summary.text()
 
 
 def test_analyze_says_when_every_layer_is_hidden_and_unticked(make_dialog):

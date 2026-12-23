@@ -908,6 +908,10 @@
         <translation>Organización</translation>
     </message>
     <message>
+        <source>Other items: {count}</source>
+        <translation>Otros elementos: {count}</translation>
+    </message>
+    <message>
         <source>Overwrite on GeoLens?</source>
         <translation>¿Sobrescribir en GeoLens?</translation>
     </message>
@@ -1336,6 +1340,10 @@
         <translation>La configuración ya no está seleccionada.</translation>
     </message>
     <message>
+        <source>The copies would be open to: {who}.</source>
+        <translation>Podrían abrir las copias: {who}.</translation>
+    </message>
+    <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>El conjunto de datos se reemplazó en el servidor mientras se cargaba, por lo que la sincronización queda desactivada para esta capa. Vuelva a añadirlo para editarlo.</translation>
     </message>
@@ -1616,6 +1624,14 @@
         <translation>Lo que se publicará</translation>
     </message>
     <message>
+        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
+        <translation>Quién puede abrir las copias nuevas cambió después de que eligiera Publicar como nuevo, por lo que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
+    </message>
+    <message>
+        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
+        <translation>Con Publicar como nuevo, las copias de estos elementos las podrían abrir más personas de las que ahora pueden abrir los elementos:</translation>
+    </message>
+    <message>
         <source>You aren't a member of any sharing group on this server.</source>
         <translation>No es miembro de ningún grupo de uso compartido en este servidor.</translation>
     </message>
@@ -1686,6 +1702,10 @@
     <message>
         <source>data-defined properties</source>
         <translation>propiedades definidas por datos</translation>
+    </message>
+    <message>
+        <source>everyone</source>
+        <translation>todos</translation>
     </message>
     <message>
         <source>failed</source>
@@ -1930,6 +1950,10 @@
     <message>
         <source>white to black</source>
         <translation>de blanco a negro</translation>
+    </message>
+    <message>
+        <source>your organization</source>
+        <translation>su organización</translation>
     </message>
     <message>
         <source>{count} band</source>

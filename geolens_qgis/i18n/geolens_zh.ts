@@ -908,6 +908,10 @@
         <translation>组织</translation>
     </message>
     <message>
+        <source>Other items: {count}</source>
+        <translation>其他项目：{count}</translation>
+    </message>
+    <message>
         <source>Overwrite on GeoLens?</source>
         <translation>在 GeoLens 上覆盖？</translation>
     </message>
@@ -1336,6 +1340,10 @@
         <translation>该配置已不再被选中。</translation>
     </message>
     <message>
+        <source>The copies would be open to: {who}.</source>
+        <translation>可以打开副本的人：{who}。</translation>
+    </message>
+    <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>数据集在加载期间被服务器上的新数据替换，因此此图层已禁用同步。请重新添加后再编辑。</translation>
     </message>
@@ -1616,6 +1624,14 @@
         <translation>将要发布的内容</translation>
     </message>
     <message>
+        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
+        <translation>在您选择“作为新项目发布”后，可以打开新副本的人发生了变化，因此未发布任何内容。请重新运行分析。</translation>
+    </message>
+    <message>
+        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
+        <translation>如果选择“作为新项目发布”，能打开以下项目副本的人会比现在能打开这些项目的人更多：</translation>
+    </message>
+    <message>
         <source>You aren't a member of any sharing group on this server.</source>
         <translation>您不是此服务器上任何共享组的成员。</translation>
     </message>
@@ -1686,6 +1702,10 @@
     <message>
         <source>data-defined properties</source>
         <translation>数据定义的属性</translation>
+    </message>
+    <message>
+        <source>everyone</source>
+        <translation>所有人</translation>
     </message>
     <message>
         <source>failed</source>
@@ -1930,6 +1950,10 @@
     <message>
         <source>white to black</source>
         <translation>从白到黑</translation>
+    </message>
+    <message>
+        <source>your organization</source>
+        <translation>您的组织</translation>
     </message>
     <message>
         <source>{count} band</source>

@@ -418,6 +418,28 @@ def change_text(kind: str) -> str:
     }.get(kind, kind)
 
 
+# How many items whose new copy more people could open the warning names.
+WIDENED_SHOWN = 5
+
+
+def widened_text(info: compare.Overwrite) -> str:
+    """Which items Publish as new opens to more people, or "" for none."""
+    if not info.widened:
+        return ""
+    lines = [
+        tr(
+            "With Publish as new, more people could open the copies of these "
+            "items than can open the items now:"
+        )
+    ]
+    lines += ["• " + name for name in info.widened[:WIDENED_SHOWN]]
+    if len(info.widened) > WIDENED_SHOWN:
+        more = len(info.widened) - WIDENED_SHOWN
+        lines.append(tr("Other items: {count}").format(count=more))
+    lines.append(tr("The copies would be open to: {who}.").format(who=info.audience))
+    return "\n".join(lines)
+
+
 class OverwriteDialog(QDialog):
     """Warns before a publish replaces what is on the server, as Pro does.
 
@@ -463,6 +485,12 @@ class OverwriteDialog(QDialog):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.summary)
+        self.widened = QLabel(widened_text(info))
+        # Layer names are shown as written, never as markup.
+        self.widened.setTextFormat(Qt.TextFormat.PlainText)
+        self.widened.setWordWrap(True)
+        self.widened.setVisible(bool(info.widened))
+        layout.addWidget(self.widened)
         self.changes = QTreeWidget()
         self.changes.setHeaderLabels([tr("Change"), tr("Item")])
         self.changes.setAccessibleName(tr("What changes"))
@@ -489,6 +517,8 @@ class OverwriteDialog(QDialog):
         self.cancel_button = box.addButton(QDialogButtonBox.StandardButton.Cancel)
         for button in (self.compare_button, self.new_button, self.continue_button):
             button.setAccessibleName(button.text().replace("&", ""))
+        # A screen reader reads the warning with the button it is about.
+        self.new_button.setAccessibleDescription(self.widened.text())
         self.compare_button.setCheckable(True)
         self.compare_button.toggled.connect(self.changes.setVisible)
         self.new_button.clicked.connect(lambda *_: self._close(AS_NEW))
@@ -564,6 +594,8 @@ class PublishDialog(QDialog):
         self._setting_includes = False
         # The sharing level Analyze's messages were written for.
         self._analyzed_level: str | None = None
+        # The dataset each included layer updates, by layer id.
+        self._analyzed_updates: dict[str, str] = {}
         self._loaded_groups: frozenset = frozenset()
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
@@ -1606,6 +1638,12 @@ class PublishDialog(QDialog):
                             action=analyze.FIX_SYNC,
                         )
                     )
+        if publish is None:
+            self._analyzed_updates = {
+                c.layer.id(): identity.layer_entry(c.layer, saved.url)["dataset_id"]
+                for c in choices
+                if c.published
+            }
         rows += self._count_checks(choices, document)
         if self.mode == "map" and self.project.layoutManager().layouts():
             rows.append(
@@ -1779,6 +1817,8 @@ class PublishDialog(QDialog):
             base is not None
             and self._basemap_excluded(base)
             and not visible.get(base.id(), True)
+            # A dataset's tiles are a layer, even at the bottom.
+            and not base.customProperty("geolens/dataset_id")
         ):
             # A hidden basemap starts unticked, so the draft doesn't report it.
             rows += analyze.loss_messages(
@@ -1811,7 +1851,12 @@ class PublishDialog(QDialog):
         )
         if publish is None:
             self._analyzed_selection = selection
-        elif self._stale(saved, selection=selection, rows=rows):
+        elif self._stale(
+            saved,
+            selection=selection,
+            rows=rows,
+            agreed=publish.get("widened") if as_new else None,
+        ):
             self._remove_export()
             self._set_busy(False)
             return
@@ -1931,13 +1976,14 @@ class PublishDialog(QDialog):
         if self._stale(saved):
             return
         info = self.overwrite_info(saved)
-        as_new = False
+        as_new, widened = False, None
         if info is not None:
+            widened = (info.widened, info.audience)
             choice = self.overwrite_prompt(info)
             if choice not in (CONTINUE, AS_NEW):
                 return
             as_new = choice == AS_NEW
-        self._start({"as_new": as_new})
+        self._start({"as_new": as_new, "widened": widened})
 
     def _linked_keys(self, saved) -> tuple:
         entry = identity.map_entry(self.project, saved.url)
@@ -1950,9 +1996,51 @@ class PublishDialog(QDialog):
             ),
         )
 
-    def _stale(self, saved, *, selection=None, rows=()) -> bool:
+    def _widened(self, saved) -> tuple[tuple[str, ...], str]:
+        """The items a new copy would open to more people than can open them
+        now, hidden layers first, and who could open the copies."""
+        shown = self.sharing()
+        rank = LEVEL_RANK.get(shown.level, 0)
+        groups = frozenset(shown.groups or ())
+
+        def wider(state):
+            if state is None or state is UNREAD:
+                return False
+            now = LEVEL_RANK.get(state[0], 0)
+            return rank > now or (rank == now == 0 and bool(groups - state[1]))
+
+        visible = self._tree_visibility()
+        hidden, items = [], []
+        for layer in self._included():
+            dataset_id = self._analyzed_updates.get(layer.id())
+            if not wider(self._dataset_states.get(dataset_id)):
+                continue
+            if visible.get(layer.id(), True):
+                items.append(layer.name())
+            else:
+                hidden.append(tr("{layer} (hidden)").format(layer=layer.name()))
+        stored = identity.map_entry(self.project, saved.url)
+        if self.mode == "map" and stored.get("map_id") and wider(self._map_state):
+            name = self._analyzed_name or tr("Map")
+            items.append(tr("Map: {name}").format(name=name))
+        if rank == 2:
+            who = tr("everyone")
+        elif rank == 1:
+            who = tr("your organization")
+        else:
+            names = {
+                g["id"]: str(g.get("name") or g["id"])
+                for g in (self.document.get("me") or {}).get("groups") or ()
+                if isinstance(g, dict) and g.get("id")
+            }
+            who = ", ".join(sorted(names.get(g, g) for g in groups))
+        return tuple(hidden + items), who
+
+    def _stale(self, saved, *, selection=None, rows=(), agreed=None) -> bool:
         """Whether what Analyze compared no longer describes the publish, so
-        Analyze must run again; says why in Messages."""
+        Analyze must run again; says why in Messages. `agreed` is what the
+        overwrite warning said Publish as new opens to more people."""
+        widened = self._widened(saved) if agreed is not None else ((), "")
         if (
             self._layer_edits != self._analyze_edits
             or self._map_layout() != self._analyzed_layout
@@ -1967,6 +2055,11 @@ class PublishDialog(QDialog):
             text = tr(
                 "Another publish linked these layers or this map to GeoLens after "
                 "Analyze, so nothing was published. Run Analyze again."
+            )
+        elif widened[0] and widened != agreed:
+            text = tr(
+                "Who can open the new copies changed after you chose Publish as "
+                "new, so nothing was published. Run Analyze again."
             )
         else:
             return False
@@ -1986,7 +2079,7 @@ class PublishDialog(QDialog):
                 and not entry.get("reference")
             ):
                 published.append(entry["manifest_key"])
-        return compare.overwrite(
+        info = compare.overwrite(
             manifest=self.last_manifest,
             response=self._dry_run,
             names=self._dry_names or self._choice_names,
@@ -1998,6 +2091,9 @@ class PublishDialog(QDialog):
             published_keys=list(dict.fromkeys(published)),
             styling=self.styling_combo.currentData() or "",
         )
+        if info is not None:
+            info.widened, info.audience = self._widened(saved)
+        return info
 
     def _ask_overwrite(self, info) -> str:
         saved = self._saved()

@@ -908,6 +908,10 @@
         <translation>Organisation</translation>
     </message>
     <message>
+        <source>Other items: {count}</source>
+        <translation>Weitere Elemente: {count}</translation>
+    </message>
+    <message>
         <source>Overwrite on GeoLens?</source>
         <translation>In GeoLens überschreiben?</translation>
     </message>
@@ -1336,6 +1340,10 @@
         <translation>Die Konfiguration ist nicht mehr ausgewählt.</translation>
     </message>
     <message>
+        <source>The copies would be open to: {who}.</source>
+        <translation>Die Kopien könnten öffnen: {who}.</translation>
+    </message>
+    <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>Der Datensatz wurde auf dem Server ersetzt, während er geladen wurde, daher ist die Synchronisierung für diese Ebene deaktiviert. Fügen Sie ihn erneut hinzu, um ihn zu bearbeiten.</translation>
     </message>
@@ -1616,6 +1624,14 @@
         <translation>Was veröffentlicht wird</translation>
     </message>
     <message>
+        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
+        <translation>Wer die neuen Kopien öffnen kann, hat sich geändert, nachdem Sie Als neu veröffentlichen gewählt haben. Daher wurde nichts veröffentlicht. Führen Sie die Analyse erneut aus.</translation>
+    </message>
+    <message>
+        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
+        <translation>Mit Als neu veröffentlichen könnten mehr Personen die Kopien dieser Elemente öffnen, als die Elemente jetzt öffnen können:</translation>
+    </message>
+    <message>
         <source>You aren't a member of any sharing group on this server.</source>
         <translation>Sie sind auf diesem Server in keiner Freigabegruppe Mitglied.</translation>
     </message>
@@ -1686,6 +1702,10 @@
     <message>
         <source>data-defined properties</source>
         <translation>datendefinierte Eigenschaften</translation>
+    </message>
+    <message>
+        <source>everyone</source>
+        <translation>alle</translation>
     </message>
     <message>
         <source>failed</source>
@@ -1930,6 +1950,10 @@
     <message>
         <source>white to black</source>
         <translation>Weiß nach Schwarz</translation>
+    </message>
+    <message>
+        <source>your organization</source>
+        <translation>Ihre Organisation</translation>
     </message>
     <message>
         <source>{count} band</source>
