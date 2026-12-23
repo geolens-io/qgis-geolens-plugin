@@ -682,7 +682,7 @@ class PublishDialog(QDialog):
         self.collection_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.collection_combo.addItem("", None)
         self.sharing_combo = QComboBox()
-        self.sharing_combo.addItem(tr("Owner (only you)"), "private")
+        self.sharing_combo.addItem(tr("Private (owner and administrators)"), "private")
         self.sharing_combo.addItem(tr("Organization"), "internal")
         self.sharing_combo.addItem(tr("Everyone (public)"), "public")
         self.sharing_combo.setPlaceholderText(tr("Choose who can open it"))

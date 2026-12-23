@@ -856,14 +856,6 @@
         <translation>Es werden nur die Objekte veröffentlicht, die dem Filter dieses Layers entsprechen.</translation>
     </message>
     <message>
-        <source>Only you and these groups can open it: {groups}.</source>
-        <translation>Nur Sie und diese Gruppen können es öffnen: {groups}.</translation>
-    </message>
-    <message>
-        <source>Only you can open it.</source>
-        <translation>Nur Sie können es öffnen.</translation>
-    </message>
-    <message>
         <source>Open</source>
         <translation>Öffnen</translation>
     </message>
@@ -912,10 +904,6 @@
         <translation>In GeoLens überschreiben?</translation>
     </message>
     <message>
-        <source>Owner (only you)</source>
-        <translation>Eigentümer (nur Sie)</translation>
-    </message>
-    <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>Fügen Sie einen GeoLens-API-Schlüssel ein, um ihn für diesen Server in der QGIS-Authentifizierungsdatenbank zu speichern. Er wird mit dem QGIS-Hauptpasswort verschlüsselt.</translation>
     </message>
@@ -942,6 +930,10 @@
     <message>
         <source>Print layouts have no GeoLens equivalent and aren't published.</source>
         <translation>Drucklayouts haben in GeoLens keine Entsprechung und werden nicht veröffentlicht.</translation>
+    </message>
+    <message>
+        <source>Private (owner and administrators)</source>
+        <translation>Privat (Eigentümer und Administratoren)</translation>
     </message>
     <message>
         <source>Progress</source>
@@ -1362,6 +1354,14 @@
     <message>
         <source>The new map uses the server default.</source>
         <translation>Die neue Karte verwendet die Standard-Hintergrundkarte des Servers.</translation>
+    </message>
+    <message>
+        <source>The owner and GeoLens administrators can open it.</source>
+        <translation>Der Eigentümer und GeoLens-Administratoren können das Element öffnen.</translation>
+    </message>
+    <message>
+        <source>The owner, GeoLens administrators, and these groups can open it: {groups}.</source>
+        <translation>Der Eigentümer, GeoLens-Administratoren und die folgenden Gruppen können das Element öffnen: {groups}.</translation>
     </message>
     <message>
         <source>The project's basemap is hidden. GeoLens always shows a basemap.</source>

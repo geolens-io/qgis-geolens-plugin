@@ -718,11 +718,13 @@ def test_share_and_embed_links_are_kept_when_a_republish_returns_none(real_qgis)
 @pytest.mark.parametrize(
     "visibility, groups, text",
     [
-        ("private", [], "Only you can open it."),
+        ("private", [], "The owner and GeoLens administrators can open it."),
+        ("restricted", [], "The owner and GeoLens administrators can open it."),
         (
             "restricted",
             ["Parks staff"],
-            "Only you and these groups can open it: Parks staff.",
+            "The owner, GeoLens administrators, and these groups can open it: "
+            "Parks staff.",
         ),
         ("internal", [], "Everyone in your organization can open it."),
         ("public", [], "Anyone with the link can open it."),
@@ -1540,7 +1542,9 @@ def test_sharing_narrowed_in_geolens_during_the_publish_is_kept_and_listed(
         f"Kept narrower sharing set in GeoLens: parks. {who}",
         f"Kept narrower sharing set in GeoLens: Parks map. {who}",
     ]
-    assert dialog.result_card.audience_label.text() == "Only you can open it."
+    assert dialog.result_card.audience_label.text() == (
+        "The owner and GeoLens administrators can open it."
+    )
 
 
 def test_a_copy_of_the_project_cant_publish_the_same_map_meanwhile(make_dialog):

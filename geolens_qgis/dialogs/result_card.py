@@ -44,11 +44,11 @@ def audience(visibility: str | None, groups: list[str]) -> str:
     if visibility == "internal":
         return tr("Everyone in your organization can open it.")
     if groups:
-        return tr("Only you and these groups can open it: {groups}.").format(
-            groups=", ".join(groups)
-        )
+        return tr(
+            "The owner, GeoLens administrators, and these groups can open it: {groups}."
+        ).format(groups=", ".join(groups))
     if visibility in ("private", "restricted"):
-        return tr("Only you can open it.")
+        return tr("The owner and GeoLens administrators can open it.")
     return ""
 
 

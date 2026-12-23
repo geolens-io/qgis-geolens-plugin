@@ -340,7 +340,12 @@ def test_first_publish_has_no_sharing_level_and_publish_waits_for_one(make_dialo
         "Choose who can open it under Sharing level first."
     )
     assert "visibility" not in server.manifests[-1]["maps"][0]
-    dialog.sharing_combo.setCurrentIndex(0)
+    private_index = dialog.sharing_combo.findData("private")
+    assert (
+        dialog.sharing_combo.itemText(private_index)
+        == "Private (owner and administrators)"
+    )
+    dialog.sharing_combo.setCurrentIndex(private_index)
     assert dialog.publish_allowed()
     run_analyze(dialog)
     assert server.manifests[-1]["maps"][0]["visibility"] == "private"

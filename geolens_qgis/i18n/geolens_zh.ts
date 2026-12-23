@@ -856,14 +856,6 @@
         <translation>只发布符合此图层过滤条件的要素。</translation>
     </message>
     <message>
-        <source>Only you and these groups can open it: {groups}.</source>
-        <translation>只有您和这些组可以打开：{groups}。</translation>
-    </message>
-    <message>
-        <source>Only you can open it.</source>
-        <translation>只有您可以打开。</translation>
-    </message>
-    <message>
         <source>Open</source>
         <translation>打开</translation>
     </message>
@@ -912,10 +904,6 @@
         <translation>在 GeoLens 上覆盖？</translation>
     </message>
     <message>
-        <source>Owner (only you)</source>
-        <translation>所有者（仅您）</translation>
-    </message>
-    <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>粘贴 GeoLens API 密钥，将其保存到此服务器的 QGIS 认证数据库中。密钥会用 QGIS 主密码加密。</translation>
     </message>
@@ -942,6 +930,10 @@
     <message>
         <source>Print layouts have no GeoLens equivalent and aren't published.</source>
         <translation>打印布局在 GeoLens 中没有对应项，不会发布。</translation>
+    </message>
+    <message>
+        <source>Private (owner and administrators)</source>
+        <translation>私有（所有者和管理员）</translation>
     </message>
     <message>
         <source>Progress</source>
@@ -1362,6 +1354,14 @@
     <message>
         <source>The new map uses the server default.</source>
         <translation>新地图使用服务器的默认底图。</translation>
+    </message>
+    <message>
+        <source>The owner and GeoLens administrators can open it.</source>
+        <translation>所有者和 GeoLens 管理员可以打开此项目。</translation>
+    </message>
+    <message>
+        <source>The owner, GeoLens administrators, and these groups can open it: {groups}.</source>
+        <translation>所有者、GeoLens 管理员以及以下群组可以打开此项目：{groups}。</translation>
     </message>
     <message>
         <source>The project's basemap is hidden. GeoLens always shows a basemap.</source>
