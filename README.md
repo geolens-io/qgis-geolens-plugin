@@ -92,6 +92,7 @@ Analyze lists each layer it skips and the style settings it knows GeoLens can't 
 - A bug in QGIS, seen on QGIS 4.4 for macOS, can in rare cases keep a background step from starting. If Analyze or Publish shows no progress, click **Cancel Analyze** or **Cancel Publish**, then run Analyze again. If the dialog doesn't get past reading the server's capabilities, close it and open it again.
 - The basemap isn't published while an unticked tile layer lies below it.
 - Publishing replaces a dataset as a whole. It doesn't merge your features with edits made in GeoLens.
+- GeoLens holds a new version of a published dataset that no longer has some of its fields, for example after you remove a join. The job shows **held for review**, and the old fields and values stay until someone accepts it in GeoLens.
 - One publish holds up to 100 datasets and 200 map layers.
 - If the project is closed without saving after a publish, its links are lost and the next publish creates new items. Restore them from a copy of the project that still has them.
 
