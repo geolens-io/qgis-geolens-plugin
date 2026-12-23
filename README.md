@@ -89,6 +89,7 @@ Analyze lists each layer it skips and the style settings it knows GeoLens can't 
 ### Limits
 
 - **A change someone else makes between Analyze and Publish isn't detected.** If they edit a published layer's data after you ran Analyze, the warning doesn't mention it and Publish replaces their edit. Run Analyze again just before publishing, and coordinate with anyone else who edits the same layers.
+- QGIS occasionally never starts a background step, which was seen on QGIS 4.4 for macOS. If Analyze or Publish shows no progress, click **Cancel Analyze** or **Cancel Publish**, then run Analyze again.
 - Publishing replaces a dataset as a whole. It doesn't merge your features with edits made in GeoLens.
 - One publish holds up to 100 datasets and 200 map layers.
 - If the project is closed without saving after a publish, its links are lost and the next publish creates new items. Restore them from a copy of the project that still has them.

@@ -1155,6 +1155,9 @@ class PublishDialog(QDialog):
             self._tasks.remove(task)
             if generation != self._generation:
                 return
+            if defer and task.isCanceled():
+                self._export_cancelled(publishing)
+                return
 
             if defer and exception is None:
                 # QGIS can leave the export queued indefinitely if it is
@@ -1187,6 +1190,8 @@ class PublishDialog(QDialog):
         )
         self._tasks.append(task)
         self._set_busy(True, description)
+        if defer:
+            self._track(task, publishing=publishing)
         QgsApplication.taskManager().addTask(task)
 
     @property

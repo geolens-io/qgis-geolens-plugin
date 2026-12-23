@@ -1,6 +1,8 @@
 """What a publish sends of the layers left out, filtered or changed since Analyze."""
 
 import json
+import threading
+import time
 from io import BytesIO
 
 import pytest
@@ -8,14 +10,17 @@ import pytest
 pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
+    QgsApplication,
     QgsFeature,
     QgsGeometry,
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
+    QgsTask,
     QgsVectorLayer,
     QgsVectorTileLayer,
 )
+from qgis.PyQt.QtTest import QTest  # noqa: E402
 from test_manifest_map import OSM, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     MAP_ID,
@@ -380,6 +385,77 @@ def test_unsaved_edits_are_sent_and_analyze_says_so(make_dialog, tmp_path, saved
     assert all(row.severity == "warning" for row in rows)
     if not saved:
         parks.rollBack()
+
+
+@pytest.mark.parametrize(
+    "step, publishing",
+    [
+        ("connection check", False),
+        ("connection check", True),
+        ("export", False),
+        ("export", True),
+        ("dry run", False),
+    ],
+)
+def test_cancel_clears_a_step_that_never_starts(
+    make_dialog, monkeypatch, step, publishing
+):
+    point_layer("parks")
+    dialog, server = make_dialog()
+    dialog.sharing_combo.setCurrentIndex(0)
+    if publishing:
+        run_analyze(dialog)
+    release = threading.Event()
+    blockers = []
+
+    def block():
+        # Every worker thread waits, so the next task stays queued.
+        for _ in range(64):
+            task = QgsTask.fromFunction("blocker", lambda _task: release.wait(20))
+            blockers.append(task)
+            QgsApplication.taskManager().addTask(task)
+
+    if step == "connection check":
+        block()
+    else:
+        name = "ExportTask" if step == "export" else "DryRunTask"
+        make_task = getattr(publish_module, name)
+
+        def blocked(*args, **kwargs):
+            block()
+            return make_task(*args, **kwargs)
+
+        monkeypatch.setattr(publish_module, name, blocked)
+    sent = len(server.manifests), len(server.uploads)
+    try:
+        if publishing:
+            dialog.publish()
+        else:
+            dialog.analyze()
+        deadline = time.monotonic() + 10
+        while not (blockers and dialog._tasks):
+            assert time.monotonic() < deadline
+            QTest.qWait(20)
+        QTest.qWait(200)
+        assert dialog.busy and dialog.cancel_button.isVisible()
+        dialog.cancel_button.click()
+        settle(dialog, timeout=5)
+        assert dialog.status.text() == (
+            "The publish was cancelled. Nothing was sent."
+            if publishing
+            else "Analyze was cancelled."
+        )
+        assert (len(server.manifests), len(server.uploads)) == sent
+        assert dialog.analyze_button.isEnabled()
+    finally:
+        release.set()
+        for task in blockers:
+            task.cancel()
+        QgsApplication.taskManager().cancelAll()
+        QTest.qWait(200)
+    monkeypatch.undo()
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
 
 
 def test_a_deleted_map_is_created_again_with_the_projects_basemap(make_dialog):
