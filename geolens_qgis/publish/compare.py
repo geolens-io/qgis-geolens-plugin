@@ -13,12 +13,14 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from .analyze import REMOVED_LAYER
+
 EDITED_SINCE_PUBLISH = "A053"
-REMOVED_LAYER = "A059"
 
 ADDED = "added"
 REMOVED = "removed"
 RESTYLED = "restyled"
+MOVED = "moved"
 REPLACED = "replaced"
 NEW = "new"
 
@@ -59,6 +61,9 @@ class Overwrite:
     edited: list[str] = field(default_factory=list)
     styling: str = ""
     changes: list[tuple[str, str]] = field(default_factory=list)
+    # The items whose new copy more people could open, and who could open it.
+    widened: tuple[str, ...] = ()
+    audience: str = ""
 
 
 def overwrite(
@@ -103,7 +108,8 @@ def overwrite(
 
 
 def changes(manifest, results, maps, names, map_entry) -> list[tuple[str, str]]:
-    """(kind, name) for each layer added, removed or restyled and data changed."""
+    """(kind, name) for each layer added, removed, restyled or moved and data
+    changed."""
     found: list[tuple[str, str]] = []
     for result in results:
         key = str(result.get("dataset_key") or "")
@@ -134,6 +140,14 @@ def changes(manifest, results, maps, names, map_entry) -> list[tuple[str, str]]:
         for key in before:
             if key not in current:
                 removed.setdefault(key, _name(before, key))
+        # The record lists the layers in the order they were sent, top first.
+        kept_before = [key for key in before if key in current]
+        kept_now = [key for key in current if key in before]
+        found += [
+            (MOVED, names.get(key, key))
+            for key, was in zip(kept_now, kept_before)
+            if key != was
+        ]
     found += [(REMOVED, name or key) for key, name in removed.items()]
     return found
 

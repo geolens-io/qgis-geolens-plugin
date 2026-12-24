@@ -96,6 +96,10 @@
         <translation>À propos de l'extension GeoLens pour QGIS</translation>
     </message>
     <message>
+        <source>Accept, or restyle the layer in GeoLens</source>
+        <translation>Acceptez, ou modifiez le style de la couche dans GeoLens</translation>
+    </message>
+    <message>
         <source>Action</source>
         <translation>Action</translation>
     </message>
@@ -182,6 +186,10 @@
     <message>
         <source>Adding {title}…</source>
         <translation>Ajout de {title}…</translation>
+    </message>
+    <message>
+        <source>Adjust the label scale range, or accept</source>
+        <translation>Réglez la plage d’échelles des étiquettes ou acceptez</translation>
     </message>
     <message>
         <source>All types</source>
@@ -286,6 +294,10 @@
     <message>
         <source>Choose a GeoLens connection, or add one with New.</source>
         <translation>Choisissez une connexion GeoLens ou ajoutez-en une avec Nouvelle.</translation>
+    </message>
+    <message>
+        <source>Choose a field with a shorter name, or accept</source>
+        <translation>Choisissez un champ au nom plus court ou acceptez</translation>
     </message>
     <message>
         <source>Choose who can open it</source>
@@ -492,6 +504,10 @@
         <translation>Tout le monde dans votre organisation peut l'ouvrir.</translation>
     </message>
     <message>
+        <source>Export a self-contained GeoTIFF and use that copy</source>
+        <translation>Exportez un GeoTIFF autonome et utilisez cette copie</translation>
+    </message>
+    <message>
         <source>Export layers for GeoLens</source>
         <translation>Exporter les couches pour GeoLens</translation>
     </message>
@@ -520,6 +536,10 @@
         <translation>Filtrez les entités, simplifiez, ou demandez à l'administrateur</translation>
     </message>
     <message>
+        <source>Filter the layer in GeoLens, or accept</source>
+        <translation>Filtrez la couche dans GeoLens, ou acceptez</translation>
+    </message>
+    <message>
         <source>Find out how to run your own GeoLens server.</source>
         <translation>Découvrez comment exécuter votre propre serveur GeoLens.</translation>
     </message>
@@ -546,6 +566,10 @@
     <message>
         <source>GeoLens can't confirm this layer's edits are synced, so it won't be published as a reference.</source>
         <translation>GeoLens ne peut pas confirmer que les modifications de cette couche sont synchronisées ; elle ne sera donc pas publiée comme référence.</translation>
+    </message>
+    <message>
+        <source>GeoLens can't keep these label settings ({detail}).</source>
+        <translation>GeoLens ne peut pas conserver ces paramètres d’étiquetage ({detail}).</translation>
     </message>
     <message>
         <source>GeoLens connection</source>
@@ -624,12 +648,24 @@
         <translation>GeoLens accepte au plus 100 jeux de données et 200 couches de carte par publication.</translation>
     </message>
     <message>
+        <source>GeoLens will use its default raster style and drop these settings ({detail}).</source>
+        <translation>GeoLens utilisera le style raster par défaut et ignorera ces réglages ({detail}).</translation>
+    </message>
+    <message>
+        <source>HTML formatting</source>
+        <translation>mise en forme HTML</translation>
+    </message>
+    <message>
         <source>Help</source>
         <translation>Aide</translation>
     </message>
     <message>
         <source>If Everyone is refused, use Organization</source>
         <translation>Si Tout le monde est refusé, utiliser Organisation</translation>
+    </message>
+    <message>
+        <source>If layer styling changed in GeoLens since it was last published, the map keeps all its styling. Otherwise GeoLens applies the project's layer styling and keeps edits to the view, basemap or bookmarks.</source>
+        <translation>Si le style des couches a changé dans GeoLens depuis sa dernière publication, la carte conserve tous ses styles. Sinon, GeoLens applique le style des couches du projet et conserve les modifications apportées à la vue, au fond de carte ou aux signets.</translation>
     </message>
     <message>
         <source>Include in map</source>
@@ -660,12 +696,20 @@
         <translation>Clé</translation>
     </message>
     <message>
+        <source>Label with a field, or accept</source>
+        <translation>Étiquetez avec un champ, ou acceptez</translation>
+    </message>
+    <message>
         <source>Layer</source>
         <translation>Couche</translation>
     </message>
     <message>
         <source>Layer added to the map</source>
         <translation>Couche ajoutée à la carte</translation>
+    </message>
+    <message>
+        <source>Layer order changed</source>
+        <translation>Ordre des couches modifié</translation>
     </message>
     <message>
         <source>Layer removed from the map; its data stays on the server</source>
@@ -718,6 +762,10 @@
     <message>
         <source>More datasets in the GeoLens panel</source>
         <translation>Plus de jeux de données dans le panneau GeoLens</translation>
+    </message>
+    <message>
+        <source>Move the layer into a top-level group, or accept</source>
+        <translation>Déplacez la couche dans un groupe de premier niveau, ou acceptez</translation>
     </message>
     <message>
         <source>Moving your saved GeoLens API key into the QGIS authentication database.</source>
@@ -796,6 +844,10 @@
         <translation>Rien à publier : chaque couche est ignorée ou vide.</translation>
     </message>
     <message>
+        <source>Nothing to publish: no layer is ticked under Include in map.</source>
+        <translation>Rien à publier : aucune couche n'est cochée sous Inclure dans la carte.</translation>
+    </message>
+    <message>
         <source>Nothing was published. See Messages.</source>
         <translation>Rien n'a été publié. Voir Messages.</translation>
     </message>
@@ -812,12 +864,8 @@
         <translation>Seulement les entités de l'étendue actuelle de la carte</translation>
     </message>
     <message>
-        <source>Only you and these groups can open it: {groups}.</source>
-        <translation>Seuls vous et ces groupes pouvez l'ouvrir : {groups}.</translation>
-    </message>
-    <message>
-        <source>Only you can open it.</source>
-        <translation>Vous seul pouvez l'ouvrir.</translation>
+        <source>Only the features matching this layer's filter are published.</source>
+        <translation>Seules les entités qui correspondent au filtre de cette couche sont publiées.</translation>
     </message>
     <message>
         <source>Open</source>
@@ -864,12 +912,12 @@
         <translation>Organisation</translation>
     </message>
     <message>
-        <source>Overwrite on GeoLens?</source>
-        <translation>Écraser sur GeoLens ?</translation>
+        <source>Other items: {count}</source>
+        <translation>Autres éléments : {count}</translation>
     </message>
     <message>
-        <source>Owner (only you)</source>
-        <translation>Propriétaire (vous seul)</translation>
+        <source>Overwrite on GeoLens?</source>
+        <translation>Écraser sur GeoLens ?</translation>
     </message>
     <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
@@ -898,6 +946,10 @@
     <message>
         <source>Print layouts have no GeoLens equivalent and aren't published.</source>
         <translation>Les mises en page n'ont pas d'équivalent dans GeoLens et ne sont pas publiées.</translation>
+    </message>
+    <message>
+        <source>Private (owner and administrators)</source>
+        <translation>Privé (propriétaire et administrateurs)</translation>
     </message>
     <message>
         <source>Progress</source>
@@ -1016,6 +1068,10 @@
         <translation>Supprimer la connexion {name} ? La clé API qu'elle utilise reste dans la base de données d'authentification de QGIS.</translation>
     </message>
     <message>
+        <source>Remove the join, or accept</source>
+        <translation>Supprimez la jointure ou acceptez</translation>
+    </message>
+    <message>
         <source>Remove the selected connection</source>
         <translation>Supprimer la connexion sélectionnée</translation>
     </message>
@@ -1038,6 +1094,10 @@
     <message>
         <source>Report an issue</source>
         <translation>Signaler un problème</translation>
+    </message>
+    <message>
+        <source>Reset these settings in QGIS, or accept</source>
+        <translation>Réinitialisez ces réglages dans QGIS, ou acceptez</translation>
     </message>
     <message>
         <source>Result</source>
@@ -1078,6 +1138,10 @@
     <message>
         <source>Save API key in the QGIS authentication database</source>
         <translation>Enregistrer la clé API dans la base de données d'authentification de QGIS</translation>
+    </message>
+    <message>
+        <source>Save or discard the edits first, or accept</source>
+        <translation>Enregistrez ou annulez d'abord les modifications, ou acceptez</translation>
     </message>
     <message>
         <source>Saved GeoLens connections</source>
@@ -1204,10 +1268,6 @@
         <translation>État</translation>
     </message>
     <message>
-        <source>Styling edited in GeoLens since the last publish is kept. The rest of the map's styling is replaced with this project's.</source>
-        <translation>Le style modifié dans GeoLens depuis la dernière publication est conservé. Le reste du style de la carte est remplacé par celui de ce projet.</translation>
-    </message>
-    <message>
         <source>Styling on republish</source>
         <translation>Style à la republication</translation>
     </message>
@@ -1284,16 +1344,32 @@
         <translation>La configuration d'authentification enregistrée pour {server} est de nouveau sélectionnée.</translation>
     </message>
     <message>
+        <source>The basemap is published without its display settings ({detail}).</source>
+        <translation>Le fond de carte est publié sans ses réglages d'affichage ({detail}).</translation>
+    </message>
+    <message>
         <source>The configuration is no longer selected.</source>
         <translation>La configuration n'est plus sélectionnée.</translation>
+    </message>
+    <message>
+        <source>The copies would be open to: {who}.</source>
+        <translation>Pourraient ouvrir les copies : {who}.</translation>
     </message>
     <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>Le jeu de données a été remplacé sur le serveur pendant son chargement, la synchronisation est donc désactivée pour cette couche. Ajoutez-le de nouveau pour le modifier.</translation>
     </message>
     <message>
+        <source>The existing map keeps its basemap.</source>
+        <translation>La carte existante conserve son fond de carte.</translation>
+    </message>
+    <message>
         <source>The exported file is larger than the server accepts.</source>
         <translation>Le fichier exporté dépasse la taille acceptée par le serveur.</translation>
+    </message>
+    <message>
+        <source>The fields joined from "{table}" and their values will be published with this layer. Removing the join leaves them out.</source>
+        <translation>Les champs joints depuis « {table} » et leurs valeurs seront publiés avec cette couche. Si vous supprimez la jointure, ils ne le seront pas.</translation>
     </message>
     <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
@@ -1314,6 +1390,22 @@
     <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>Le nombre maximal d'entités que télécharge Ajouter des entités. Les tuiles ne sont pas limitées par ce réglage.</translation>
+    </message>
+    <message>
+        <source>The new map uses the server default.</source>
+        <translation>La nouvelle carte utilise le fond de carte par défaut du serveur.</translation>
+    </message>
+    <message>
+        <source>The owner and GeoLens administrators can open it.</source>
+        <translation>Le propriétaire et les administrateurs de GeoLens peuvent ouvrir cet élément.</translation>
+    </message>
+    <message>
+        <source>The owner, GeoLens administrators, and these groups can open it: {groups}.</source>
+        <translation>Le propriétaire, les administrateurs de GeoLens et ces groupes peuvent ouvrir cet élément : {groups}.</translation>
+    </message>
+    <message>
+        <source>The project's basemap is hidden. GeoLens always shows a basemap.</source>
+        <translation>Le fond de carte du projet est masqué. GeoLens affiche toujours un fond de carte.</translation>
     </message>
     <message>
         <source>The publish was cancelled while GeoLens wrote the data, so the map wasn't updated. Publish again once the jobs finish.</source>
@@ -1400,6 +1492,10 @@
         <translation>Ce serveur GeoLens ne permet qu'aux administrateurs de rendre des éléments publics.</translation>
     </message>
     <message>
+        <source>This GeoTIFF will be skipped because it has sidecar files.</source>
+        <translation>Ce GeoTIFF sera ignoré car il est accompagné de fichiers annexes.</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>Ce jeu de données a été remplacé sur le serveur GeoLens après le chargement de la couche, vos modifications n'ont donc pas été envoyées. Rechargez le jeu de données avec Ajouter des entités et refaites vos modifications dans la nouvelle couche. Cette couche les conserve pour référence.</translation>
     </message>
@@ -1428,8 +1524,20 @@
         <translation>Cette couche a des modifications non synchronisées avec GeoLens.</translation>
     </message>
     <message>
+        <source>This layer has edits you haven't saved in QGIS. They are published too.</source>
+        <translation>Cette couche contient des modifications que vous n'avez pas enregistrées dans QGIS. Elles sont publiées aussi.</translation>
+    </message>
+    <message>
         <source>This layer is empty and will be skipped.</source>
         <translation>Cette couche est vide et sera ignorée.</translation>
+    </message>
+    <message>
+        <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
+        <translation>Cette couche n'est pas cochée sous Inclure dans la carte, elle est donc retirée de la carte. Son jeu de données et son partage dans GeoLens ne changent pas.</translation>
+    </message>
+    <message>
+        <source>This layer's filter isn't published. It was loaded from this GeoLens, so the map shows its whole dataset.</source>
+        <translation>Le filtre de cette couche n'est pas publié. Elle a été chargée depuis ce GeoLens, la carte affiche donc son jeu de données entier.</translation>
     </message>
     <message>
         <source>This list shows the first {count} datasets by title. Search in the GeoLens panel to find the others.</source>
@@ -1444,8 +1552,16 @@
         <translation>Cette publication remplace des éléments sur {server} :</translation>
     </message>
     <message>
+        <source>This server does not offer the project's basemap.</source>
+        <translation>Ce serveur ne propose pas le fond de carte du projet.</translation>
+    </message>
+    <message>
         <source>This server has no datasets you can see yet.</source>
         <translation>Ce serveur n'a pas encore de jeux de données que vous puissiez voir.</translation>
+    </message>
+    <message>
+        <source>Tick a layer under Include in map</source>
+        <translation>Cochez une couche sous Inclure dans la carte</translation>
     </message>
     <message>
         <source>Title A-Z</source>
@@ -1468,6 +1584,10 @@
         <translation>Inconnu tant que vous n'êtes pas connecté.</translation>
     </message>
     <message>
+        <source>Untick hidden layers under Include in map, or accept</source>
+        <translation>Décochez les couches masquées sous Inclure dans la carte, ou acceptez</translation>
+    </message>
+    <message>
         <source>Update a GeoLens job</source>
         <translation>Mettre à jour une tâche GeoLens</translation>
     </message>
@@ -1478,6 +1598,10 @@
     <message>
         <source>Uploading layers for the check…</source>
         <translation>Envoi des couches pour la vérification…</translation>
+    </message>
+    <message>
+        <source>Use a basemap this server offers, or accept</source>
+        <translation>Utilisez un fond de carte proposé par ce serveur, ou acceptez</translation>
     </message>
     <message>
         <source>Vector</source>
@@ -1512,6 +1636,22 @@
         <translation>Ce qui sera publié</translation>
     </message>
     <message>
+        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
+        <translation>Les personnes pouvant ouvrir les nouvelles copies ont changé après que vous avez choisi Publier comme nouveau. Rien n'a donc été publié. Relancez l'analyse.</translation>
+    </message>
+    <message>
+        <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
+        <translation>Les droits d'accès aux éléments d'origine ont changé ou n'ont pas pu être lus. Rien n'a donc été publié. Relancez l'analyse.</translation>
+    </message>
+    <message>
+        <source>Who can open the original items changed or couldn't be read, so the new map wasn't created. The copied data stays in GeoLens. Run Analyze again.</source>
+        <translation>Les droits d'accès aux éléments d'origine ont changé ou n'ont pas pu être lus. La nouvelle carte n'a donc pas été créée. Les données copiées restent dans GeoLens. Relancez l'analyse.</translation>
+    </message>
+    <message>
+        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
+        <translation>Avec Publier comme nouveau, les copies de ces éléments pourraient être ouvertes par plus de personnes que les éléments actuels :</translation>
+    </message>
+    <message>
         <source>You aren't a member of any sharing group on this server.</source>
         <translation>Vous n'êtes membre d'aucun groupe de partage sur ce serveur.</translation>
     </message>
@@ -1528,36 +1668,216 @@
         <translation>Votre compte GeoLens n'a pas l'autorisation d'envoi.</translation>
     </message>
     <message>
+        <source>background</source>
+        <translation>arrière-plan</translation>
+    </message>
+    <message>
+        <source>band 1 in grey</source>
+        <translation>bande 1 en niveaux de gris</translation>
+    </message>
+    <message>
+        <source>band combination {bands}</source>
+        <translation>combinaison des bandes {bands}</translation>
+    </message>
+    <message>
+        <source>band {band}</source>
+        <translation>bande {band}</translation>
+    </message>
+    <message>
+        <source>basemap</source>
+        <translation>fond de carte</translation>
+    </message>
+    <message>
+        <source>bold</source>
+        <translation>gras</translation>
+    </message>
+    <message>
+        <source>brightness, contrast or gamma</source>
+        <translation>luminosité, contraste ou gamma</translation>
+    </message>
+    <message>
+        <source>calculated fields</source>
+        <translation>champs calculés</translation>
+    </message>
+    <message>
         <source>cancelled</source>
         <translation>annulé</translation>
+    </message>
+    <message>
+        <source>colour ramp</source>
+        <translation>rampe de couleurs</translation>
     </message>
     <message>
         <source>complete</source>
         <translation>terminé</translation>
     </message>
     <message>
+        <source>contours</source>
+        <translation>courbes de niveau</translation>
+    </message>
+    <message>
+        <source>contrast stretch (GeoLens draws 0 to the type's maximum)</source>
+        <translation>étirement du contraste (GeoLens utilise les valeurs de 0 au maximum du type de données)</translation>
+    </message>
+    <message>
+        <source>data-defined properties</source>
+        <translation>propriétés définies par les données</translation>
+    </message>
+    <message>
+        <source>everyone</source>
+        <translation>tout le monde</translation>
+    </message>
+    <message>
         <source>failed</source>
         <translation>échoué</translation>
+    </message>
+    <message>
+        <source>field name exceeds {limit} characters, labels omitted</source>
+        <translation>le nom du champ dépasse {limit} caractères, les étiquettes seront omises</translation>
+    </message>
+    <message>
+        <source>fields in popups</source>
+        <translation>champs des fenêtres contextuelles</translation>
+    </message>
+    <message>
+        <source>filters</source>
+        <translation>filtres</translation>
     </message>
     <message>
         <source>finished</source>
         <translation>terminé</translation>
     </message>
     <message>
+        <source>font</source>
+        <translation>police</translation>
+    </message>
+    <message>
+        <source>font size limited to {limit} pixels</source>
+        <translation>taille de police limitée à {limit} pixels</translation>
+    </message>
+    <message>
+        <source>group "{group}" is folded into folder "{folder}"</source>
+        <translation>le groupe « {group} » est intégré au dossier « {folder} »</translation>
+    </message>
+    <message>
+        <source>halo transparency</source>
+        <translation>transparence du halo</translation>
+    </message>
+    <message>
+        <source>halo width limited to {limit} pixels</source>
+        <translation>largeur du halo limitée à {limit} pixels</translation>
+    </message>
+    <message>
+        <source>heatmap labels are not published</source>
+        <translation>les étiquettes de la carte de chaleur ne seront pas publiées</translation>
+    </message>
+    <message>
         <source>held for review</source>
         <translation>en attente de vérification</translation>
+    </message>
+    <message>
+        <source>hillshade</source>
+        <translation>ombrage du relief</translation>
+    </message>
+    <message>
+        <source>horizontal placement (drawn along the line)</source>
+        <translation>placement horizontal (les étiquettes suivront la ligne)</translation>
+    </message>
+    <message>
+        <source>invalid font size, labels omitted</source>
+        <translation>taille de police incorrecte, les étiquettes seront omises</translation>
+    </message>
+    <message>
+        <source>invalid halo width, halo omitted</source>
+        <translation>largeur de halo incorrecte, le halo sera omis</translation>
+    </message>
+    <message>
+        <source>italic</source>
+        <translation>italique</translation>
+    </message>
+    <message>
+        <source>label {settings}</source>
+        <translation>étiquetage ({settings})</translation>
+    </message>
+    <message>
+        <source>labels</source>
+        <translation>étiquettes</translation>
+    </message>
+    <message>
+        <source>labels built from an expression are not published (GeoLens labels name a field)</source>
+        <translation>les étiquettes issues d’une expression ne seront pas publiées (GeoLens utilise un champ pour les étiquettes)</translation>
+    </message>
+    <message>
+        <source>layer display</source>
+        <translation>affichage de la couche</translation>
+    </message>
+    <message>
+        <source>letter case</source>
+        <translation>casse</translation>
+    </message>
+    <message>
+        <source>line wrapping</source>
+        <translation>retour à la ligne</translation>
     </message>
     <message>
         <source>map</source>
         <translation>carte</translation>
     </message>
     <message>
+        <source>map units treated as pixels</source>
+        <translation>les unités de la carte seront interprétées comme des pixels</translation>
+    </message>
+    <message>
+        <source>metres treated as pixels</source>
+        <translation>les mètres seront interprétés comme des pixels</translation>
+    </message>
+    <message>
+        <source>nested groups</source>
+        <translation>groupes imbriqués</translation>
+    </message>
+    <message>
         <source>new</source>
         <translation>nouveau</translation>
     </message>
     <message>
+        <source>no visible zoom range for labels</source>
+        <translation>les étiquettes ne seront visibles à aucun niveau de zoom</translation>
+    </message>
+    <message>
+        <source>none</source>
+        <translation>aucune</translation>
+    </message>
+    <message>
         <source>not found</source>
         <translation>introuvable</translation>
+    </message>
+    <message>
+        <source>number format</source>
+        <translation>format des nombres</translation>
+    </message>
+    <message>
+        <source>offset</source>
+        <translation>décalage</translation>
+    </message>
+    <message>
+        <source>overlap only where needed</source>
+        <translation>chevauchement uniquement si nécessaire</translation>
+    </message>
+    <message>
+        <source>palette</source>
+        <translation>palette</translation>
+    </message>
+    <message>
+        <source>percentages treated as pixels</source>
+        <translation>les pourcentages seront interprétés comme des pixels</translation>
+    </message>
+    <message>
+        <source>placement along the outline (drawn at the centre)</source>
+        <translation>placement le long du contour (les étiquettes seront centrées)</translation>
+    </message>
+    <message>
+        <source>placement outside the polygon (drawn at the centre)</source>
+        <translation>placement à l’extérieur du polygone (les étiquettes seront centrées)</translation>
     </message>
     <message>
         <source>published</source>
@@ -1566,6 +1886,10 @@
     <message>
         <source>queued</source>
         <translation>en file d'attente</translation>
+    </message>
+    <message>
+        <source>raster display</source>
+        <translation>affichage du raster</translation>
     </message>
     <message>
         <source>reference</source>
@@ -1580,8 +1904,28 @@
         <translation>remplacer</translation>
     </message>
     <message>
+        <source>rotation</source>
+        <translation>rotation</translation>
+    </message>
+    <message>
+        <source>rule-based labels are not published</source>
+        <translation>les étiquettes basées sur des règles ne seront pas publiées</translation>
+    </message>
+    <message>
         <source>running</source>
         <translation>en cours</translation>
+    </message>
+    <message>
+        <source>saturation or colourize</source>
+        <translation>saturation ou colorisation</translation>
+    </message>
+    <message>
+        <source>shadow</source>
+        <translation>ombre</translation>
+    </message>
+    <message>
+        <source>single colour</source>
+        <translation>couleur unique</translation>
     </message>
     <message>
         <source>split into several datasets</source>
@@ -1590,6 +1934,26 @@
     <message>
         <source>still being written</source>
         <translation>encore en cours d'écriture</translation>
+    </message>
+    <message>
+        <source>styling rules</source>
+        <translation>règles de style</translation>
+    </message>
+    <message>
+        <source>symbols</source>
+        <translation>symboles</translation>
+    </message>
+    <message>
+        <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
+        <translation>la plage d’échelles est vide, donc QGIS n’affiche aucune étiquette et aucune ne sera publiée</translation>
+    </message>
+    <message>
+        <source>transparency band</source>
+        <translation>bande de transparence</translation>
+    </message>
+    <message>
+        <source>transparent pixel values</source>
+        <translation>valeurs de pixel transparentes</translation>
     </message>
     <message>
         <source>unchanged</source>
@@ -1602,6 +1966,22 @@
     <message>
         <source>upload</source>
         <translation>envoyer</translation>
+    </message>
+    <message>
+        <source>value range</source>
+        <translation>plage de valeurs</translation>
+    </message>
+    <message>
+        <source>visible scale range</source>
+        <translation>plage d’échelles de visibilité</translation>
+    </message>
+    <message>
+        <source>white to black</source>
+        <translation>du blanc au noir</translation>
+    </message>
+    <message>
+        <source>your organization</source>
+        <translation>votre organisation</translation>
     </message>
     <message>
         <source>{count} band</source>
@@ -1644,12 +2024,28 @@
         <translation>{count} entités ont été créées, mais leurs ID serveur n'ont pas pu être enregistrés localement. Rechargez la couche avant de synchroniser de nouveau.</translation>
     </message>
     <message>
+        <source>{count} hidden layer will become public.</source>
+        <translation>{count} couche masquée deviendra publique.</translation>
+    </message>
+    <message>
+        <source>{count} hidden layers will become public.</source>
+        <translation>{count} couches masquées deviendront publiques.</translation>
+    </message>
+    <message>
         <source>{datasets} on {server}.</source>
         <translation>{datasets} sur {server}.</translation>
     </message>
     <message>
         <source>{job} is queued again. Publish again once it finishes to update the map.</source>
         <translation>{job} est de nouveau en file d'attente. Publiez de nouveau une fois terminé pour mettre à jour la carte.</translation>
+    </message>
+    <message>
+        <source>{kind} labels are not published</source>
+        <translation>les étiquettes de type {kind} ne seront pas publiées</translation>
+    </message>
+    <message>
+        <source>{layer} (hidden)</source>
+        <translation>{layer} (masquée)</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

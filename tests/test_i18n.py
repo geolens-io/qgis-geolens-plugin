@@ -9,6 +9,8 @@ import pytest
 
 pytest.importorskip("pytest_qgis")
 
+from qgis.PyQt.QtCore import QTranslator  # noqa: E402
+
 from geolens_qgis import classFactory, plugin as plugin_module  # noqa: E402
 from package_plugin import PLUGIN_DIR, package_plugin  # noqa: E402
 
@@ -126,6 +128,21 @@ def test_traditional_chinese_loads_no_catalog(plugin, monkeypatch):
     monkeypatch.setattr(plugin_module, "user_language", lambda: "")
     plugin.initGui()
     assert plugin.translator is None
+
+
+@pytest.mark.parametrize("language", ["de", "es", "fr", "zh"])
+def test_compiled_catalog_translates_private_audience(language):
+    translator = QTranslator()
+    assert translator.load(str(PLUGIN_DIR / "i18n" / f"geolens_{language}.qm"))
+    for text in (
+        "Private (owner and administrators)",
+        "The owner and GeoLens administrators can open it.",
+        "The owner, GeoLens administrators, and these groups can open it: {groups}.",
+    ):
+        translated = translator.translate("GeoLens", text)
+        assert translated
+        if "{groups}" in text:
+            assert "Parks staff" in translated.format(groups="Parks staff")
 
 
 def test_package_ships_qm_files_and_not_ts_sources(tmp_path):

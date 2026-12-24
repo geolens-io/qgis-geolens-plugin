@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from qgis.core import (
+    Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsCsException,
+    QgsLayerTree,
     QgsProject,
+    QgsProviderRegistry,
 )
 
-from .export import RASTER, TABLE, VECTOR
+from ..i18n import tr
+from .export import _SERVICE_RASTER_PROVIDERS, RASTER, TABLE, VECTOR
 from .metadata import dataset_metadata
 from .style.layer import MAX_NAME, convert_layer
+from .style.loss import LossLog
+from .style.raster import color_adjustments, raster_losses
 from .style.units import scale_to_zoom
 
 CLIENT_ID = "geolens-qgis"
@@ -159,11 +168,35 @@ class LayerChoice:
 
 
 @dataclass
+class Skipped:
+    """A layer left out of the map, for the map's loss report."""
+
+    layer_id: str
+    name: str
+    kind: str
+    detail: str = ""
+
+
+@dataclass
 class Draft:
     manifest: dict[str, Any]
     # Layer name by manifest key, for messages the server reports by key.
     names: dict[str, str] = field(default_factory=dict)
     losses: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # The project's basemap layer, matched to a server basemap or not, and
+    # what the map lost of it.
+    basemap_layer: Any = None
+    basemap_losses: list[dict[str, Any]] = field(default_factory=list)
+    # The server basemap the project's basemap matched, "" for none; None when
+    # the server's basemaps weren't given.
+    basemap_id: str | None = None
+
+
+def one_line(text: str) -> str:
+    """`text` with its whitespace collapsed and other control characters
+    dropped, as a loss item needs."""
+    kept = (c for c in str(text) if c.isspace() or unicodedata.category(c) != "Cc")
+    return " ".join("".join(kept).split())
 
 
 def _trim(text: str, limit: int) -> str:
@@ -295,11 +328,145 @@ def map_layer(
         "visible": choice.visible,
         "opacity": round(layer.opacity(), 3),
     }
-    return entry, []
+    losses = LossLog(f"layers[{index}].style")
+    if type(layer).__name__ == "QgsRasterLayer":
+        raster_losses(layer, losses)
+    return entry, losses.items
 
 
 def _is_vector(layer) -> bool:
     return type(layer).__name__ == "QgsVectorLayer"
+
+
+def folders(project) -> dict[str, tuple[dict[str, str], list[str]]]:
+    """Each grouped layer's folder and the names of its groups, outermost first.
+
+    A GeoLens map has one level of folders, so a layer's top-level group is
+    its folder.
+    """
+    found: dict[str, tuple[dict[str, str], list[str]]] = {}
+
+    def walk(node, folder, names):
+        for child in node.children():
+            if QgsLayerTree.isGroup(child):
+                walk(child, folder, [*names, child.name()])
+            elif QgsLayerTree.isLayer(child):
+                found[child.layerId()] = (folder, names)
+
+    groups: dict[str, list] = {}
+    for group in project.layerTreeRoot().children():
+        if QgsLayerTree.isGroup(group):
+            layer_ids = [node.layerId() for node in group.findLayers()]
+            if layer_ids:
+                groups.setdefault(group.name(), []).append((group, layer_ids))
+
+    for name, matches in groups.items():
+        for group, layer_ids in matches:
+            # QGIS saves layer IDs, so they can distinguish same-named groups
+            # across reorders as long as their membership stays the same.
+            identity = name
+            if len(matches) > 1:
+                identity = "\0".join([name, *sorted(layer_ids)])
+            digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+            folder = {
+                "folder_group_id": f"qgis-group-{digest}",
+                "folder_group_name": name[:MAX_NAME] or "Group",
+            }
+            walk(group, folder, [name])
+    return found
+
+
+def _place_in_folder(entry, index, placement) -> list[dict[str, Any]]:
+    folder, names = placement
+    config = dict(entry.get("style_config") or {})
+    config["builder"] = {**(config.get("builder") or {}), **folder}
+    entry["style_config"] = config
+    if len(names) < 2:
+        return []
+    return [
+        {
+            "path": f"layers[{index}].group",
+            "kind": "nested_group",
+            "detail": tr('group "{group}" is folded into folder "{folder}"').format(
+                group=one_line(names[-1]), folder=one_line(names[0])
+            ),
+        }
+    ]
+
+
+def draw_rank(project) -> dict[str, int]:
+    """Each layer's place in the order QGIS draws the project, top first.
+
+    That is the custom layer order when the project turns one on, and the
+    layer tree's order otherwise.
+    """
+    order = project.layerTreeRoot().layerOrder()
+    return {layer.id(): number for number, layer in enumerate(order)}
+
+
+def _tile_service(layer) -> bool:
+    if layer.type() == Qgis.LayerType.VectorTile:
+        return True
+    return (
+        layer.type() == Qgis.LayerType.Raster
+        and layer.providerType() in _SERVICE_RASTER_PROVIDERS
+    )
+
+
+def basemap_layer(project, published=frozenset()):
+    """The project's basemap: of the tile or map service layers drawn under
+    all others that the publish doesn't carry (ids not in `published`), the
+    lowest visible one, or the lowest when all are hidden."""
+    root = project.layerTreeRoot()
+    under = []
+    for layer in reversed(root.layerOrder()):
+        if layer.id() in published or not _tile_service(layer):
+            break
+        under.append(layer)
+    for layer in under:
+        node = root.findLayer(layer.id())
+        if node is not None and node.isVisible():
+            return layer
+    return under[0] if under else None
+
+
+def _basemap_candidates(layer) -> list[str]:
+    parts = QgsProviderRegistry.instance().decodeUri(
+        layer.providerType(), layer.source()
+    )
+    found = []
+    urls = [str(parts[k]) for k in ("styleUrl", "url") if parts.get(k)]
+    if len({(urlparse(url).hostname or "").lower() for url in urls}) > 1:
+        # Another server's tiles in a known style are not that basemap.
+        return []
+    for url in urls:
+        parsed = urlparse(url)
+        host, path = (parsed.hostname or "").lower(), parsed.path.lower()
+        if host == "tiles.openfreemap.org" and path.startswith("/styles/"):
+            name = path[len("/styles/") :].strip("/")
+            if name and "/" not in name:
+                found.append(f"openfreemap-{name}")
+        if host == "tile.openstreetmap.org" or host.endswith(".tile.openstreetmap.org"):
+            found.append("openstreetmap")
+    return found
+
+
+def match_basemap(layer, visible: bool, server_ids) -> tuple[str | None, str]:
+    """The server basemap id that draws the same map as `layer`, or None and why.
+
+    Only an exact counterpart matches: a basemap that merely looks alike is
+    reported, not swapped.
+    """
+    if not visible:
+        # GeoLens maps always draw a basemap; a manifest can't turn it off.
+        return None, tr(
+            "The project's basemap is hidden. GeoLens always shows a basemap."
+        )
+    ids = set(server_ids)
+    found = next((c for c in _basemap_candidates(layer) if c in ids), None)
+    if found:
+        return found, ""
+    return None, tr("This server does not offer the project's basemap.")
 
 
 def client_block(project, plugin_version: str, qgis_version: str) -> dict[str, Any]:
@@ -326,12 +493,23 @@ def draft(
     datasets: list[dict[str, Any]] | None = None,
     dry_run: bool = True,
     rule_legends: bool = False,
+    basemaps: list[str] | None = None,
+    skipped: list[Skipped] | None = None,
+    new_map: bool = True,
+    basemap_before: str | None = None,
 ) -> Draft:
     """A manifest for `choices`, ordered top to bottom as in QGIS.
 
     `datasets` holds the entries of the layers uploaded for this request. A
     map layer on a referenced dataset names it by id, any other by its key.
-    With no `map_key`, the manifest has no map.
+    With no `map_key`, the manifest has no map. `basemaps` holds the server's
+    basemap ids, which the project's basemap is matched against; None leaves
+    the basemap alone. `skipped` names the layers the map leaves out.
+
+    The basemap is sent for a `new_map` or the `replace` styling policy, and
+    otherwise only when it differs from `basemap_before`, the id the project's
+    last publish matched (None when unknown). With conditional replacement,
+    GeoLens can keep a basemap edited there while applying the layer styles.
     """
     project = project or QgsProject.instance()
     result = Draft(
@@ -351,12 +529,21 @@ def draft(
         return result
     layers: list[dict[str, Any]] = []
     loss_items: list[dict[str, Any]] = []
-    # GeoLens draws the first layer of a map at the bottom.
-    for choice in reversed([c for c in choices if c.in_map and c.kind != TABLE]):
+    placements = folders(project)
+    # GeoLens draws a map's first layer on top, as QGIS lists them.
+    rank = draw_rank(project)
+    for choice in sorted(
+        (c for c in choices if c.in_map and c.kind != TABLE),
+        key=lambda c: rank.get(c.layer.id(), len(rank)),
+    ):
         dataset_key = None if choice.dataset_id and not choice.published else choice.key
+        index = len(layers)
         entry, losses = map_layer(
-            choice, len(layers), dataset_key=dataset_key, rule_legends=rule_legends
+            choice, index, dataset_key=dataset_key, rule_legends=rule_legends
         )
+        placement = placements.get(choice.layer.id())
+        if placement:
+            losses = losses + _place_in_folder(entry, index, placement)
         layers.append(entry)
         loss_items.extend(losses)
         if losses:
@@ -370,6 +557,58 @@ def draft(
     view = map_view(canvas, project) if canvas is not None else None
     if view:
         entry["view"] = view
+    base = None
+    if basemaps is not None:
+        base = basemap_layer(project, {choice.layer.id() for choice in choices})
+    if basemaps is not None:
+        result.basemap_id = ""
+    if base is not None:
+        node = project.layerTreeRoot().findLayer(base.id())
+        found, why = match_basemap(base, bool(node and node.isVisible()), basemaps)
+        result.basemap_layer = base
+        if found:
+            result.basemap_id = found
+            if (
+                new_map
+                or styling == "replace"
+                or (basemap_before is not None and found != basemap_before)
+            ):
+                entry["basemap_style"] = found
+            # A vector tile layer has none.
+            changed = (
+                color_adjustments(base) if hasattr(base, "brightnessFilter") else []
+            )
+            if changed:
+                result.basemap_losses = [
+                    {
+                        "path": "basemap_style.display",
+                        "kind": "basemap",
+                        "detail": tr(
+                            "The basemap is published without its display settings "
+                            "({detail})."
+                        ).format(detail=", ".join(changed)),
+                    }
+                ]
+        else:
+            fallback = (
+                tr("The new map uses the server default.")
+                if new_map
+                else tr("The existing map keeps its basemap.")
+            )
+            result.basemap_losses = [
+                {
+                    "path": "basemap_style",
+                    "kind": "basemap",
+                    "detail": f"{why} {fallback}",
+                }
+            ]
+    loss_items.extend(result.basemap_losses)
+    for layer in skipped or ():
+        if base is None or layer.layer_id != base.id():
+            item = {"path": f"layers/{one_line(layer.name)}", "kind": layer.kind}
+            if layer.detail:
+                item["detail"] = one_line(layer.detail)
+            loss_items.append(item)
     entry["styling"] = styling
     entry.update(sharing.fields())
     if loss_items:

@@ -55,13 +55,7 @@ def test_every_loss_kind_maps_to_an_analyze_row():
     assert analyze_code("external_layer") == "A030"
     assert analyze_code("unsupported_layer") == "A030"
     assert analyze_code("non_spatial_layer") == "A032"
-    assert analyze_code("file_too_large") == "A010"
-    assert {analyze_code(kind) for kind in LOSS_KINDS} == {
-        "A010",
-        "A030",
-        "A032",
-        "A060",
-    }
+    assert {analyze_code(kind) for kind in LOSS_KINDS} == {"A030", "A032", "A060"}
 
 
 def test_a_kind_outside_the_published_list_is_refused():

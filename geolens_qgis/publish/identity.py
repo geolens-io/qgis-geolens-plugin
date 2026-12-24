@@ -53,33 +53,43 @@ def record_layer(layer, server_url: str, entry: dict[str, Any]) -> None:
     )
 
 
-def _project_entry(project, name: str) -> dict[str, Any]:
-    value, _found = project.readEntry(PROJECT_SCOPE, name, "")
+def _project_key(template: str, digest: str) -> str:
+    # QGIS stores project key components as XML names, which cannot start with digits.
+    return template.format(server=f"s{digest}" if digest[0].isdigit() else digest)
+
+
+def _project_entry(project, template: str, server_url: str) -> dict[str, Any]:
+    digest = server_hash(server_url)
+    key = _project_key(template, digest)
+    value, found = project.readEntry(PROJECT_SCOPE, key, "")
+    legacy = template.format(server=digest)
+    if not found and key != legacy:
+        value, _ = project.readEntry(PROJECT_SCOPE, legacy, "")
     return _loads(value)
 
 
 def map_entry(project, server_url: str) -> dict[str, Any]:
     """`{manifest_key, map_id, link, share, embed, visibility}` for this server."""
-    return _project_entry(project, MAP_ENTRY.format(server=server_hash(server_url)))
+    return _project_entry(project, MAP_ENTRY, server_url)
 
 
 def record_map(project, server_url: str, entry: dict[str, Any]) -> None:
     project.writeEntry(
         PROJECT_SCOPE,
-        MAP_ENTRY.format(server=server_hash(server_url)),
+        _project_key(MAP_ENTRY, server_hash(server_url)),
         json.dumps(entry, separators=(",", ":")),
     )
 
 
 def remembered_sharing(project, server_url: str) -> dict[str, Any]:
     """The Sharing level and groups last published from this project, or {}."""
-    return _project_entry(project, SHARING_ENTRY.format(server=server_hash(server_url)))
+    return _project_entry(project, SHARING_ENTRY, server_url)
 
 
 def remember_sharing(project, server_url: str, level: str, groups: list[str]):
     project.writeEntry(
         PROJECT_SCOPE,
-        SHARING_ENTRY.format(server=server_hash(server_url)),
+        _project_key(SHARING_ENTRY, server_hash(server_url)),
         json.dumps({"level": level, "groups": groups}, separators=(",", ":")),
     )
 

@@ -1,0 +1,1499 @@
+"""What a publish sends of the layers left out, filtered or changed since Analyze."""
+
+import json
+import threading
+import time
+from io import BytesIO
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+
+import pytest
+
+pytest.importorskip("pytest_qgis")
+
+from qgis.core import (  # noqa: E402
+    QgsApplication,
+    QgsFeature,
+    QgsField,
+    QgsGeometry,
+    QgsPointXY,
+    QgsProject,
+    QgsRasterLayer,
+    QgsTask,
+    QgsVectorLayer,
+    QgsVectorLayerJoinInfo,
+    QgsVectorTileLayer,
+)
+from qgis.PyQt.QtCore import Qt  # noqa: E402
+from qgis.PyQt.QtTest import QTest  # noqa: E402
+from dock_tasks import settle as settle_dock  # noqa: E402
+from test_dock_ui import (  # noqa: E402
+    _row,
+    make_dock,  # noqa: F401  # a fixture used by the tests below
+)
+from test_manifest_map import OSM, geotiff  # noqa: E402
+from test_publish_dialog import (  # noqa: E402
+    MAP_ID,
+    SERVER,
+    STAGING,
+    GROUP,
+    FakeServer,
+    capabilities,
+    codes,
+    make_dialog,  # noqa: F401  # a fixture used by the tests below
+    point_layer,
+    published,
+    run_analyze,
+    settle,
+)
+from test_publish_task import PublishServer, applies, publish, wait_for  # noqa: E402
+
+from geolens_qgis.connections import (  # noqa: E402
+    SavedConnection,
+    save_connection,
+)
+from geolens_qgis.dialogs import publish_dialog as publish_module  # noqa: E402
+from geolens_qgis.publish import identity  # noqa: E402
+
+UNSHARED = "confidential"
+
+
+class RecordingServer(PublishServer):
+    """A PublishServer that keeps every URL and body it is sent."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.sent = []
+
+    def __call__(self, request, timeout=0):
+        body = request.data
+        if hasattr(body, "read"):
+            body = body.read()
+            request.data = BytesIO(body)
+        self.sent.append(request.full_url.encode() + b"\n" + (body or b""))
+        return super().__call__(request, timeout)
+
+    def received(self, text):
+        return any(text.lower().encode() in part.lower() for part in self.sent)
+
+
+def table_layer(name):
+    layer = QgsVectorLayer("None?field=name:string", name, "memory")
+    feature = QgsFeature(layer.fields())
+    feature.setAttributes([name])
+    layer.dataProvider().addFeatures([feature])
+    QgsProject.instance().addMapLayer(layer)
+    return layer
+
+
+def left_out(kind, tmp_path):
+    project = QgsProject.instance()
+    if kind == "table":
+        return table_layer(UNSHARED)
+    if kind in ("raster", "skipped raster"):
+        path = tmp_path / f"{UNSHARED}.tif"
+        layer = geotiff(path)
+        if kind == "skipped raster":
+            path.with_name(path.name + ".aux.xml").write_text("<PAMDataset/>")
+        project.addMapLayer(layer)
+        return layer
+    if kind == "tiles":
+        layer = QgsRasterLayer(OSM, UNSHARED, "wms")
+        project.addMapLayer(layer)
+        return layer
+    layer = point_layer(UNSHARED)
+    if kind == "grouped":
+        root = project.layerTreeRoot()
+        node = root.findLayer(layer.id())
+        root.addGroup(f"{UNSHARED} group").addChildNode(node.clone())
+        root.removeChildNode(node)
+    elif kind == "reference":
+        layer.setCustomProperty("geolens/dataset_id", f"{UNSHARED}-id")
+        layer.setCustomProperty("geolens/server", SERVER)
+    elif kind == "published":
+        published(layer, "earlier-key")
+    return layer
+
+
+@pytest.mark.parametrize("level", ["private", "public"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "vector",
+        "table",
+        "raster",
+        "skipped raster",
+        "tiles",
+        "grouped",
+        "reference",
+        "published",
+    ],
+)
+def test_nothing_about_an_unticked_layer_is_sent(
+    make_dialog, tmp_path, monkeypatch, kind, level
+):
+    unshared = left_out(kind, tmp_path)
+    point_layer("parks")
+    server = RecordingServer(capabilities(scope="full"))
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    planned = []
+    plan_export = publish_module.plan_export
+
+    def plan(layers, *args):
+        planned.extend(layer.id() for layer in layers)
+        return plan_export(layers, *args)
+
+    monkeypatch.setattr(publish_module, "plan_export", plan)
+    dialog.in_map[unshared.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+    run_analyze(dialog)
+    assert planned and unshared.id() not in planned
+    assert not any(m.layer_id == unshared.id() for m in dialog.messages)
+    publish(dialog)
+    first, _second = [m for m in server.manifests if not m["dry_run"]]
+    assert first["maps"][0]["visibility"] == level
+    assert [d["title"] for d in first["datasets"]] == ["parks"]
+    # The ticked layer's name and values are readable in what was sent.
+    assert server.received("parks")
+    assert not server.received(UNSHARED)
+
+
+def test_a_layer_unticked_during_the_export_is_not_sent(make_dialog, monkeypatch):
+    unshared = point_layer(UNSHARED)
+    point_layer("parks")
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    export_task = publish_module.ExportTask
+
+    def untick_after_snapshot(*args):
+        task = export_task(*args)
+        dialog.in_map[unshared.id()].setChecked(False)
+        return task
+
+    monkeypatch.setattr(publish_module, "ExportTask", untick_after_snapshot)
+    run_analyze(dialog)
+    assert server.uploads == ["job-1"]
+    assert not server.received(UNSHARED)
+
+
+def test_an_unticked_published_layer_does_not_ask_about_replacing(make_dialog):
+    point_layer("parks")
+    published(point_layer("lakes"), "lakes-key")
+    dialog, server = make_dialog()
+    (lakes,) = QgsProject.instance().mapLayersByName("lakes")
+    dialog.in_map[lakes.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    run_analyze(dialog)
+    publish(dialog)
+    assert not asked and dialog.jobs.runs
+
+
+def test_a_skipped_layer_unticked_during_the_export_is_not_named(
+    make_dialog, monkeypatch, tmp_path
+):
+    skipped = left_out("skipped raster", tmp_path)
+    point_layer("parks")
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    export_task = publish_module.ExportTask
+
+    def untick_after_plan(*args):
+        task = export_task(*args)
+        dialog.in_map[skipped.id()].setChecked(False)
+        return task
+
+    monkeypatch.setattr(publish_module, "ExportTask", untick_after_plan)
+    run_analyze(dialog)
+    assert server.manifests and not server.received(UNSHARED)
+
+
+def join(layer, table, names=None, target="name"):
+    info = QgsVectorLayerJoinInfo()
+    info.setJoinLayer(table)
+    info.setJoinFieldName("name")
+    info.setTargetFieldName(target)
+    info.setUsingMemoryCache(True)
+    if names is not None:
+        info.setJoinFieldNamesSubset(names)
+    assert layer.addJoin(info)
+
+
+def owners_table(name="owners", extra="owner", listed=True):
+    table = QgsVectorLayer(
+        f"None?field=name:string&field={extra}:string", name, "memory"
+    )
+    feature = QgsFeature(table.fields())
+    feature.setAttributes(["parks", UNSHARED])
+    table.dataProvider().addFeatures([feature])
+    QgsProject.instance().addMapLayer(table, listed)
+    return table
+
+
+def join_rows(dialog):
+    return [m for m in dialog.messages if "joined from" in m.message]
+
+
+@pytest.mark.parametrize("where", ["unticked", "hidden", "not listed", "layer mode"])
+def test_analyze_warns_about_fields_joined_from_an_unpublished_table(
+    make_dialog, where
+):
+    parks = point_layer("parks")
+    table = owners_table(listed=where != "not listed")
+    join(parks, table)
+    if where == "hidden":
+        hide(table)
+    server = RecordingServer()
+    layers = [parks] if where == "layer mode" else None
+    mode = "layer" if where == "layer mode" else "map"
+    dialog, _ = make_dialog(server, mode=mode, layers=layers)
+    if where == "unticked":
+        dialog.in_map[table.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    (row,) = join_rows(dialog)
+    assert row.severity == "warning" and row.layer == "parks"
+    assert '"owners"' in row.message
+    assert "values will be published with this layer" in row.message
+    assert "Removing the join" in row.message
+    # The joined values do go with the layer, so the warning is true.
+    assert server.received(UNSHARED)
+    assert len(server.manifests[-1]["datasets"]) == 1
+    assert dialog.publish_allowed()
+
+
+def test_a_joined_table_unticked_during_the_export_is_named(make_dialog, monkeypatch):
+    parks, table = point_layer("parks"), owners_table()
+    join(parks, table)
+    dialog, _ = make_dialog()
+    export_task = publish_module.ExportTask
+
+    def untick(*args):
+        task = export_task(*args)
+        dialog.in_map[table.id()].setChecked(False)
+        return task
+
+    monkeypatch.setattr(publish_module, "ExportTask", untick)
+    run_analyze(dialog)
+    assert [m.layer for m in join_rows(dialog)] == ["parks"]
+
+
+@pytest.mark.parametrize("case", ["published too", "no fields", "layer unticked"])
+def test_a_join_that_gives_nothing_away_has_no_warning(make_dialog, case):
+    parks, table = point_layer("parks"), owners_table()
+    point_layer("lakes")
+    join(parks, table, [] if case == "no fields" else None)
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    if case != "published too":
+        dialog.in_map[table.id()].setChecked(False)
+    if case == "layer unticked":
+        dialog.in_map[parks.id()].setChecked(False)
+    run_analyze(dialog)
+    assert not join_rows(dialog)
+    assert server.received(UNSHARED) == (case == "published too")
+
+
+def test_a_join_of_a_joined_table_is_named_too(make_dialog):
+    parks, owners = point_layer("parks"), owners_table()
+    phones = owners_table("phones", "phone")
+    join(owners, phones)
+    join(parks, owners)
+    dialog, _ = make_dialog()
+    for table in (owners, phones):
+        dialog.in_map[table.id()].setChecked(False)
+    run_analyze(dialog)
+    named = {
+        t for t in ("owners", "phones") for m in join_rows(dialog) if t in m.message
+    }
+    assert named == {"owners", "phones"} and len(join_rows(dialog)) == 2
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "join",
+        "unjoin",
+        "other join field",
+        "nested join",
+        "virtual field",
+        "expression",
+        "metadata",
+    ],
+)
+def test_a_field_change_after_analyze_needs_a_new_analyze(make_dialog, change, mode):
+    parks, owners = point_layer("parks"), owners_table()
+    phones = owners_table("phones", "phone")
+    field = QgsField("double", parks.fields().at(0).type())
+    if change != "join":
+        join(parks, owners)
+    if change in ("expression", "other join field"):
+        parks.addExpressionField("1", field)
+    server = RecordingServer()
+    dialog, _ = make_dialog(
+        server, mode=mode, layers=[parks] if mode == "layer" else None
+    )
+    if mode == "map":
+        for table in (owners, phones):
+            dialog.in_map[table.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    if change == "join":
+        join(parks, owners)
+    elif change == "unjoin":
+        assert parks.removeJoin(owners.id())
+    elif change == "other join field":
+        # The fields keep their names, but hold other values.
+        assert parks.removeJoin(owners.id())
+        join(parks, owners, target="double")
+    elif change == "nested join":
+        join(owners, phones)
+    elif change == "virtual field":
+        parks.addExpressionField("name", field)
+    elif change == "metadata":
+        metadata = parks.metadata()
+        metadata.setAbstract("Changed")
+        parks.setMetadata(metadata)
+    else:
+        parks.updateExpressionField(parks.fields().indexOf("double"), "2")
+    server.sent.clear()
+    dialog.publish()
+    settle(dialog)
+    assert not server.sent and not dialog.jobs.runs
+    assert "Run Analyze again." in dialog.messages[0].message
+
+
+def test_an_edit_in_a_joined_table_needs_a_new_analyze(make_dialog):
+    parks, owners, other = point_layer("parks"), owners_table(), owners_table("other")
+    join(parks, owners)
+    dialog, _ = make_dialog()
+    for table in (owners, other):
+        dialog.in_map[table.id()].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert other.startEditing()
+    change_value(other)
+    assert dialog.publish_allowed()
+    assert owners.startEditing()
+    change_value(owners)
+    assert not dialog.publish_allowed()
+    for table in (owners, other):
+        table.rollBack()
+
+
+@pytest.mark.parametrize("publishing", [False, True])
+def test_the_step_after_the_export_starts_outside_its_finish_handlers(
+    make_dialog, monkeypatch, publishing
+):
+    parks = point_layer("parks")
+    dialog, _ = make_dialog(mode="layer", layers=[parks])
+    dialog.sharing_combo.setCurrentIndex(0)
+    if publishing:
+        run_analyze(dialog)
+    handled, started = [], []
+    track = dialog._track
+
+    def track_last(task, publishing=False):
+        track(task, publishing=publishing)
+        if isinstance(task, publish_module.ExportTask):
+            # Connected after the dialog's own handler, so it runs last.
+            task.taskCompleted.connect(lambda: handled.append(True))
+
+    def next_step(original):
+        def build(*args, **kwargs):
+            started.append(bool(handled))
+            return original(*args, **kwargs)
+
+        return build
+
+    monkeypatch.setattr(dialog, "_track", track_last)
+    owner, name = (
+        (publish_module.publish_run, "PublishTask")
+        if publishing
+        else (publish_module, "DryRunTask")
+    )
+    monkeypatch.setattr(owner, name, next_step(getattr(owner, name)))
+    if publishing:
+        dialog.publish()
+    else:
+        dialog.analyze()
+    settle(dialog)
+    assert started == [True]
+
+
+@pytest.mark.parametrize("action", ["cancel", "close", "switch"])
+def test_stopping_between_the_export_and_the_check_removes_the_export(
+    make_dialog, monkeypatch, action
+):
+    point_layer("parks")
+    dialog, server = make_dialog()
+    folders = []
+    after_task = dialog._after_task
+
+    def stop(resume, publishing):
+        after_task(resume, publishing)
+        folder = dialog._export_folder
+        if folder is not None:
+            assert folder.exists()
+            folders.append(folder)
+            if action == "cancel":
+                dialog.cancel_button.click()
+            elif action == "switch":
+                dialog._connection_chosen()
+            else:
+                dialog.done(0)
+
+    monkeypatch.setattr(dialog, "_after_task", stop)
+    run_analyze(dialog)
+    QTest.qWait(100)
+    assert len(folders) == 1 and not folders[0].exists()
+    assert not server.uploads and not server.manifests
+    if action == "cancel":
+        assert dialog.status.text() == "Analyze was cancelled."
+
+
+def test_a_map_with_every_layer_unticked_sends_nothing(make_dialog):
+    layer = point_layer("parks")
+    dialog, server = make_dialog()
+    dialog.in_map[layer.id()].setChecked(False)
+    run_analyze(dialog)
+    assert "A036" in codes(dialog)
+    assert not server.uploads and not server.manifests
+
+
+def test_share_as_web_layer_sends_every_listed_layer(make_dialog):
+    parks, lakes = point_layer("parks"), table_layer("lakes")
+    server = RecordingServer()
+    dialog, _ = make_dialog(server, mode="layer", layers=[parks, lakes])
+    run_analyze(dialog)
+    assert [d["title"] for d in server.manifests[-1]["datasets"]] == ["parks", "lakes"]
+    assert len(server.uploads) == 2
+
+
+def test_an_unticked_published_layer_leaves_the_map_and_keeps_its_dataset(make_dialog):
+    project = QgsProject.instance()
+    parks, lakes = point_layer("parks"), point_layer("lakes")
+    published(parks, "parks-key")
+    published(lakes, "lakes-key")
+    identity.record_map(project, SERVER, {"manifest_key": "map-key", "map_id": MAP_ID})
+    server = RecordingServer(
+        prior={"id": MAP_ID, "visibility": "internal", "groups": []},
+        dataset_action="update",
+    )
+    server.map_messages = [
+        {
+            "code": "A059",
+            "severity": "info",
+            "message": 'Layer "Old title" is no longer in the map.',
+            "fix": "Open the dataset in GeoLens to delete it.",
+            "layer": "lakes-key",
+        }
+    ]
+    dialog, _ = make_dialog(server)
+    dialog.in_map[lakes.id()].setChecked(False)
+    # Opening the dialog reads the sharing of every dataset it lists.
+    server.sent.clear()
+    before = identity.layer_entry(lakes, SERVER)
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if m.code == "A059"]
+    assert row.layer == "lakes" and row.severity == "info"
+    assert "leaves the map" in row.message
+    assert "sharing in GeoLens stay as they are" in row.message
+    publish(dialog)
+    assert asked[0].datasets == ["parks"]
+    for manifest in server.manifests:
+        assert [d["key"] for d in manifest.get("datasets", ())] in (["parks-key"], [])
+        assert [x["key"] for x in manifest["maps"][0]["layers"]] == ["parks-key"]
+    assert not server.received("id-lakes-key") and not server.received("lakes")
+    assert identity.layer_entry(lakes, SERVER) == before
+
+
+def test_an_unticked_layer_removed_during_analyze_is_still_named(make_dialog):
+    project = QgsProject.instance()
+    parks, lakes = point_layer("parks"), point_layer("lakes")
+    lakes_id = lakes.id()
+    published(parks, "parks-key")
+    published(lakes, "lakes-key")
+    identity.record_map(project, SERVER, {"manifest_key": "map-key", "map_id": MAP_ID})
+    server = PublishServer(
+        prior={"id": MAP_ID, "visibility": "internal", "groups": []},
+        dataset_action="update",
+    )
+    server.map_messages = [
+        {"code": "A059", "severity": "info", "message": "", "layer": "lakes-key"}
+    ]
+    dialog, _ = make_dialog(server)
+    dialog.in_map[lakes_id].setChecked(False)
+    dialog.sharing_combo.setCurrentIndex(1)
+    reached, resume = threading.Event(), threading.Event()
+
+    def hold():
+        reached.set()
+        resume.wait(20)
+
+    server.on_upload = hold
+    dialog.analyze()
+    try:
+        wait_for(reached.is_set)
+        project.removeMapLayer(lakes_id)
+    finally:
+        resume.set()
+    settle(dialog)
+    (row,) = [m for m in dialog.messages if m.code == "A059"]
+    assert (row.layer, row.layer_id) == ("lakes", lakes_id)
+    assert "leaves the map" in row.message
+
+
+def test_a_copy_never_takes_the_dataset_of_an_unticked_layer(make_dialog):
+    layers = [point_layer("parks"), point_layer("parks copy")]
+    for layer in layers:
+        published(layer, "parks-key")
+    dialog, server = make_dialog()
+    # The first listed of two layers with one key is the one that holds it.
+    dialog.in_map[dialog.layers[0].id()].setChecked(False)
+    run_analyze(dialog)
+    (entry,) = server.manifests[-1]["datasets"]
+    assert entry["key"] != "parks-key"
+
+
+@pytest.mark.parametrize("filtered", [True, False])
+def test_analyze_warns_that_a_reference_loses_its_filter(make_dialog, filtered):
+    roads = point_layer("roads")
+    roads.setCustomProperty("geolens/dataset_id", "roads-id")
+    roads.setCustomProperty("geolens/server", SERVER)
+    if filtered:
+        assert roads.setSubsetString("name = 'roads'")
+    dialog, server = make_dialog()
+    run_analyze(dialog)
+    rows = [m for m in dialog.messages if "whole dataset" in m.message]
+    assert len(rows) == filtered
+    if filtered:
+        assert rows[0].severity == "warning" and rows[0].layer == "roads"
+    assert server.manifests[-1]["maps"][0]["layers"][0]["dataset_id"] == "roads-id"
+
+
+def geojson_layer(tmp_path, name):
+    path = tmp_path / f"{name}.geojson"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [1, 2]},
+                        "properties": {"name": name},
+                    }
+                ],
+            }
+        )
+    )
+    return QgsVectorLayer(str(path), name, "ogr")
+
+
+def change_value(layer, value="edited"):
+    fid = next(layer.getFeatures()).id()
+    assert layer.changeAttributeValue(fid, layer.fields().indexOf("name"), value)
+
+
+def add_feature(layer):
+    feature = QgsFeature(layer.fields())
+    feature.setAttributes(["added"])
+    feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(3, 4)))
+    assert layer.addFeature(feature)
+
+
+def move_feature(layer):
+    fid = next(layer.getFeatures()).id()
+    assert layer.changeGeometry(fid, QgsGeometry.fromPointXY(QgsPointXY(5, 6)))
+
+
+def delete_feature(layer):
+    add_feature(layer)
+    assert layer.deleteFeature(next(layer.getFeatures()).id())
+
+
+CHANGES = ["value", "add", "move", "delete", "commit", "undo", "rollback"]
+
+
+@pytest.mark.parametrize("change", [*CHANGES, "source", "rename", "scale"])
+def test_a_change_after_analyze_needs_a_new_analyze(make_dialog, tmp_path, change):
+    parks = geojson_layer(tmp_path, "parks")
+    QgsProject.instance().addMapLayer(parks)
+    other = geojson_layer(tmp_path, "other")
+    if change in CHANGES:
+        assert parks.startEditing()
+    if change in ("commit", "undo", "rollback"):
+        change_value(parks)
+    dialog, server = make_dialog()
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    uploads = list(server.uploads)
+    if change == "value":
+        change_value(parks)
+    elif change == "add":
+        add_feature(parks)
+    elif change == "move":
+        move_feature(parks)
+    elif change == "delete":
+        delete_feature(parks)
+    elif change == "commit":
+        assert parks.commitChanges()
+    elif change == "undo":
+        parks.undoStack().undo()
+    elif change == "rollback":
+        assert parks.rollBack()
+    elif change == "source":
+        parks.setDataSource(other.source(), parks.name(), "ogr")
+    elif change == "rename":
+        parks.setName("Green space")
+        assert dialog.layers_table.item(0, 0).text() == "Green space"
+        assert "Green space" in dialog.in_map[parks.id()].accessibleName()
+    else:
+        parks.setScaleBasedVisibility(True)
+        parks.setMinimumScale(50_000)
+    dialog.publish()
+    settle(dialog)
+    assert server.uploads == uploads
+    assert all(m["dry_run"] for m in server.manifests)
+    assert not dialog.publish_allowed()
+    assert "Run Analyze again." in dialog.messages[0].message
+    if parks.isEditable():
+        parks.rollBack()
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+
+def test_a_renewed_vector_tile_token_keeps_analyze(make_dialog):
+    url = f"type=xyz&url={SERVER}/tiles/%7Bz%7D/%7Bx%7D/%7By%7D?token="
+    layer = QgsVectorTileLayer(url + "one", "roads")
+    layer.setCustomProperty("geolens/dataset_id", "roads-id")
+    layer.setCustomProperty("geolens/server", SERVER)
+    QgsProject.instance().addMapLayer(layer)
+    dialog, server = make_dialog()
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    layer.setDataSource(url + "two", layer.name(), layer.providerType())
+    assert layer.source().endswith("two")
+    assert dialog.publish_allowed()
+
+
+def test_renewing_a_raster_tile_token_keeps_analyze(make_dock, make_dialog):
+    dock, _ = make_dock()
+    dock.results.setCurrentItem(_row(dock, "Elevation"))
+    dock.add_tiles()
+    settle_dock(dock)
+    (layer,) = QgsProject.instance().mapLayers().values()
+    dialog, _ = make_dialog()
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    sources = []
+    layer.dataSourceChanged.connect(lambda: sources.append(layer.source()))
+    dock.refresh_timers[layer.id()].timeout.emit()
+    settle_dock(dock)
+    assert sources and dialog.publish_allowed()
+    layer.renderer().setOpacity(0.4)
+    layer.styleChanged.emit()
+    assert not dialog.publish_allowed()
+
+
+def test_editing_an_unticked_layer_keeps_analyze(make_dialog, tmp_path):
+    point_layer("parks")
+    notes = geojson_layer(tmp_path, "notes")
+    QgsProject.instance().addMapLayer(notes)
+    dialog, _ = make_dialog()
+    dialog.sharing_combo.setCurrentIndex(0)
+    dialog.in_map[notes.id()].setChecked(False)
+    run_analyze(dialog)
+    assert notes.startEditing()
+    change_value(notes)
+    assert dialog.publish_allowed()
+    notes.rollBack()
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_unsaved_edits_are_sent_and_analyze_says_so(make_dialog, tmp_path, saved):
+    parks = geojson_layer(tmp_path, "parks")
+    QgsProject.instance().addMapLayer(parks)
+    assert parks.startEditing()
+    change_value(parks, "draftvalue")
+    if saved:
+        assert parks.commitChanges()
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    run_analyze(dialog)
+    assert server.received("draftvalue")
+    rows = [m for m in dialog.messages if "haven't saved in QGIS" in m.message]
+    assert len(rows) == (not saved)
+    assert all(row.severity == "warning" for row in rows)
+    if not saved:
+        parks.rollBack()
+
+
+@pytest.mark.parametrize(
+    "step, publishing",
+    [
+        ("connection check", False),
+        ("connection check", True),
+        ("export", False),
+        ("export", True),
+        ("dry run", False),
+    ],
+)
+def test_cancel_clears_a_step_that_never_starts(
+    make_dialog, monkeypatch, step, publishing
+):
+    point_layer("parks")
+    dialog, server = make_dialog()
+    dialog.sharing_combo.setCurrentIndex(0)
+    if publishing:
+        run_analyze(dialog)
+    release = threading.Event()
+    blockers = []
+
+    def block():
+        # Every worker thread waits, so the next task stays queued.
+        for _ in range(64):
+            task = QgsTask.fromFunction("blocker", lambda _task: release.wait(20))
+            blockers.append(task)
+            QgsApplication.taskManager().addTask(task)
+
+    if step == "connection check":
+        block()
+    else:
+        name = "ExportTask" if step == "export" else "DryRunTask"
+        make_task = getattr(publish_module, name)
+
+        def blocked(*args, **kwargs):
+            block()
+            return make_task(*args, **kwargs)
+
+        monkeypatch.setattr(publish_module, name, blocked)
+    sent = len(server.manifests), len(server.uploads)
+    try:
+        if publishing:
+            dialog.publish()
+        else:
+            dialog.analyze()
+        deadline = time.monotonic() + 10
+        while not (blockers and dialog._tasks):
+            assert time.monotonic() < deadline
+            QTest.qWait(20)
+        QTest.qWait(200)
+        assert dialog.busy and dialog.cancel_button.isVisible()
+        dialog.cancel_button.click()
+        settle(dialog, timeout=5)
+        assert dialog.status.text() == (
+            "The publish was cancelled. Nothing was sent."
+            if publishing
+            else "Analyze was cancelled."
+        )
+        assert (len(server.manifests), len(server.uploads)) == sent
+        assert dialog.analyze_button.isEnabled()
+    finally:
+        release.set()
+        for task in blockers:
+            task.cancel()
+        QgsApplication.taskManager().cancelAll()
+        QTest.qWait(200)
+    monkeypatch.undo()
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+
+def test_a_deleted_map_is_created_again_with_the_projects_basemap(make_dialog):
+    project = QgsProject.instance()
+    project.addMapLayer(QgsRasterLayer(OSM, "OpenStreetMap", "wms"))
+    point_layer("parks")
+    identity.record_map(
+        project,
+        SERVER,
+        {"manifest_key": "map-key", "map_id": MAP_ID, "basemap": "openstreetmap"},
+    )
+    offered = capabilities(basemaps=[{"id": "openstreetmap"}])
+    # FakeServer answers 404 for a map it doesn't hold.
+    dialog, server = make_dialog(FakeServer(offered))
+    run_analyze(dialog)
+    assert server.manifests[-1]["maps"][0]["basemap_style"] == "openstreetmap"
+
+
+def hide(layer, grouped=False):
+    root = QgsProject.instance().layerTreeRoot()
+    node = root.findLayer(layer.id())
+    if not grouped:
+        node.setItemVisibilityChecked(False)
+        return
+    group = root.addGroup("Drafts")
+    group.addChildNode(node.clone())
+    root.removeChildNode(node)
+    group.setItemVisibilityChecked(False)
+
+
+def listed(dialog):
+    return {
+        dialog.layers_table.item(row, 0).text()
+        for row in range(dialog.layers_table.rowCount())
+    }
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("before", [None, SERVER, STAGING])
+def test_a_hidden_layer_is_ticked_only_when_published_to_that_server(
+    make_dialog, grouped, before
+):
+    notes, parks = point_layer("notes"), point_layer("parks")
+    hide(notes, grouped)
+    if before:
+        published(notes, "notes-key", before)
+    server = RecordingServer()
+    dialog, _ = make_dialog(server)
+    assert listed(dialog) == {"notes (hidden)", "parks"}
+    assert "notes (hidden)" in dialog.in_map[notes.id()].accessibleName()
+    assert dialog.in_map[parks.id()].isChecked()
+    assert dialog.in_map[notes.id()].isChecked() == (before == SERVER)
+    run_analyze(dialog)
+    assert server.received("notes") == (before == SERVER)
+
+
+def test_a_hidden_copy_of_a_published_layer_starts_unticked(make_dialog):
+    layers = [point_layer("parks"), point_layer("parks copy")]
+    for layer in layers:
+        published(layer, "parks-key")
+        hide(layer)
+    dialog, _ = make_dialog()
+    first, copy = dialog.layers
+    assert dialog.in_map[first.id()].isChecked()
+    assert not dialog.in_map[copy.id()].isChecked()
+
+
+def test_the_hidden_mark_follows_the_layers_panel(make_dialog):
+    parks = point_layer("parks")
+    dialog, _ = make_dialog()
+    hide(parks)
+    assert listed(dialog) == {"parks (hidden)"}
+    # Only a default looks at visibility; what is ticked stays ticked.
+    assert dialog.in_map[parks.id()].isChecked()
+    QgsProject.instance().layerTreeRoot().findLayer(
+        parks.id()
+    ).setItemVisibilityChecked(True)
+    assert listed(dialog) == {"parks"}
+
+
+def test_another_server_keeps_unticked_layers_out(make_dialog):
+    parks, notes = point_layer("parks"), point_layer("notes")
+    draft, old = point_layer("draft"), point_layer("old")
+    hide(draft)
+    hide(old)
+    published(old, "old-key", STAGING)
+    save_connection(SavedConnection("staging", STAGING, ""))
+    dialog, _ = make_dialog()
+    dialog.in_map[parks.id()].setChecked(False)
+    dialog.in_map[draft.id()].setChecked(True)
+    combo = dialog.connection_combo
+    combo.setCurrentIndex(combo.findText("staging"))
+    settle(dialog)
+    ticked = {layer.name() for layer in dialog._included()}
+    assert ticked == {"notes", "old"}
+    assert notes.id() in dialog.in_map
+
+
+@pytest.mark.parametrize(
+    "level, hidden, text",
+    [
+        ("public", 1, "1 hidden layer will become public."),
+        ("public", 2, "2 hidden layers will become public."),
+        ("public", 0, None),
+        ("internal", 2, None),
+    ],
+)
+def test_analyze_counts_the_hidden_layers_everyone_will_see(
+    make_dialog, level, hidden, text
+):
+    point_layer("parks")
+    layers = [point_layer("one"), point_layer("two"), point_layer("left out")]
+    for layer in layers:
+        hide(layer)
+    dialog, _ = make_dialog(FakeServer(capabilities(scope="full")))
+    for layer in layers[:hidden]:
+        dialog.in_map[layer.id()].setChecked(True)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+    run_analyze(dialog)
+    rows = [m for m in dialog.messages if "become public" in m.message]
+    assert [row.message for row in rows] == ([text] if text else [])
+    assert all(row.severity == "warning" for row in rows)
+    assert dialog.publish_allowed()
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_choosing_everyone_after_analyze_checks_hidden_layers_again(
+    make_dialog, hidden
+):
+    parks = point_layer("parks")
+    if hidden:
+        hide(parks)
+    dialog, _ = make_dialog(FakeServer(capabilities(scope="full")))
+    dialog.in_map[parks.id()].setChecked(True)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("public"))
+    assert dialog.publish_allowed() != hidden
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+
+@pytest.mark.parametrize("tiles", [False, True])
+def test_a_new_basemap_source_after_analyze_needs_a_new_analyze(make_dialog, tiles):
+    point_layer("parks")
+    base = QgsRasterLayer(OSM, "OpenStreetMap", "wms")
+    if tiles:
+        base.setCustomProperty("geolens/dataset_id", "imagery-id")
+    dialog, server = make_dialog()
+    # The dialog has no signals from a basemap added while it is open.
+    QgsProject.instance().addMapLayer(base, False)
+    QgsProject.instance().layerTreeRoot().addLayer(base)
+    dialog.sharing_combo.setCurrentIndex(0)
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    server.manifests.clear()
+    base.setDataSource(OSM.replace("tile.open", "a.tile.open"), base.name(), "wms")
+    dialog.publish()
+    settle(dialog)
+    # A GeoLens tile layer's source changes whenever its token renews.
+    assert bool(server.manifests) == tiles
+    if not tiles:
+        assert "Run Analyze again." in dialog.messages[0].message
+
+
+def test_a_hidden_basemap_is_still_reported(make_dialog):
+    osm = QgsRasterLayer(OSM, "OpenStreetMap", "wms")
+    QgsProject.instance().addMapLayer(osm)
+    hide(osm)
+    point_layer("parks")
+    offered = capabilities(basemaps=[{"id": "openstreetmap"}])
+    dialog, server = make_dialog(FakeServer(offered))
+    assert not dialog.in_map[osm.id()].isChecked()
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if m.layer_id == osm.id()]
+    assert "basemap is hidden" in row.message
+    assert "basemap_style" not in server.manifests[-1]["maps"][0]
+
+
+def test_a_hidden_geolens_tile_layer_is_not_called_the_basemap(make_dialog):
+    tiles = QgsRasterLayer(OSM, "imagery", "wms")
+    tiles.setCustomProperty("geolens/dataset_id", "imagery-id")
+    QgsProject.instance().addMapLayer(tiles)
+    hide(tiles)
+    point_layer("parks")
+    dialog, _ = make_dialog()
+    run_analyze(dialog)
+    assert not [m for m in dialog.messages if "basemap is hidden" in m.message]
+
+
+def test_a_hidden_layer_everyone_already_sees_is_not_counted(make_dialog):
+    parks = point_layer("parks")
+    shared = {"visibility": "public", "groups": []}
+    identity.record_layer(
+        parks,
+        SERVER,
+        {"manifest_key": "parks-key", "dataset_id": "id-parks-key", "sent": shared},
+    )
+    hide(parks)
+    server = RecordingServer(capabilities(scope="full"))
+    server.details["id-parks-key"] = shared
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("public"))
+    run_analyze(dialog)
+    assert server.manifests[-1]["datasets"][0]["visibility"] == "public"
+    assert not [m for m in dialog.messages if "become public" in m.message]
+
+
+def test_a_default_tick_is_not_the_users_choice(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    hide(parks)
+    save_connection(SavedConnection("staging", STAGING, ""))
+    dialog, _ = make_dialog()
+    combo = dialog.connection_combo
+    first = combo.currentIndex()
+    assert dialog.in_map[parks.id()].isChecked()
+    combo.setCurrentIndex(combo.findText("staging"))
+    settle(dialog)
+    assert not dialog.in_map[parks.id()].isChecked()
+    combo.setCurrentIndex(first)
+    settle(dialog)
+    assert dialog.in_map[parks.id()].isChecked()
+
+
+OTHER_GROUP = "9b2f6a10-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+
+
+def as_new_dialog(make_dialog, now, level, groups=(), names=("parks",), map_level=None):
+    """A dialog, analyzed at `level`, whose published layers are open to `now`
+    (visibility, group ids)."""
+    layers = [point_layer(name) for name in names]
+    document = capabilities(scope="full")
+    document["me"]["groups"].append({"id": OTHER_GROUP, "name": "Rangers"})
+    server = RecordingServer(
+        document,
+        dataset_action="update",
+        prior={"id": MAP_ID, "visibility": map_level or level, "groups": []},
+    )
+    for layer in layers:
+        published(layer, f"{layer.name()}-key")
+        server.details[f"id-{layer.name()}-key"] = {
+            "visibility": now[0],
+            "groups": [{"id": g} for g in now[1]],
+        }
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+    for row in range(dialog.groups_list.count()):
+        item = dialog.groups_list.item(row)
+        ticked = item.data(Qt.ItemDataRole.UserRole) in groups
+        item.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
+    dialog.name_edit.setText("Town")
+    return dialog, server, layers
+
+
+def publish_as_new(dialog, meanwhile=None):
+    asked = []
+
+    def prompt(info):
+        asked.append(info)
+        if meanwhile:
+            meanwhile()
+        return publish_module.AS_NEW
+
+    dialog.overwrite_prompt = prompt
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+    publish(dialog)
+    (info,) = asked
+    return info
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize(
+    "now, level, groups, who",
+    [
+        (("private", []), "public", [], "everyone"),
+        (("restricted", [GROUP]), "public", [], "everyone"),
+        (("internal", []), "public", [], "everyone"),
+        (("private", []), "internal", [], "your organization"),
+        (("restricted", [GROUP]), "internal", [], "your organization"),
+        (("private", []), "private", [GROUP], "Parks staff"),
+        (("restricted", [OTHER_GROUP]), "private", [GROUP], "Parks staff"),
+        (("private", []), "private", [], None),
+        (("restricted", [GROUP]), "private", [GROUP], None),
+        (("restricted", [GROUP, OTHER_GROUP]), "private", [GROUP], None),
+        (("internal", []), "internal", [], None),
+        (("internal", []), "internal", [GROUP], None),
+        (("public", []), "internal", [], None),
+        (("public", []), "public", [], None),
+    ],
+)
+def test_publish_as_new_says_who_more_can_open_the_copy(
+    make_dialog, now, level, groups, who, hidden
+):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, now, level, groups)
+    if hidden:
+        hide(parks)
+    info = publish_as_new(dialog)
+    # What the copy is sent with is what the warning has to describe.
+    (sent,) = applies(server)[0]["datasets"]
+    assert sent["key"] != "parks-key" and sent["visibility"] == level
+    assert sent.get("groups", []) == groups
+    ranks = ["private", "restricted", "internal", "public"]
+    wider = (
+        bool(set(groups) - set(now[1]))
+        if level == "private"
+        else ranks.index(level) > ranks.index(now[0])
+    )
+    assert wider == bool(who)
+    name = "parks (hidden)" if hidden else "parks"
+    # The map is shared at the level chosen, but in none of its groups.
+    items = [i for i in info.widened if not i.startswith("Map: ")]
+    assert items == ([name] if who else [])
+    if who:
+        assert info.audience == who
+
+
+@pytest.mark.parametrize("map_level, named", [("internal", True), ("public", False)])
+def test_publish_as_new_names_a_map_more_can_open(make_dialog, map_level, named):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("public", []), "public", map_level=map_level
+    )
+    info = publish_as_new(dialog)
+    assert applies(server)[0]["maps"][0]["visibility"] == "public"
+    assert info.widened == (("Map: Town",) if named else ())
+
+
+def test_publish_as_new_names_only_items_it_replaces(make_dialog):
+    dialog, _, (parks, lakes) = as_new_dialog(
+        make_dialog, ("private", []), "public", names=("parks", "lakes")
+    )
+    dialog.in_map[lakes.id()].setChecked(False)
+    point_layer("not in the dialog")
+    assert publish_as_new(dialog).widened == ("parks",)
+
+
+@pytest.mark.parametrize("change", ["narrowed in GeoLens", "sharing level"])
+def test_a_copy_that_opens_wider_than_the_warning_said_is_not_sent(make_dialog, change):
+    now = ("internal", []) if change == "narrowed in GeoLens" else ("private", [])
+    # At another level the same items open wider, to other people.
+    map_level = "private" if change == "sharing level" else "internal"
+    dialog, server, _ = as_new_dialog(make_dialog, now, "internal", map_level=map_level)
+    combo = dialog.sharing_combo
+
+    def meanwhile():
+        if change == "sharing level":
+            combo.setCurrentIndex(combo.findData("public"))
+        else:
+            server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+
+    publish_as_new(dialog, meanwhile)
+    assert not applies(server) and not dialog.jobs.runs
+    what = "new copies" if change == "sharing level" else "original items"
+    assert f"Who can open the {what} changed" in dialog.messages[0].message
+    assert not dialog.publish_allowed()
+
+
+def fail_detail(server, path, status):
+    """`server` answers `path` with `status`, or hangs up without one."""
+    answer = type(server).__call__
+
+    def refuse(self, request, timeout=0):
+        if urlparse(request.full_url).path == path:
+            if status is None:
+                raise URLError("connection reset")
+            raise HTTPError(request.full_url, status, "", {}, BytesIO(b"{}"))
+        return answer(self, request, timeout)
+
+    server.__class__ = type("Refusing", (type(server),), {"__call__": refuse})
+
+
+def uploading(server, change):
+    """A step for the overwrite warning: `change` runs during the uploads."""
+
+    def meanwhile():
+        server.on_upload = change
+
+    return meanwhile
+
+
+PARKS = "/api/datasets/id-parks-key"
+TOWN = f"/api/maps/{MAP_ID}"
+
+
+@pytest.mark.parametrize(
+    "now, map_level, change",
+    [
+        ("internal", "internal", "dataset narrowed"),
+        ("internal", "internal", "map narrowed"),
+        ("private", "internal", "map narrowed"),
+        ("private", "internal", "dataset garbled"),
+        ("private", "internal", "map garbled"),
+        ("private", "internal", (PARKS, 404)),
+        ("private", "internal", (PARKS, 403)),
+        ("private", "internal", (PARKS, 503)),
+        ("private", "internal", (PARKS, None)),
+        ("private", "private", (TOWN, 404)),
+    ],
+)
+def test_a_copy_is_not_sent_when_its_original_changes_during_the_uploads(
+    make_dialog, now, map_level, change
+):
+    dialog, server, (parks,) = as_new_dialog(
+        make_dialog, (now, []), "internal", map_level=map_level
+    )
+    before = identity.layer_entry(parks, SERVER)
+
+    def during():
+        if isinstance(change, tuple):
+            fail_detail(server, *change)
+            return
+        detail = {"id": MAP_ID, "visibility": "private", "groups": []}
+        if change.endswith("garbled"):
+            detail["groups"] = 7
+        if change.startswith("map"):
+            server.prior = detail
+        else:
+            server.details["id-parks-key"] = detail
+
+    publish_as_new(dialog, uploading(server, during))
+    assert not applies(server)
+    (row,) = [m for m in dialog.messages if m.code == "A099"]
+    assert "Who can open the original items changed" in row.message
+    assert "Nothing was published" in dialog.status.text()
+    # The uploads of Analyze and those of the publish.
+    assert len(server.uploads) == 2
+    assert sorted(server.cancelled) == sorted(server.uploads)
+    assert identity.layer_entry(parks, SERVER) == before
+    assert not dialog.publish_allowed()
+
+
+@pytest.mark.parametrize("when", ["warning open", "uploading"])
+@pytest.mark.parametrize("path", [PARKS, TOWN])
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("level", ["internal", "public"])
+def test_an_original_hidden_since_analyze_stops_a_copy_nobody_was_warned_about(
+    make_dialog, level, status, path, when
+):
+    dialog, server, _ = as_new_dialog(make_dialog, (level, []), level)
+
+    def hidden():
+        fail_detail(server, path, status)
+
+    info = publish_as_new(
+        dialog, uploading(server, hidden) if when == "uploading" else hidden
+    )
+    assert info.widened == ()
+    assert not applies(server)
+    (row,) = [m for m in dialog.messages if m.code == "A099"]
+    assert "original items changed or couldn't be read" in row.message
+    assert sorted(server.cancelled) == sorted(server.uploads)
+
+
+def while_jobs_run(server, change):
+    """`change` runs when the publish first asks about its jobs."""
+    answer = type(server).__call__
+    changes = [change]
+
+    def poll(self, request, timeout=0):
+        if urlparse(request.full_url).path == "/api/jobs/status/" and changes:
+            changes.pop()()
+        return answer(self, request, timeout)
+
+    server.__class__ = type("Polled", (type(server),), {"__call__": poll})
+
+
+@pytest.mark.parametrize(
+    "now, change",
+    [
+        ("internal", "narrowed"),
+        ("internal", (TOWN, 404)),
+        ("internal", (TOWN, 403)),
+        ("internal", (PARKS, 404)),
+        ("private", (TOWN, 404)),
+        ("private", (TOWN, 503)),
+    ],
+)
+def test_a_map_copy_is_not_created_when_an_original_changes_while_jobs_run(
+    make_dialog, now, change
+):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, (now, []), "internal")
+
+    def during():
+        if change == "narrowed":
+            server.prior = {"id": MAP_ID, "visibility": "private", "groups": []}
+        else:
+            fail_detail(server, *change)
+
+    while_jobs_run(server, during)
+    publish_as_new(dialog)
+    # The datasets' apply; no second one creates the map.
+    (sent,) = applies(server)
+    assert sent["datasets"]
+    assert "the new map wasn't created" in dialog.status.text()
+    assert "copied data stays" in dialog.status.text()
+    assert not identity.map_entry(QgsProject.instance(), SERVER).get("map_id")
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] != "parks-key"
+
+
+def test_a_map_copy_is_created_when_its_originals_stay_the_same(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "internal")
+    polled = []
+    while_jobs_run(server, lambda: polled.append(1))
+    publish_as_new(dialog)
+    assert polled and len(applies(server)) == 2
+    assert applies(server)[1]["maps"][0]["visibility"] == "internal"
+
+
+@pytest.mark.parametrize("answers", [True, False])
+@pytest.mark.parametrize("when", ["before the datasets", "before the map"])
+def test_a_cancel_stops_the_reads_of_the_other_originals(make_dialog, when, answers):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("internal", []), "internal", names=("parks", "lakes", "trails")
+    )
+    read = []
+
+    def during():
+        answer = type(server).__call__
+
+        def cancel_first(self, request, timeout=0):
+            path = urlparse(request.full_url).path
+            if path.startswith(("/api/datasets/id-", TOWN)):
+                read.append(path)
+                dialog._publish_task.cancel()
+                if not answers:
+                    raise URLError("aborted")
+            return answer(self, request, timeout)
+
+        server.__class__ = type(
+            "Cancelling", (type(server),), {"__call__": cancel_first}
+        )
+        server.on_upload = None
+
+    if when == "before the map":
+        while_jobs_run(server, during)
+    publish_as_new(
+        dialog, uploading(server, during) if when == "before the datasets" else None
+    )
+    assert len(read) == 1
+    assert len(applies(server)) == (when == "before the map")
+    assert "was cancelled" in dialog.status.text()
+
+
+def test_cancelling_during_the_check_before_the_map_is_a_cancel(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
+
+    def during():
+        fail_detail(server, TOWN, 404)
+        refuse = type(server).__call__
+
+        def cancel_first(self, request, timeout=0):
+            if urlparse(request.full_url).path == TOWN:
+                dialog._publish_task.cancel()
+            return refuse(self, request, timeout)
+
+        server.__class__ = type(
+            "Cancelling", (type(server),), {"__call__": cancel_first}
+        )
+
+    while_jobs_run(server, during)
+    publish_as_new(dialog)
+    assert len(applies(server)) == 1
+    assert "was cancelled while GeoLens wrote the data" in dialog.status.text()
+
+
+@pytest.mark.parametrize("when", ["warning open", "uploading"])
+@pytest.mark.parametrize("other_narrowed", [False, True])
+def test_an_original_that_opens_up_does_not_stop_the_other_copies(
+    make_dialog, other_narrowed, when
+):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("private", []), "internal", names=("parks", "lakes", "trails")
+    )
+    server.details["id-trails-key"] = {"visibility": "internal", "groups": []}
+
+    def widened():
+        server.details["id-lakes-key"] = {"visibility": "public", "groups": []}
+        if other_narrowed:
+            server.details["id-trails-key"] = {"visibility": "private", "groups": []}
+
+    info = publish_as_new(
+        dialog, uploading(server, widened) if when == "uploading" else widened
+    )
+    assert sorted(info.widened) == ["lakes", "parks"]
+    assert bool(applies(server)) != other_narrowed
+
+
+@pytest.mark.parametrize("now", ["private", "internal"])
+def test_a_copy_is_sent_when_its_original_stays_the_same(make_dialog, now):
+    dialog, server, _ = as_new_dialog(make_dialog, (now, []), "internal")
+    reads = []
+    info = publish_as_new(dialog, uploading(server, lambda: reads.append(1)))
+    assert info.widened == (("parks",) if now == "private" else ())
+    assert reads and applies(server)[0]["datasets"][0]["visibility"] == "internal"
+
+
+def test_an_unread_original_stops_only_a_copy_that_opens_wider(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
+    publish_as_new(dialog, uploading(server, lambda: fail_detail(server, PARKS, 503)))
+    assert applies(server)
+
+
+def test_an_original_deleted_before_analyze_does_not_stop_a_copy(make_dialog):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("private", []), "internal", names=("parks", "lakes")
+    )
+    fail_detail(server, PARKS, 404)
+    assert publish_as_new(dialog).widened == ("lakes",)
+    assert applies(server)
+
+
+@pytest.mark.parametrize("change", ["narrowed", 503])
+def test_a_republish_is_sent_when_its_item_changes_during_the_uploads(
+    make_dialog, change
+):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "internal")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+
+    def during():
+        if change == "narrowed":
+            server.details["id-parks-key"] = {"visibility": "restricted", "groups": []}
+        else:
+            fail_detail(server, PARKS, change)
+
+    server.on_upload = during
+    publish(dialog)
+    assert applies(server)[0]["datasets"][0]["key"] == "parks-key"
+
+
+def test_a_level_changed_while_the_thumbnail_is_drawn_stops_the_copy(
+    make_dialog, monkeypatch
+):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "internal")
+    combo = dialog.sharing_combo
+
+    def render(_settings, done):
+        combo.setCurrentIndex(combo.findData("public"))
+        done()
+
+    monkeypatch.setattr(publish_module.thumbnail, "render", render)
+    publish_as_new(dialog)
+    assert not applies(server) and not dialog.jobs.runs
+    assert "Who can open the new copies changed" in dialog.messages[0].message
+
+
+def test_continue_ignores_what_a_copy_would_open(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+    publish(dialog)
+    assert applies(server)[0]["datasets"][0]["key"] == "parks-key"
+
+
+def test_the_overwrite_warning_ties_the_wider_copies_to_publish_as_new(qgis_app):
+    names = [f"layer <b>{n}</b>" for n in range(8)]
+    info = publish_module.compare.Overwrite(
+        map_name="Parks", widened=tuple(names), audience="everyone"
+    )
+    dialog = publish_module.OverwriteDialog(info, "GeoLens")
+    text = dialog.widened.text()
+    assert dialog.widened.isVisibleTo(dialog)
+    assert dialog.widened.textFormat() == Qt.TextFormat.PlainText
+    assert "With Publish as new" in text and "open to: everyone." in text
+    assert [n for n in names if n in text] == names[:5]
+    assert "Other items: 3" in text
+    assert dialog.new_button.accessibleDescription() == text
+
+    info.widened = tuple(names[:5])
+    assert "Other items" not in publish_module.widened_text(info)
+    info.widened = ()
+    dialog = publish_module.OverwriteDialog(info, "GeoLens")
+    assert not dialog.widened.isVisibleTo(dialog)
+    assert not dialog.new_button.accessibleDescription()
+    assert "more people" not in dialog.summary.text()
+
+
+def test_analyze_says_when_every_layer_is_hidden_and_unticked(make_dialog):
+    hide(point_layer("parks"))
+    dialog, server = make_dialog()
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if m.code == "A036"]
+    assert "no layer is ticked" in row.message
+    assert not server.uploads

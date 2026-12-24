@@ -220,12 +220,19 @@ def test_a_geometry_edit_sends_only_the_geometry(loaded):
 
 @pytest.mark.parametrize("saved_first", [False, True])
 def test_a_map_render_during_a_commit_never_reverts_the_edit(
-    loaded, qgis_iface, saved_first
+    loaded, qgis_iface, saved_first, monkeypatch
 ):
     # A render that opens the file while the edits are committed, by the sync
     # or by saving them first, can leave the layer reading the old features.
     # It takes QGIS's default parallel rendering and happens in a fraction of
     # attempts, so the sync is repeated.
+    reads = []
+
+    def observe(read):
+        reads.append({gid: feature for _, gid, feature in read})
+        return read
+
+    _read_as(monkeypatch, observe)
     canvas = qgis_iface.mapCanvas()
     parallel = canvas.isParallelRenderingEnabled()
     canvas.setParallelRenderingEnabled(True)
@@ -243,10 +250,34 @@ def test_a_map_render_during_a_commit_never_reverts_the_edit(
                 QCoreApplication.processEvents()
             if saved_first:
                 assert layer.commitChanges()
+            reads.clear()
+            before = _shown(dock)
             dock.sync_active_layer()
             settle(dock)
-            assert len(server.writes) == 1, (attempt, server.writes)
+            stale = _new(dock, before, STALE)
+            if stale:
+                # Sync stops rendering before its own commit. A separate
+                # save can race the render and require a manual retry.
+                assert saved_first, attempt
+                assert server.writes == [], attempt
+            else:
+                assert len(server.writes) == 1, (attempt, server.writes)
             canvas.waitWhileRendering()
+            if stale:
+                dock.sync_active_layer()
+                settle(dock)
+                assert reads[0] != reads[-1], attempt
+            assert server.writes == [
+                (
+                    "PATCH",
+                    "/api/datasets/roads/features/2",
+                    {"table_id": [TABLE_ID]},
+                    {
+                        "properties": {"name": "D"},
+                        "geometry": {"type": "Point", "coordinates": [5, 6]},
+                    },
+                )
+            ], attempt
             dock.sync_active_layer()
             settle(dock)
             assert len(server.writes) == 1, (attempt, server.writes)
@@ -299,25 +330,35 @@ def test_a_read_older_than_the_file_sends_no_update(loaded, monkeypatch):
     assert _new(dock, shown, STALE)
 
 
-def test_a_read_that_misses_an_edit_says_so(loaded, monkeypatch):
+@pytest.mark.parametrize("saved_first", [False, True])
+def test_a_read_that_misses_an_edit_warns_and_a_retry_sends_it_once(
+    loaded, monkeypatch, saved_first
+):
     dock, layer = loaded(server := _Server())
     shown = _shown(dock)
     _rename(layer, 2, "D")
-    _read_as(
-        monkeypatch,
-        lambda read: [
-            (
-                (fid, gid, {**f, "properties": {**f["properties"], "name": "C"}})
-                if gid == 2
-                else (fid, gid, f)
-            )
-            for fid, gid, f in read
-        ],
-    )
+    if saved_first:
+        assert layer.commitChanges()
+    with monkeypatch.context() as stale:
+        _read_gid_as(stale, 2, _with("name", "C"))
+        dock.sync_active_layer()
+        settle(dock)
+        assert server.writes == []
+        assert _new(dock, shown, STALE)
+
     dock.sync_active_layer()
     settle(dock)
-    assert server.writes == []
-    assert _new(dock, shown, STALE)
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/2",
+            {"table_id": [TABLE_ID]},
+            {"properties": {"name": "D"}},
+        )
+    ]
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
 
 
 def test_a_read_missing_a_saved_feature_deletes_nothing(loaded, monkeypatch):

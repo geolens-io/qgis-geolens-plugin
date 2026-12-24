@@ -25,15 +25,17 @@ def enum_name(value: Any) -> str:
     return getattr(value, "name", None) or str(value)
 
 
-def to_pixels(value: float, unit: Any, losses: LossLog, where: str) -> float:
+def to_pixels(
+    value: float, unit: Any, losses: LossLog, where: str, kind: str = "symbol_style"
+) -> float:
     """Convert a length to pixels at 96 DPI.
 
     Map units, percentages and anything else with no fixed pixel size keep
-    their number as if it were pixels, and say so.
+    their number as if it were pixels, and say so with a loss of `kind`.
     """
     factor = _UNIT_TO_PIXELS.get(enum_name(unit))
     if factor is None:
-        losses.add("symbol_style", where, f"{enum_name(unit)} kept as pixels")
+        losses.add(kind, where, f"{enum_name(unit)} kept as pixels")
         factor = 1.0
     return round(value * factor, 2)
 

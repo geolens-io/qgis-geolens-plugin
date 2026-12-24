@@ -23,6 +23,8 @@ from qgis.core import (
     QgsVectorLayerFeatureSource,
 )
 
+from .style.units import enum_name
+
 VECTOR = "vector"
 TABLE = "table"
 RASTER = "raster"
@@ -46,6 +48,10 @@ class Issue:
     layer_id: str
     layer_name: str
     message: str
+    # The loss kind of a layer the map leaves out, and a detail for it.
+    loss_kind: str = ""
+    loss_detail: str = ""
+    has_sidecars: bool = False
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,8 @@ def _classify(layer, selected_only: bool, issues: list[Issue]) -> PlannedLayer |
                 layer_id,
                 name,
                 "This layer's data source is unavailable, so it will be skipped.",
+                "unsupported_layer",
+                "its data source is unavailable",
             )
         )
         return None
@@ -194,10 +202,15 @@ def _classify(layer, selected_only: bool, issues: list[Issue]) -> PlannedLayer |
         layer_type == Qgis.LayerType.Raster
         and layer.providerType() not in _SERVICE_RASTER_PROVIDERS
     ):
-        if _geotiff_path(layer) is None:
-            issues.append(_unsupported_raster(layer_id, name))
+        source = _geotiff_path(layer)
+        if isinstance(source, Issue):
+            issues.append(source)
             return None
         return PlannedLayer(layer, RASTER)
+    external = layer_type == Qgis.LayerType.VectorTile or (
+        layer_type == Qgis.LayerType.Raster
+        and layer.providerType() in _SERVICE_RASTER_PROVIDERS
+    )
     issues.append(
         Issue(
             "A030",
@@ -205,19 +218,32 @@ def _classify(layer, selected_only: bool, issues: list[Issue]) -> PlannedLayer |
             layer_id,
             name,
             "This layer type can't be published and will be skipped.",
+            "external_layer" if external else "unsupported_layer",
+            (
+                f"tiles or a service ({layer.providerType()}) GeoLens doesn't host"
+                if external
+                else f"a {enum_name(layer_type).lower()} layer"
+            ),
         )
     )
     return None
 
 
-def _unsupported_raster(layer_id: str, name: str) -> Issue:
+def _unsupported_raster(layer, *, has_sidecars: bool = False) -> Issue:
     return Issue(
         "A030",
         "warning",
-        layer_id,
-        name,
-        "This raster format can't be published yet, so it will be "
-        "skipped. Convert it to a GeoTIFF to publish it.",
+        layer.id(),
+        layer.name(),
+        (
+            "This GeoTIFF has sidecar files."
+            if has_sidecars
+            else "This raster format can't be published yet, so it will be "
+            "skipped. Convert it to a GeoTIFF to publish it."
+        ),
+        "unsupported_layer",
+        "only GeoTIFF rasters are published",
+        has_sidecars=has_sidecars,
     )
 
 
@@ -281,13 +307,36 @@ class _Job:
     fids: list[int] | None = None
 
 
-def _snapshot(planned: PlannedLayer) -> _Job | None:
-    """Copy what the worker needs, or None for a raster that no longer qualifies."""
+def joined_layers(layer) -> dict[str, object]:
+    """The layers `layer` gets fields from through joins, by id. A joined
+    layer's own joins count too, since their fields come along."""
+    found: dict[str, object] = {}
+
+    def visit(source, index):
+        fields = source.fields()
+        if fields.fieldOrigin(index) != Qgis.FieldOrigin.Join:
+            return
+        join, joined_index = source.joinBuffer().joinForFieldIndex(index, fields)
+        joined = join.joinLayer() if join is not None else None
+        if joined is not None:
+            found[joined.id()] = joined
+            visit(joined, joined_index)
+
+    for index in range(layer.fields().count()):
+        visit(layer, index)
+    return found
+
+
+def _snapshot(planned: PlannedLayer) -> _Job | Issue:
+    """Copy what the worker needs, or report why a raster no longer qualifies."""
     layer = planned.layer
     job = _Job(layer.id(), layer.name(), planned.kind)
     if planned.kind == RASTER:
-        job.existing_geotiff = _geotiff_path(layer)
-        return job if job.existing_geotiff else None
+        source = _geotiff_path(layer)
+        if isinstance(source, Issue):
+            return source
+        job.existing_geotiff = source
+        return job
     job.source = QgsVectorLayerFeatureSource(layer)
     job.fields, job.wkb_type, job.crs = layer.fields(), layer.wkbType(), layer.crs()
     if planned.selected_only:
@@ -351,7 +400,7 @@ def _feature_count(path: Path) -> int | None:
         return None
 
 
-def _geotiff_path(layer) -> Path | None:
+def _geotiff_path(layer) -> Path | Issue:
     """The layer's own GeoTIFF, when that file alone describes the raster.
 
     GDAL lists every file a dataset depends on, so a TIFF that also needs a
@@ -362,18 +411,20 @@ def _geotiff_path(layer) -> Path | None:
     from osgeo import gdal
 
     if layer.providerType() != "gdal":
-        return None
+        return _unsupported_raster(layer)
     path = Path(layer.source().split("|", 1)[0])
     if path.suffix.lower() not in _GEOTIFF_SUFFIXES or not path.is_file():
-        return None
+        return _unsupported_raster(layer)
     if layer.crs() != layer.dataProvider().crs():
-        return None
+        return _unsupported_raster(layer)
     dataset = gdal.Open(str(path))
     if dataset is None:
-        return None
+        return _unsupported_raster(layer)
     files = dataset.GetFileList()
     dataset = None
-    return path if len(files) == 1 else None
+    if len(files) != 1:
+        return _unsupported_raster(layer, has_sidecars=len(files) > 1)
+    return path
 
 
 class ExportTask(QgsTask):
@@ -402,14 +453,14 @@ class ExportTask(QgsTask):
             references=list(plan.references), issues=list(plan.issues)
         )
         self.error = ""
-        snapshots = [(planned, _snapshot(planned)) for planned in plan.to_export]
-        self._jobs = [job for _, job in snapshots if job]
+        self._jobs = []
         # The source can change between planning and here.
-        self.result.issues.extend(
-            _unsupported_raster(planned.layer.id(), planned.layer.name())
-            for planned, job in snapshots
-            if job is None
-        )
+        for planned in plan.to_export:
+            snapshot = _snapshot(planned)
+            if isinstance(snapshot, Issue):
+                self.result.issues.append(snapshot)
+            else:
+                self._jobs.append(snapshot)
         self.setDependentLayers([planned.layer for planned in plan.to_export])
 
     def run(self) -> bool:

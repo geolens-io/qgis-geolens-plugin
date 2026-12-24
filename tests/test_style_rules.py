@@ -678,3 +678,12 @@ def test_the_rules_geolens_legends_word(condition, worded):
     from geolens_qgis.publish.style.renderers import _legend_words
 
     assert _legend_words(condition) is worded
+
+
+def test_labels_inherit_the_shared_rule_zooms():
+    from test_style_labels import labelled, settings
+
+    layer = rule_layer(lambda root: rule(root, "", RED, scales=(100000, 5000)))
+    entry, _ = convert(labelled(layer, settings(field="kind")))
+    config = entry["label_config"]
+    assert (config["minZoom"], config["maxZoom"]) == (11.5, 15.9)

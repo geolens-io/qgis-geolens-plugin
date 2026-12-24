@@ -13,6 +13,9 @@ from .client import GeoLensError
 from .i18n import tr
 
 KEYWORD_VOCABULARY = "GeoLens"
+# Set on a tile layer while it gets a new token. QGIS then reports a style
+# change, though the style stays the same.
+RENEWING = "geolens_renewing"
 
 
 def _text(value) -> str:
