@@ -165,6 +165,10 @@ class ResultCard(QWidget):
         label = QLabel(shown)
         label.setWordWrap(True)
         label.setOpenExternalLinks(True)
+        label.setAccessibleName(f"{name}: {text}" if text else name)
+        if link:
+            # Tab reaches the link, and Enter opens it.
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         return label
 
     def _link_row(self, form, caption, value, openable):

@@ -17,7 +17,7 @@ from qgis.core import QgsProject, QgsRasterLayer, QgsVectorTileLayer  # noqa: E4
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
-from qgis.PyQt.QtWidgets import QLabel, QPushButton  # noqa: E402
+from qgis.PyQt.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 from test_export import add_no_data, save_statistics  # noqa: E402
 from test_manifest_map import OSM, POSITRON, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
@@ -1156,6 +1156,33 @@ def test_the_result_card_shows_server_text_as_plain_text(qgis_app):
     assert shown["<img src=x> failed"] == Qt.TextFormat.PlainText
     assert shown[widget.audience_label.text()] == Qt.TextFormat.PlainText
     assert "<b>staff</b>" in widget.audience_label.text()
+
+
+def test_the_dataset_links_are_reached_with_the_keyboard(real_qgis, qgis_iface):
+    from geolens_qgis.dialogs.result_card import Card, ResultCard
+
+    page = f"{SERVER}/datasets/1"
+    card = Card(
+        server="work",
+        title="Parks",
+        link=VIEWER,
+        datasets=[("<parks>", page, "published", ""), ("lakes", None, "failed", "")],
+        removed=[("trails", page)],
+    )
+    widget = ResultCard(card)
+    widget.show()
+    widget.activateWindow()
+    reached = []
+    widget.link_edit.setFocus()
+    QApplication.processEvents()
+    for _ in range(5):
+        assert QApplication.focusWidget() is not None
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+        reached.append(QApplication.focusWidget())
+    labels = {w.accessibleName() for w in reached if isinstance(w, QLabel)}
+    # A dataset without a page has nothing to open.
+    assert labels == {"<parks>: published", "trails"}
+    widget.deleteLater()
 
 
 def test_the_dock_client_has_its_own_transport():
