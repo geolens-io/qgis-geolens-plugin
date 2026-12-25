@@ -81,7 +81,7 @@ Before a publish replaces anything, a warning names the items. **Compare** lists
 - Vector styles: single symbol, categorized, graduated, rule-based, heatmap, point cluster and 2.5D. Any other renderer is published as a single symbol.
 - Labels that show one field, with their font size, colour, halo and scale range. Expression, rule-based and heatmap labels aren't published. Labels use GeoLens's own font. Analyze says so for a layer whose font isn't the default one.
 - Layer order, visibility and opacity. Each top-level group becomes a folder, and groups inside it are folded into that folder.
-- GeoTIFF rasters whose data is all in one file, drawn in GeoLens's default raster style. Other raster formats, and GeoTIFFs with sidecar files, are skipped.
+- GeoTIFF rasters whose data is all in one file, drawn in GeoLens's default raster style. Statistics that QGIS saves beside a GeoTIFF (`.aux.xml`) and external overviews (`.ovr`) aren't needed and aren't uploaded. A GeoTIFF with any other sidecar file is skipped, and so is one whose `.aux.xml` holds anything else, such as a CRS or a no-data value. Other raster formats are skipped too.
 - The basemap, when the server offers the same one. Other tile and web service layers are skipped.
 
 Analyze lists each layer it skips and the style settings it knows GeoLens can't keep. Check the published map for smaller differences.

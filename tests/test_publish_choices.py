@@ -94,7 +94,9 @@ def left_out(kind, tmp_path):
         path = tmp_path / f"{UNSHARED}.tif"
         layer = geotiff(path)
         if kind == "skipped raster":
-            path.with_name(path.name + ".aux.xml").write_text("<PAMDataset/>")
+            path.with_name(path.name + ".aux.xml").write_text(
+                "<PAMDataset><SRS>EPSG:3857</SRS></PAMDataset>"
+            )
         project.addMapLayer(layer)
         return layer
     if kind == "tiles":

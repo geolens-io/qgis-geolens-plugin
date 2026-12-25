@@ -18,6 +18,7 @@ from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from qgis.PyQt.QtWidgets import QLabel  # noqa: E402
+from test_export import add_no_data, save_statistics  # noqa: E402
 from test_manifest_map import OSM, POSITRON, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     GROUP,
@@ -2319,13 +2320,11 @@ def published_two_layer_map(make_dialog):
     return dialog, server
 
 
-@pytest.mark.parametrize("mode", ["map", "layer"])
-@pytest.mark.parametrize("after_planning", [False, True])
-def test_sidecar_after_analyze_requires_a_new_check(
-    make_dialog, tmp_path, monkeypatch, mode, after_planning
+def publish_after_a_side_file(
+    make_dialog, tmp_path, monkeypatch, mode, after_planning, add
 ):
-    from osgeo import gdal
-
+    """Analyze a vector layer and a GeoTIFF, then publish them with `add` run
+    just before Publish plans its export, or just after."""
     point_layer("parks")
     path = tmp_path / "terrain.tif"
     QgsProject.instance().addMapLayer(geotiff(path))
@@ -2333,13 +2332,6 @@ def test_sidecar_after_analyze_requires_a_new_check(
     dialog.sharing_combo.setCurrentIndex(0)
     run_analyze(dialog)
     assert len(server.manifests[-1]["datasets"]) == 2
-    uploads = list(server.uploads)
-
-    def add_sidecar():
-        dataset = gdal.Open(str(path))
-        dataset.GetRasterBand(1).ComputeStatistics(False)
-        dataset = None
-        assert path.with_suffix(".tif.aux.xml").is_file()
 
     if after_planning:
         plan_export = publish_module.plan_export
@@ -2347,18 +2339,29 @@ def test_sidecar_after_analyze_requires_a_new_check(
         def plan_then_change(*args):
             plan = plan_export(*args)
             assert len(plan.to_export) == 2
-            add_sidecar()
+            add(path)
             return plan
 
         with monkeypatch.context() as patch:
             patch.setattr(publish_module, "plan_export", plan_then_change)
             publish(dialog)
     else:
-        add_sidecar()
+        add(path)
         publish(dialog)
+    return dialog, server
 
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize("after_planning", [False, True])
+def test_sidecar_after_analyze_requires_a_new_check(
+    make_dialog, tmp_path, monkeypatch, mode, after_planning
+):
+    dialog, server = publish_after_a_side_file(
+        make_dialog, tmp_path, monkeypatch, mode, after_planning, add_no_data
+    )
     assert applies(server) == []
-    assert server.uploads == uploads
+    # Analyze uploaded both layers to check them, and Publish nothing.
+    assert server.uploads == ["job-1", "job-2"]
     assert not dialog.jobs.runs
     assert not dialog.publish_allowed()
     assert dialog.tabs.currentWidget() is dialog.messages_tab
@@ -2373,6 +2376,19 @@ def test_sidecar_after_analyze_requires_a_new_check(
     assert any(m.code == "A030" for m in dialog.messages)
     publish(dialog)
     assert [d["title"] for d in applies(server)[0]["datasets"]] == ["parks"]
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize("after_planning", [False, True])
+def test_statistics_saved_after_analyze_need_no_new_check(
+    make_dialog, tmp_path, monkeypatch, mode, after_planning
+):
+    dialog, server = publish_after_a_side_file(
+        make_dialog, tmp_path, monkeypatch, mode, after_planning, save_statistics
+    )
+    titles = [d["title"] for d in applies(server)[0]["datasets"]]
+    assert sorted(titles) == ["parks", "terrain"]
+    assert not any(m.code in ("A030", "A099") for m in dialog.messages)
 
 
 def test_unchecking_a_layer_after_continue_publishes_nothing(make_dialog):

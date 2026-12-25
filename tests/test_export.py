@@ -337,25 +337,94 @@ def skipped_with_a030(layer):
     return plan.issues
 
 
-@pytest.mark.parametrize("after_planning", [False, True])
-def test_a_geotiff_with_a_pam_sidecar_is_skipped(tmp_path, after_planning):
+def save_statistics(path):
+    """Have QGIS save its statistics and a histogram beside the file, as it does
+    when it draws a raster."""
+    layer = QgsRasterLayer(str(path), "drawn")
+    layer.dataProvider().bandStatistics(1)
+    layer.dataProvider().histogram(1)
+    # QGIS writes the file when it closes the raster.
+    del layer
+    text = pam_path(path).read_text()
+    assert "STATISTICS_MEAN" in text and "<HistCounts>" in text
+
+
+def pam_path(path):
+    return path.with_name(path.name + ".aux.xml")
+
+
+def add_overviews(path):
     from osgeo import gdal
 
-    layer = geotiff(tmp_path / "dem.tif")
-    if after_planning:
-        plan = plan_export([layer], SERVER)
-        assert len(plan.to_export) == 1
-    dataset = gdal.Open(str(tmp_path / "dem.tif"))
-    dataset.GetRasterBand(1).ComputeStatistics(False)
+    dataset = gdal.Open(str(path))
+    dataset.BuildOverviews("NEAREST", [2])
     dataset = None
-    assert (tmp_path / "dem.tif.aux.xml").exists()
+    assert path.with_name(path.name + ".ovr").exists()
+
+
+def add_no_data(path):
+    from osgeo import gdal
+
+    dataset = gdal.Open(str(path))
+    dataset.GetRasterBand(1).SetNoDataValue(7)
+    dataset = None
+    assert "NoDataValue" in pam_path(path).read_text()
+
+
+def side_file_issues(path, tmp_path, add, after_planning):
+    """What a publish reports when `add` runs before or after planning, and the
+    paths it exports."""
+    layer = geotiff(path)
+    if not after_planning:
+        add(path)
+    plan = plan_export([layer], SERVER)
     if after_planning:
-        task = ExportTask(plan, tmp_path, QgsCoordinateTransformContext())
-        assert task.run(), task.error
-        assert task.result.exported == []
-        issues = task.result.issues
-    else:
-        issues = skipped_with_a030(layer)
+        assert len(plan.to_export) == 1
+        add(path)
+    task = ExportTask(plan, tmp_path, QgsCoordinateTransformContext())
+    assert task.run(), task.error
+    return task.result.issues, [exported.path for exported in task.result.exported]
+
+
+@pytest.mark.parametrize("after_planning", [False, True])
+@pytest.mark.parametrize("add", [save_statistics, add_overviews])
+def test_statistics_and_overviews_beside_a_geotiff_do_not_stop_it(
+    tmp_path, add, after_planning
+):
+    path = tmp_path / "DEM.TIF"
+    assert side_file_issues(path, tmp_path, add, after_planning) == ([], [path])
+
+
+def test_statistics_saved_in_the_profile_do_not_stop_a_geotiff(tmp_path, monkeypatch):
+    # QGIS saves them there when it can't write to the raster's folder.
+    from osgeo import gdal
+
+    path = tmp_path / "dem.tif"
+    layer = geotiff(path)
+    save_statistics(path)
+    profile = tmp_path / "gdal_pam"
+    profile.mkdir()
+    proxy = pam_path(path).rename(profile / "000000__data_dem.tif.aux.xml")
+
+    class Dataset:
+        def GetFileList(self):
+            return [str(path), f"{profile}//{proxy.name}"]
+
+    monkeypatch.setattr(gdal, "Open", lambda name: Dataset())
+    assert len(plan_export([layer], SERVER).to_export) == 1
+    proxy.write_text("<PAMDataset><SRS>EPSG:3857</SRS></PAMDataset>")
+    assert plan_export([layer], SERVER).to_export == []
+
+
+@pytest.mark.parametrize("after_planning", [False, True])
+def test_a_geotiff_with_a_side_file_that_matters_is_skipped(tmp_path, after_planning):
+    def add(path):
+        save_statistics(path)
+        add_no_data(path)
+
+    path = tmp_path / "dem.tif"
+    issues, exported = side_file_issues(path, tmp_path, add, after_planning)
+    assert exported == []
     (issue,) = issues
     assert issue.loss_kind == "unsupported_layer"
     assert issue.loss_detail == "only GeoTIFF rasters are published"
@@ -363,6 +432,110 @@ def test_a_geotiff_with_a_pam_sidecar_is_skipped(tmp_path, after_planning):
     assert (row.code, row.severity, row.layer) == ("A030", "warning", "dem")
     assert row.message == "This GeoTIFF will be skipped because it has sidecar files."
     assert row.fix == "Export a self-contained GeoTIFF and use that copy"
+
+
+def _change_srs(dataset, band):
+    from osgeo import osr
+
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(3857)
+    dataset.SetProjection(srs.ExportToWkt())
+
+
+def _change_gcps(dataset, band):
+    from osgeo import gdal
+
+    points = [gdal.GCP(x, y, 0, x, y) for x, y in ((0, 0), (8, 0), (0, 8))]
+    dataset.SetGCPs(points, dataset.GetProjection())
+
+
+def _change_colours(dataset, band):
+    from osgeo import gdal
+
+    table = gdal.ColorTable()
+    table.SetColorEntry(7, (255, 0, 0, 255))
+    band.SetColorTable(table)
+
+
+@pytest.mark.parametrize(
+    "change, element",
+    [
+        (_change_srs, "SRS"),
+        (_change_gcps, "GCPList"),
+        (_change_colours, "ColorTable"),
+        (lambda d, b: d.SetGeoTransform((5, 1, 0, 8, 0, -1)), "GeoTransform"),
+        (lambda d, b: d.SetMetadataItem("DATE", "2020-01-01"), "Metadata"),
+        (lambda d, b: b.SetMetadataItem("DATE", "2020-01-01"), "Metadata"),
+        (lambda d, b: b.SetScale(0.1), "Scale"),
+        (lambda d, b: b.SetOffset(5), "Offset"),
+        (lambda d, b: b.SetUnitType("ft"), "UnitType"),
+        (lambda d, b: b.SetDescription("height"), "Description"),
+        (lambda d, b: b.SetCategoryNames(["sea", "land"]), "CategoryNames"),
+    ],
+)
+def test_a_pam_file_that_changes_the_raster_stops_it(tmp_path, change, element):
+    from osgeo import gdal
+
+    path = tmp_path / "dem.tif"
+    layer = geotiff(path)
+    save_statistics(path)
+    dataset = gdal.Open(str(path))
+    change(dataset, dataset.GetRasterBand(1))
+    dataset = None
+    assert f"<{element}" in pam_path(path).read_text()
+    skipped_with_a030(layer)
+
+
+STATISTICS = '<PAMRasterBand band="1"><Metadata>{}</Metadata></PAMRasterBand>'
+MEAN = '<MDI key="STATISTICS_MEAN">7</MDI>'
+
+
+@pytest.mark.parametrize(
+    "text, published",
+    [
+        (f"<PAMDataset>{STATISTICS.format(MEAN)}</PAMDataset>", True),
+        ("<PAMDataset><FromTheFuture/></PAMDataset>", False),
+        (
+            f"<PAMDataset>{STATISTICS.format(MEAN)}</PAMDataset>".replace(
+                "<Metadata>", '<Metadata domain="Esri">'
+            ),
+            False,
+        ),
+        (f"<PAMDataset><Metadata>{MEAN}</Metadata></PAMDataset>", False),
+        (
+            '<!DOCTYPE PAMDataset [<!ENTITY m "7">]>'
+            f"<PAMDataset>{STATISTICS.format(MEAN)}</PAMDataset>",
+            False,
+        ),
+        (f"<PAMDataset>{STATISTICS.format(MEAN)}", False),
+        (
+            f"<PAMDataset>{STATISTICS.format(MEAN)}</PAMDataset>"
+            + " " * (16 * 1024 * 1024),
+            False,
+        ),
+    ],
+    ids=["mean", "unknown", "domain", "dataset", "doctype", "cut off", "too large"],
+)
+def test_only_a_well_formed_statistics_file_is_ignored(tmp_path, text, published):
+    path = tmp_path / "dem.tif"
+    layer = geotiff(path)
+    pam_path(path).write_text(text)
+    if published:
+        assert len(plan_export([layer], SERVER).to_export) == 1
+    else:
+        skipped_with_a030(layer)
+
+
+def test_a_geotiff_with_an_external_mask_is_skipped(tmp_path):
+    from osgeo import gdal
+
+    layer = geotiff(tmp_path / "dem.tif")
+    dataset = gdal.Open(str(tmp_path / "dem.tif"))
+    with gdal.config_option("GDAL_TIFF_INTERNAL_MASK", "NO"):
+        dataset.CreateMaskBand(gdal.GMF_PER_DATASET)
+    dataset = None
+    assert (tmp_path / "dem.tif.msk").exists()
+    skipped_with_a030(layer)
 
 
 def test_a_geotiff_georeferenced_by_a_world_file_is_skipped(tmp_path):

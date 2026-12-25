@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import urlparse
+from xml.parsers import expat
 
 from qgis.core import (
     Qgis,
@@ -32,6 +33,30 @@ RASTER = "raster"
 # Raster providers that draw pre-rendered tiles, which are not source data.
 _SERVICE_RASTER_PROVIDERS = {"wms", "wmts", "arcgismapserver"}
 _GEOTIFF_SUFFIXES = {".tif", ".tiff"}
+# What a PAM file (.aux.xml) may hold when it has only the statistics and
+# histograms QGIS saves while it draws a raster: each element by its path, with
+# the attributes it may carry.
+_PAM_STATISTICS = {
+    "PAMDataset": set(),
+    "PAMDataset/PAMRasterBand": {"band"},
+    "PAMDataset/PAMRasterBand/Metadata": set(),
+    "PAMDataset/PAMRasterBand/Metadata/MDI": {"key"},
+    "PAMDataset/PAMRasterBand/Histograms": set(),
+    "PAMDataset/PAMRasterBand/Histograms/HistItem": set(),
+    **{
+        f"PAMDataset/PAMRasterBand/Histograms/HistItem/{name}": set()
+        for name in (
+            "HistMin",
+            "HistMax",
+            "BucketCount",
+            "IncludeOutOfRange",
+            "Approximate",
+            "HistCounts",
+        )
+    },
+}
+# A histogram of 16 bit data can have hundreds of thousands of buckets.
+_MAX_PAM_BYTES = 16 * 1024 * 1024
 # Leaves room for the extension and a uniqueness counter in a 255 byte name.
 _MAX_STEM_BYTES = 200
 _UNSAFE_FILE_CHARS = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]')
@@ -400,11 +425,54 @@ def _feature_count(path: Path) -> int | None:
         return None
 
 
+def _holds_only_statistics(pam: Path) -> bool:
+    """Whether a PAM file has nothing but statistics and histograms.
+
+    Anything not listed in `_PAM_STATISTICS`, a document type declaration, and
+    a file that is too large or can't be read all count as something else.
+    """
+    parents: list[str] = []
+
+    def refuse(*_):
+        raise ValueError("not a statistics file")
+
+    def start(tag, attributes):
+        parents.append(tag)
+        allowed = _PAM_STATISTICS.get("/".join(parents))
+        if allowed is None or not attributes.keys() <= allowed:
+            refuse()
+        if tag == "MDI" and not attributes.get("key", "").startswith("STATISTICS_"):
+            refuse()
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _tag: parents.pop()
+    try:
+        with pam.open("rb") as stream:
+            data = stream.read(_MAX_PAM_BYTES + 1)
+        if len(data) > _MAX_PAM_BYTES:
+            return False
+        parser.Parse(data, True)
+    except (OSError, ValueError, LookupError, expat.ExpatError):
+        return False
+    return True
+
+
+def _is_spare(extra: Path, geotiff: Path) -> bool:
+    """Whether the upload loses nothing without `extra`: GeoLens builds its own
+    overviews and computes its own statistics."""
+    name = extra.name.lower()
+    if name == f"{geotiff.name}.ovr".lower():
+        return True
+    return name.endswith(".aux.xml") and _holds_only_statistics(extra)
+
+
 def _geotiff_path(layer) -> Path | Issue:
     """The layer's own GeoTIFF, when that file alone describes the raster.
 
     GDAL lists every file a dataset depends on, so a TIFF that also needs a
-    world file, PAM or other sidecar can't be uploaded bare. Neither can one
+    world file, mask or other sidecar can't be uploaded bare. Neither can one
     whose layer CRS was overridden in QGIS, since the file would still carry
     the old projection.
     """
@@ -420,10 +488,12 @@ def _geotiff_path(layer) -> Path | Issue:
     dataset = gdal.Open(str(path))
     if dataset is None:
         return _unsupported_raster(layer)
-    files = dataset.GetFileList()
+    files = [Path(name) for name in dataset.GetFileList() or ()]
     dataset = None
-    if len(files) != 1:
-        return _unsupported_raster(layer, has_sidecars=len(files) > 1)
+    if path not in files:
+        return _unsupported_raster(layer)
+    if not all(_is_spare(extra, path) for extra in files if extra != path):
+        return _unsupported_raster(layer, has_sidecars=True)
     return path
 
 
