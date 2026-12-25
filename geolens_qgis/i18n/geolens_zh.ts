@@ -24,6 +24,10 @@
         <translation>继续(&amp;C)</translation>
     </message>
     <message>
+        <source>&amp;Description:</source>
+        <translation>描述(&amp;D)：</translation>
+    </message>
+    <message>
         <source>&amp;Groups:</source>
         <translation>组(&amp;G)：</translation>
     </message>
@@ -408,8 +412,8 @@
         <translation>在“设置 &gt; API 密钥”中创建具有发布范围的密钥</translation>
     </message>
     <message>
-        <source>Data replaced</source>
-        <translation>数据已替换</translation>
+        <source>Data replaced or sharing updated</source>
+        <translation>数据已替换或共享设置已更新</translation>
     </message>
     <message>
         <source>Data:</source>
@@ -1104,6 +1108,10 @@
         <translation>结果</translation>
     </message>
     <message>
+        <source>Row retention was paused for {name}, because the new data has rows older than the rule on {column} keeps. No row was deleted. To turn retention on again, review it under Structure → Retention on the dataset's page and save it.</source>
+        <translation>{name} 的行保留期限已暂停，因为新数据中有些行早于 {column} 规则的保留范围。没有删除任何行。如需重新启用保留期限，请在数据集页面的“结构 → 保留期限”中检查该规则并保存。</translation>
+    </message>
+    <message>
         <source>Run Analyze first.</source>
         <translation>请先运行分析。</translation>
     </message>
@@ -1126,10 +1134,6 @@
     <message>
         <source>S&amp;haring level:</source>
         <translation>共享级别(&amp;H)：</translation>
-    </message>
-    <message>
-        <source>S&amp;ummary:</source>
-        <translation>摘要(&amp;U)：</translation>
     </message>
     <message>
         <source>Sample server</source>
@@ -1548,8 +1552,8 @@
         <translation>此次发布将创建 {count} 个数据集，而您的配额仅允许再创建 {quota} 个。</translation>
     </message>
     <message>
-        <source>This publish replaces items on {server}:</source>
-        <translation>此次发布将替换 {server} 上的项目：</translation>
+        <source>This publish replaces or updates items on {server}:</source>
+        <translation>此次发布将替换或更新 {server} 上的项目：</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1900,10 +1904,6 @@
         <translation>已拒绝</translation>
     </message>
     <message>
-        <source>replace</source>
-        <translation>替换</translation>
-    </message>
-    <message>
         <source>rotation</source>
         <translation>旋转</translation>
     </message>
@@ -2054,6 +2054,10 @@
     <message>
         <source>{shown} of {datasets} shown on {server}.</source>
         <translation>{server}：显示 {shown} 个，共 {datasets}。</translation>
+    </message>
+    <message>
+        <source>{status}, row retention paused</source>
+        <translation>{status}，行保留期限已暂停</translation>
     </message>
     <message>
         <source>{title} ({server})</source>

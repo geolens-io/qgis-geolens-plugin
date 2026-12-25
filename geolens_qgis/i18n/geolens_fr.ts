@@ -24,6 +24,10 @@
         <translation>&amp;Continuer</translation>
     </message>
     <message>
+        <source>&amp;Description:</source>
+        <translation>&amp;Description :</translation>
+    </message>
+    <message>
         <source>&amp;Groups:</source>
         <translation>&amp;Groupes :</translation>
     </message>
@@ -408,8 +412,8 @@
         <translation>Créez une clé avec la portée Publier dans Paramètres &gt; Clés d'API</translation>
     </message>
     <message>
-        <source>Data replaced</source>
-        <translation>Données remplacées</translation>
+        <source>Data replaced or sharing updated</source>
+        <translation>Données remplacées ou partage mis à jour</translation>
     </message>
     <message>
         <source>Data:</source>
@@ -1104,6 +1108,10 @@
         <translation>Résultat</translation>
     </message>
     <message>
+        <source>Row retention was paused for {name}, because the new data has rows older than the rule on {column} keeps. No row was deleted. To turn retention on again, review it under Structure → Retention on the dataset's page and save it.</source>
+        <translation>La rétention des lignes a été mise en pause pour {name}, car les nouvelles données contiennent des lignes plus anciennes que celles que conserve la règle sur {column}. Aucune ligne n'a été supprimée. Pour réactiver la rétention, vérifiez-la sous Structure → Rétention sur la page du jeu de données, puis enregistrez-la.</translation>
+    </message>
+    <message>
         <source>Run Analyze first.</source>
         <translation>Lancez d'abord Analyser.</translation>
     </message>
@@ -1126,10 +1134,6 @@
     <message>
         <source>S&amp;haring level:</source>
         <translation>Niveau de &amp;partage :</translation>
-    </message>
-    <message>
-        <source>S&amp;ummary:</source>
-        <translation>Rés&amp;umé :</translation>
     </message>
     <message>
         <source>Sample server</source>
@@ -1548,8 +1552,8 @@
         <translation>Cette publication crée {count} jeux de données, et votre quota en permet {quota} de plus.</translation>
     </message>
     <message>
-        <source>This publish replaces items on {server}:</source>
-        <translation>Cette publication remplace des éléments sur {server} :</translation>
+        <source>This publish replaces or updates items on {server}:</source>
+        <translation>Cette publication remplace ou met à jour des éléments sur {server} :</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1900,10 +1904,6 @@
         <translation>refusé</translation>
     </message>
     <message>
-        <source>replace</source>
-        <translation>remplacer</translation>
-    </message>
-    <message>
         <source>rotation</source>
         <translation>rotation</translation>
     </message>
@@ -2054,6 +2054,10 @@
     <message>
         <source>{shown} of {datasets} shown on {server}.</source>
         <translation>{shown} sur {datasets} affichés sur {server}.</translation>
+    </message>
+    <message>
+        <source>{status}, row retention paused</source>
+        <translation>{status}, rétention des lignes en pause</translation>
     </message>
     <message>
         <source>{title} ({server})</source>

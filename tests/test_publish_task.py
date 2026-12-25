@@ -16,6 +16,7 @@ from qgis.core import QgsProject, QgsRasterLayer, QgsVectorTileLayer  # noqa: E4
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
+from qgis.PyQt.QtWidgets import QLabel  # noqa: E402
 from test_manifest_map import OSM, POSITRON, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     GROUP,
@@ -467,6 +468,65 @@ def test_cancel_from_the_dock_cancels_the_selected_job(make_dialog):
     assert len(applies(server)) == 1
     child = dock.tree.topLevelItem(0).child(0)
     assert child.text(1) == "cancelled"
+
+
+PAUSED_NOTE = (
+    "Row retention was paused for parks, because the new data has rows older than "
+    "the rule on seen_at keeps. No row was deleted. To turn retention on again, "
+    "review it under Structure → Retention on the dataset's page and save it."
+)
+
+
+@pytest.mark.parametrize("paused", [True, False, None])
+def test_a_publish_that_paused_row_retention_says_so(make_dialog, paused):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server = PublishServer(dataset_action="update")
+    # None stands for a server that doesn't send the field.
+    if paused is not None:
+        value = {"column": "seen_at", "days": 30} if paused else None
+        server.extra["job-2"] = {"retention_paused": value}
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: "continue"
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    (run,) = dialog.jobs.runs
+    (job,) = run.jobs.values()
+    assert job.job_id == "job-2"
+    assert run.status == "finished"
+    assert run.outcome.datasets[0].state == publish_run.PUBLISHED
+    assert dialog.status.text().startswith("Published to")
+    notes = [label.text() for label in dialog.result_card.findChildren(QLabel)]
+    dock = dialog.jobs
+    child = dock.tree.topLevelItem(0).child(0)
+    if paused:
+        assert PAUSED_NOTE in notes
+        assert child.text(1) == "complete, row retention paused"
+        assert child.toolTip(1) == PAUSED_NOTE
+        assert dock.tree.columnWidth(1) >= dock.tree.sizeHintForColumn(1)
+        assert dock.messages_text(run).count(PAUSED_NOTE) == 1
+        assert dock.messages_text(run, job) == f"parks: complete\n{PAUSED_NOTE}"
+    else:
+        assert not any("retention" in note for note in notes)
+        assert child.text(1) == "complete"
+        assert child.toolTip(1) == ""
+        assert "retention" not in dock.messages_text(run)
+        assert dock.messages_text(run, job) == "parks: complete"
+
+
+def test_the_dock_reports_a_retention_pause_it_polls_itself(real_qgis, qgis_iface):
+    server = PublishServer(runs=0)
+    server.extra["job-9"] = {"retention_paused": {"column": "seen_at", "days": 30}}
+    dock, run = failed_job_dock(qgis_iface, server)
+    run.jobs["job-9"].status = "running"
+    dock.poll()
+    wait_for(lambda: run.jobs["job-9"].status == "complete")
+    child = dock.tree.topLevelItem(0).child(0)
+    assert child.text(1) == "complete, row retention paused"
+    assert PAUSED_NOTE in dock.messages_text(run)
+    dock.cleanup()
+    dock.deleteLater()
 
 
 def test_retry_from_the_dock_queues_a_failed_job(real_qgis, qgis_iface):

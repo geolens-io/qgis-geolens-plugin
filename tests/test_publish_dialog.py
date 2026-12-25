@@ -285,6 +285,21 @@ def test_publish_stays_disabled_while_errors_exist(make_dialog):
     assert dialog.publish_button.toolTip() == "Fix the errors Analyze found first."
 
 
+def test_the_general_tab_calls_the_text_a_description(make_dialog):
+    dialog, _ = make_dialog()
+    form = dialog.general_tab.layout()
+    assert form.labelForField(dialog.summary_edit).text() == "&Description:"
+
+
+def test_an_update_is_not_promised_to_replace_the_data():
+    # GeoLens answers `update` for a change of sharing alone too.
+    replaced = publish_module.change_text(publish_module.compare.REPLACED)
+    assert replaced == "Data replaced or sharing updated"
+    info = publish_module.compare.Overwrite(datasets=["Parks"])
+    text = publish_module.OverwriteDialog(info, "GeoLens").summary.text()
+    assert text.startswith("This publish replaces or updates items on GeoLens:")
+
+
 def test_general_tab_order_follows_the_layout(make_dialog, request):
     point_layer("parks")
     dialog, _ = make_dialog()

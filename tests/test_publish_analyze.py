@@ -195,9 +195,9 @@ def test_compare_reads_actions_as_the_dialog_words_them():
     }
     assert analyze.compare(response) == {
         "a": "new",
-        "b": "replace",
+        "b": "update",
         "c": "unchanged",
-        "m": "replace",
+        "m": "update",
     }
 
 

@@ -57,6 +57,8 @@ class JobState:
     can_retry: bool = False
     held: bool = False
     review_reasons: list[str] = field(default_factory=list)
+    # The date column of the row retention rule this job paused, or "".
+    retention_paused: str = ""
 
     @property
     def ended(self) -> bool:
@@ -75,6 +77,25 @@ class DatasetOutcome:
     reason: str = ""
     visibility: str | None = None
     groups: list[str] = field(default_factory=list)
+    # The date column of the row retention rule its new data paused, or "".
+    retention_paused: str = ""
+
+
+def paused_column(entry: dict[str, Any]) -> str:
+    """The date column of the row retention rule a job status `entry` says its
+    job paused, or "" for none. Servers before 1.38 don't send the field."""
+    paused = entry.get("retention_paused")
+    return str(paused.get("column") or "") if isinstance(paused, dict) else ""
+
+
+def retention_text(name: str, column: str) -> str:
+    """The warning that publishing `name` paused its retention rule."""
+    return tr(
+        "Row retention was paused for {name}, because the new data has rows older "
+        "than the rule on {column} keeps. No row was deleted. To turn retention on "
+        "again, review it under Structure → Retention on the dataset's page and "
+        "save it."
+    ).format(name=name, column=column)
 
 
 @dataclass
@@ -517,6 +538,7 @@ class PublishRun:
             job = self.jobs.get(dataset.job_id or "")
             if job is None:
                 continue
+            dataset.retention_paused = job.retention_paused
             if job.held:
                 dataset.state = HELD
                 dataset.reason = ", ".join(job.review_reasons)
@@ -557,6 +579,7 @@ class PublishRun:
         job.step = str(entry.get("current_step") or "")
         job.error = str(entry.get("error_code") or "")
         job.can_retry = entry.get("can_retry") is True
+        job.retention_paused = paused_column(entry)
         run = entry.get("refresh_run")
         if isinstance(run, dict) and run.get("status") == "blocked":
             job.held = True

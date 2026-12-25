@@ -76,6 +76,12 @@ def status_text(status: str) -> str:
     }.get(status, status)
 
 
+def _retention_note(job: publish_run.JobState) -> str:
+    if not job.retention_paused:
+        return ""
+    return publish_run.retention_text(job.name, job.retention_paused)
+
+
 class _Watcher(QObject):
     """Receives a run's job snapshots on the GUI thread."""
 
@@ -122,6 +128,9 @@ class JobsDock(QDockWidget):
         self.tree.setAccessibleName(tr("GeoLens jobs"))
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tree.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
         layout.addWidget(self.tree, 1)
         buttons = QHBoxLayout()
         self.cancel_button = QPushButton(tr("&Cancel"))
@@ -227,8 +236,12 @@ class JobsDock(QDockWidget):
                     if isinstance(job.progress, (int, float)) and not job.ended
                     else ""
                 )
-                child = QTreeWidgetItem([job.name, status_text(status), progress])
+                text = status_text(status)
+                if job.retention_paused:
+                    text = tr("{status}, row retention paused").format(status=text)
+                child = QTreeWidgetItem([job.name, text, progress])
                 child.setToolTip(0, job.job_id)
+                child.setToolTip(1, _retention_note(job))
                 child.setData(0, Qt.ItemDataRole.UserRole, (id(run), job.job_id))
                 top.addChild(child)
                 if selected == (id(run), job.job_id):
@@ -414,6 +427,7 @@ class JobsDock(QDockWidget):
                     job.progress = entry.get("progress")
                     job.error = str(entry.get("error_code") or "")
                     job.can_retry = entry.get("can_retry") is True
+                    job.retention_paused = publish_run.paused_column(entry)
             self._refresh()
             if not self._unwatched_open_jobs():
                 self.timer.stop()
@@ -436,7 +450,8 @@ class JobsDock(QDockWidget):
             if job.error:
                 lines.append(job.error)
             lines += job.review_reasons
-            return "\n".join(lines)
+            lines.append(_retention_note(job))
+            return "\n".join(line for line in lines if line)
         lines = []
         for message in run.messages:
             lines.append(message if isinstance(message, str) else "")
@@ -448,6 +463,8 @@ class JobsDock(QDockWidget):
             for dataset in outcome.datasets:
                 if dataset.reason:
                     lines.append(f"{dataset.name}: {dataset.reason}")
+        lines += [_retention_note(job) for job in run.jobs.values()]
+        if outcome is not None:
             if outcome.map_waiting:
                 lines.append(outcome.map_waiting)
             if outcome.error is not None:
