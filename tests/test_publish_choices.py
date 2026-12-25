@@ -486,6 +486,7 @@ def test_an_unticked_published_layer_leaves_the_map_and_keeps_its_dataset(make_d
         prior={"id": MAP_ID, "visibility": "internal", "groups": []},
         dataset_action="update",
     )
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
     server.map_messages = [
         {
             "code": "A059",
@@ -1499,3 +1500,180 @@ def test_analyze_says_when_every_layer_is_hidden_and_unticked(make_dialog):
     (row,) = [m for m in dialog.messages if m.code == "A036"]
     assert "no layer is ticked" in row.message
     assert not server.uploads
+
+
+class CatalogServer(PublishServer):
+    """A server that knows which manifest keys have a dataset, by `live` (key to
+    dataset id), and which of those the caller can't see, by `hidden`. It
+    refuses entries the way GeoLens does."""
+
+    def __init__(self, live, hidden=(), **kwargs):
+        super().__init__(prior={"id": MAP_ID, "visibility": "internal"}, **kwargs)
+        self.document["server"]["version"] = "1.38.0"
+        self.live = dict(live)
+        self.hidden = set(hidden)
+
+    def answer(self, manifest):
+        response = super().answer(manifest)
+        for entry, result in zip(manifest.get("datasets") or (), response["results"]):
+            key = entry["key"]
+            refusal = None
+            if key in self.hidden:
+                refusal = ("A050", "This key belongs to a dataset you don't own.")
+            elif key in self.live:
+                result["action"] = "update"
+                if not manifest["dry_run"]:
+                    result["dataset_id"] = self.live[key]
+                    self.extra[result["job_id"]] = {"dataset_id": self.live[key]}
+            elif "publication" not in entry:
+                refusal = ("A021", "This entry creates a dataset.")
+            if refusal:
+                code, text = refusal
+                result.update(action="error", job_id=None, dataset_id=None)
+                result["messages"] = [
+                    {
+                        "code": code,
+                        "severity": "error",
+                        "message": text,
+                        "fix": "Send publication.intent with one of the statuses.",
+                    }
+                ]
+        return response
+
+    def __call__(self, request, timeout=0):
+        path = urlparse(request.full_url).path
+        if path.startswith("/api/datasets/"):
+            dataset_id = path.split("/")[3]
+            shown = {v for k, v in self.live.items() if k not in self.hidden}
+            if dataset_id in shown:
+                body = {"visibility": "internal", "groups": []}
+                return BytesIO(json.dumps(body).encode())
+            raise HTTPError(request.full_url, 404, "", {}, BytesIO(b"{}"))
+        return super().__call__(request, timeout)
+
+
+def catalog_dialog(make_dialog, names, mode="map", map_deleted=False, **kwargs):
+    """A dialog for `names`, all published before, on a CatalogServer."""
+    layers = [point_layer(name) for name in names]
+    for layer, name in zip(layers, names):
+        published(layer, f"{name}-key")
+    identity.record_map(
+        QgsProject.instance(),
+        SERVER,
+        {"manifest_key": "map-key", "map_id": MAP_ID, "name": "Town"},
+    )
+    server = CatalogServer({f"{n}-key": f"id-{n}-key" for n in names}, **kwargs)
+    if map_deleted:
+        server.prior = None
+    dialog, _ = make_dialog(
+        server, mode=mode, layers=layers if mode == "layer" else None
+    )
+    choose_level(dialog, "internal")
+    return dialog, server, layers
+
+
+def choose_level(dialog, level):
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData(level))
+
+
+def sent_entries(manifest):
+    return {entry["key"]: entry for entry in manifest["datasets"]}
+
+
+NO_LONGER = "no longer exists in GeoLens, so the layer is published as a new dataset"
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize(
+    "gone, map_deleted",
+    [(("parks",), False), (("parks", "lakes"), False), (("parks", "lakes"), True)],
+)
+def test_a_layer_whose_dataset_was_deleted_is_published_as_a_new_one(
+    make_dialog, gone, map_deleted, mode
+):
+    dialog, server, layers = catalog_dialog(
+        make_dialog, ("parks", "lakes"), mode, map_deleted=map_deleted
+    )
+    for name in gone:
+        del server.live[f"{name}-key"]
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    run_analyze(dialog)
+    assert dialog.publish_allowed(), codes(dialog)
+    rows = {m.layer for m in dialog.messages if NO_LONGER in m.message}
+    assert rows == set(gone)
+    publish(dialog)
+    entries = sent_entries(applies(server)[0])
+    for name in ("parks", "lakes"):
+        assert ("publication" in entries[f"{name}-key"]) == (name in gone)
+    # A question comes only where something is replaced, and names only that.
+    kept = [n for n in ("parks", "lakes") if n not in gone]
+    replaces = bool(kept) or mode == "map"
+    assert [info.datasets for info in asked] == ([kept] if replaces else [])
+    stored = {
+        layer.name(): identity.layer_entry(layer, SERVER)["dataset_id"]
+        for layer in layers
+    }
+    for name in gone:
+        assert stored[name].startswith("ds-job-")
+    for name in kept:
+        assert stored[name] == f"id-{name}-key"
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+def test_a_dataset_the_user_lost_access_to_is_never_copied(make_dialog, mode):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks", "lakes"), mode)
+    server.hidden.add("parks-key")
+    run_analyze(dialog)
+    assert not dialog.publish_allowed()
+    (row,) = [m for m in dialog.messages if m.layer == "parks"]
+    assert "belongs to someone else now" in row.message
+    assert "no copy is made" in row.message
+    assert not any(NO_LONGER in m.message for m in dialog.messages)
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize("change", ["deleted", "back"])
+def test_a_dataset_deleted_or_back_since_analyze_stops_the_publish(
+    make_dialog, change, mode
+):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks", "lakes"), mode)
+    if change == "back":
+        del server.live["parks-key"]
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    if change == "back":
+        server.live["parks-key"] = "id-parks-key"
+    else:
+        del server.live["parks-key"]
+    publish(dialog)
+    assert not applies(server)
+    (row,) = dialog.messages
+    assert "after Analyze" in row.message and "Run Analyze again" in row.message
+    assert not dialog.publish_allowed()
+    run_analyze(dialog)
+    publish(dialog)
+    assert applies(server)
+
+
+def test_a_dataset_deleted_during_the_uploads_says_to_analyze_again(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    server.on_upload = lambda: server.live.clear()
+    publish(dialog)
+    (row,) = [m for m in dialog.messages if m.code == "A021"]
+    assert "publication.intent" not in row.message + row.fix
+    assert "Run Analyze again" in row.fix
+    server.on_upload = None
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+
+def test_a_failed_read_at_publish_does_not_count_as_a_deletion(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    fail_detail(server, "/api/datasets/id-parks-key", 503)
+    publish(dialog)
+    assert "publication" not in applies(server)[0]["datasets"][0]

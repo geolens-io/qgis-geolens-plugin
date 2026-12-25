@@ -78,7 +78,6 @@ class PublishServer(FakeServer):
         self.map_styling = "applied"
         self.map_messages = []
         self.dataset_override = None
-        self.details: dict[str, dict] = {}
         self.retries: list[str] = []
         self.on_retry = None
         self.status_error = False
@@ -229,9 +228,6 @@ class PublishServer(FakeServer):
             return BytesIO(json.dumps({"jobs": jobs}).encode())
         if path.startswith("/api/jobs/") and path.endswith("/cancel"):
             self.job_status[path.split("/")[3]] = "cancelled"
-        if path.startswith("/api/datasets/") and path.split("/")[3] in self.details:
-            body = self.details[path.split("/")[3]]
-            return BytesIO(json.dumps(body).encode())
         return super().__call__(request, timeout)
 
 
@@ -615,6 +611,7 @@ def overwrite_setup(make_dialog, choice, stuck=()):
         dataset_action="update",
         prior={"id": MAP_ID, "visibility": "internal", "groups": []},
     )
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
     server.dry_run_messages["parks-key"] = [
         {"code": "A053", "severity": "warning", "message": EDITED, "fix": ""}
     ]

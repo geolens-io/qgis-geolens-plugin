@@ -25,6 +25,10 @@ INFO = "info"
 # publish kept while applying the rest: information, never a stop.
 KEPT_PART = "A075"
 REMOVED_LAYER = "A059"
+NOT_OWNED = "A050"
+# A dataset entry without the status a new dataset needs. The plugin leaves it
+# out only for a dataset it updates, so that dataset was deleted meanwhile.
+STATUS_MISSING = "A021"
 
 FIX_CONNECTION = "connection"
 FIX_LAYER = "layer_properties"
@@ -311,6 +315,15 @@ def _server_message(raw: Any, layer: str, key: str = "") -> Message | None:
     severity = raw.get("severity")
     if raw["code"] == KEPT_PART:
         severity = INFO
+    if raw["code"] == STATUS_MISSING:
+        return Message(
+            STATUS_MISSING,
+            ERROR,
+            tr("This layer's dataset was deleted in GeoLens after Analyze."),
+            layer=layer,
+            fix=tr("Run Analyze again to publish it as a new dataset."),
+            key=key,
+        )
     return Message(
         raw["code"],
         severity if severity in (ERROR, WARNING, INFO) else ERROR,
@@ -413,6 +426,50 @@ def explain_removals(
         )
         for row in rows
     ]
+
+
+def explain_gone(
+    rows: list[Message], response: dict[str, Any], gone: dict[str, tuple[str, str]]
+) -> list[Message]:
+    """`rows` with what the dry run's `response` says became of each dataset
+    that answered 404: created again when it was deleted, refused when it only
+    is hidden. `gone` holds the layer's (name, id) by manifest key."""
+    found = [
+        (
+            Message(
+                row.code,
+                row.severity,
+                tr(
+                    "This layer's dataset is still in GeoLens, but it belongs to "
+                    "someone else now, so nothing replaces it and no copy is made."
+                ),
+                layer=gone[row.key][0],
+                layer_id=gone[row.key][1],
+                fix=tr("Ask its owner or an admin for the dataset."),
+                key=row.key,
+            )
+            if row.code == NOT_OWNED and row.key in gone
+            else row
+        )
+        for row in rows
+    ]
+    for result in response.get("results") or ():
+        key = result.get("dataset_key") if isinstance(result, dict) else None
+        if key in gone and result.get("action") == "create":
+            found.append(
+                Message(
+                    "A035",
+                    WARNING,
+                    tr(
+                        "The dataset this layer was published to no longer exists "
+                        "in GeoLens, so the layer is published as a new dataset."
+                    ),
+                    layer=gone[key][0],
+                    layer_id=gone[key][1],
+                    key=key,
+                )
+            )
+    return found
 
 
 def compare(response: dict[str, Any]) -> dict[str, str]:

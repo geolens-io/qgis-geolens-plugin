@@ -668,6 +668,8 @@ class PublishDialog(QDialog):
         self._analyzed_level: str | None = None
         # The dataset each included layer updates, by layer id.
         self._analyzed_updates: dict[str, str] = {}
+        # The same for datasets GeoLens no longer shows: deleted, or hidden.
+        self._analyzed_gone: dict[str, str] = {}
         self._loaded_groups: frozenset = frozenset()
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
@@ -1499,7 +1501,7 @@ class PublishDialog(QDialog):
                     )
                     raise SharingUnread() from error
                 # Analyze's reading stands; the read before the apply retries.
-                return document, UNREAD, {}
+                return document, UNREAD, None
             map_state = raw_sharing(prior) if mode == "map" else None
             unread = map_state is UNREAD or UNREAD in states.values()
             if publish is None and unread:
@@ -1524,6 +1526,13 @@ class PublishDialog(QDialog):
     def _checked_connection(self, saved, value, publish=None):
         document, map_state, states = value
         self.document = document
+        if (
+            publish is not None
+            and not publish.get("as_new")
+            and states is not None
+            and self._existence_changed(states)
+        ):
+            return
         # Compared with what the server holds now, not when the dialog opened:
         # another publish, or one whose answer was lost, may have changed it.
         # An item a publish's read misses keeps what Analyze read.
@@ -1532,7 +1541,7 @@ class PublishDialog(QDialog):
         else:
             if map_state is not None and map_state is not UNREAD:
                 self._map_state = map_state
-            read = {k: v for k, v in states.items() if v is not UNREAD}
+            read = {k: v for k, v in (states or {}).items() if v is not UNREAD}
             self._dataset_states = {**self._dataset_states, **read}
         rows = analyze.connection_checks(document, map_publish=self.mode == "map")
         if any(row.code in ("A080", "A001") for row in rows):
@@ -1575,6 +1584,24 @@ class PublishDialog(QDialog):
         self._track(task, publishing=publish is not None)
         QgsApplication.taskManager().addTask(task)
 
+    def _existence_changed(self, states) -> bool:
+        """Whether a dataset was deleted or came back since Analyze, by the
+        `states` read now; says so in Messages. The entry of a deleted one
+        needs what a new dataset's does, and Analyze has to say it is new."""
+        if set(self._analyzed_updates.values()) <= set(states) and not (
+            set(self._analyzed_gone.values()) & set(states)
+        ):
+            return False
+        text = tr(
+            "A dataset this publish updates was deleted in GeoLens after Analyze, "
+            "or who can open it changed, so nothing was published. Run Analyze "
+            "again."
+        )
+        self._show_messages([analyze.Message("A099", analyze.ERROR, text)])
+        self.analyzed = False
+        self._update_publish()
+        return True
+
     def _exported(self, saved, document, rows, result, error, publish=None):
         if error:
             rows.append(analyze.Message("A099", analyze.ERROR, error))
@@ -1608,6 +1635,7 @@ class PublishDialog(QDialog):
             if isinstance(g, dict) and g.get("id")
         }
         choices = []
+        gone: dict[str, str] = {}
         visible = self._tree_visibility()
         for layer in included:
             entry = identity.layer_entry(layer, saved.url)
@@ -1615,16 +1643,24 @@ class PublishDialog(QDialog):
             item = exported.get(layer.id())
             if reference is None and item is None:
                 continue
+            published = (
+                bool(entry.get("dataset_id"))
+                and not as_new
+                and layer.id() not in copies
+                and reference is None
+            )
+            if published and entry["dataset_id"] not in self._dataset_states:
+                # Sent as a new dataset under the key it had: GeoLens creates a
+                # deleted one again, and refuses the key of one it only hides.
+                gone[layer.id()] = entry["dataset_id"]
+                published = False
             choices.append(
                 LayerChoice(
                     layer=layer,
                     key=keys[layer.id()],
                     kind=item.kind if item else None,
                     dataset_id=reference.dataset_id if reference else None,
-                    published=bool(entry.get("dataset_id"))
-                    and not as_new
-                    and layer.id() not in copies
-                    and reference is None,
+                    published=published,
                     in_map=self.mode == "map",
                     visible=visible.get(layer.id(), True),
                 )
@@ -1721,6 +1757,7 @@ class PublishDialog(QDialog):
                 for c in choices
                 if c.published
             }
+            self._analyzed_gone = gone
         rows += self._count_checks(choices, document)
         if self.mode == "map" and self.project.layoutManager().layouts():
             rows.append(
@@ -2012,6 +2049,12 @@ class PublishDialog(QDialog):
             for layer in self.layers
             if layer.id() not in included_ids
         }
+        # A layer can be removed from the project while the check runs.
+        gone_layers = {
+            c.key: (c.layer.name(), c.layer.id())
+            for c in choices
+            if c.layer.id() in gone
+        }
 
         def finished(*_):
             self._tasks.remove(task)
@@ -2035,9 +2078,13 @@ class PublishDialog(QDialog):
                 response = task.response
                 self._finish(
                     rows
-                    + analyze.explain_removals(
-                        analyze.server_messages(response, result_draft.names),
-                        left_out,
+                    + analyze.explain_gone(
+                        analyze.explain_removals(
+                            analyze.server_messages(response, result_draft.names),
+                            left_out,
+                        ),
+                        response,
+                        gone_layers,
                     ),
                     choices,
                     map_key,
@@ -2178,6 +2225,7 @@ class PublishDialog(QDialog):
                 entry.get("dataset_id")
                 and entry.get("manifest_key")
                 and not entry.get("reference")
+                and layer.id() not in self._analyzed_gone
             ):
                 published.append(entry["manifest_key"])
         info = compare.overwrite(

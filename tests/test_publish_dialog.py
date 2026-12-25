@@ -97,6 +97,8 @@ class FakeServer:
         self.prior = prior
         self.apply_status = apply_status
         self.on_upload = None
+        # Dataset details by id; any other dataset answers 404.
+        self.details = {}
         self.cancel_error = None
         self.on_cancel = None
         self.aborted = False
@@ -120,6 +122,9 @@ class FakeServer:
             return BytesIO(json.dumps(body).encode())
         if path == f"/api/maps/{MAP_ID}" and self.prior is not None:
             return BytesIO(json.dumps(self.prior).encode())
+        if path.startswith("/api/datasets/") and path.split("/")[3] in self.details:
+            body = self.details[path.split("/")[3]]
+            return BytesIO(json.dumps(body).encode())
         if path == "/api/ingest/upload":
             # The body is sent from disk, never as bytes in memory.
             assert not isinstance(request.data, (bytes, bytearray))
@@ -1188,7 +1193,8 @@ def test_cancelling_a_dry_run_that_never_started_removes_its_export(
 def test_a_published_layer_is_listed_as_an_update(make_dialog):
     parks = point_layer("parks")
     published(parks, "parks-key")
-    dialog, _ = make_dialog()
+    dialog, server = make_dialog()
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
     run_analyze(dialog)
     rows = {
         dialog.content_tree.topLevelItem(i)
