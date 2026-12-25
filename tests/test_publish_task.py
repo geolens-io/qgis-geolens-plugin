@@ -1224,25 +1224,35 @@ def test_a_connection_that_answers_again_is_still_followed(real_qgis, qgis_iface
     dock.deleteLater()
 
 
-def test_a_slow_connection_holds_up_no_other(real_qgis, qgis_iface):
-    dock, down, up = two_connections(qgis_iface)
-    broken, healthy = dock.runs
-    down.status_error = False
-    up.stuck.clear()
-    release, answer = threading.Event(), broken.client._opener
+def test_an_answer_older_than_a_cancel_does_not_stay(real_qgis, qgis_iface):
+    server = PublishServer()
+    server.job_status["job-9"] = "running"
+    dock, run = failed_job_dock(qgis_iface, server)
+    job = run.jobs["job-9"]
+    job.status = "running"
+    asked, release = threading.Event(), threading.Event()
 
     def slow(request, timeout=0):
-        release.wait(10)
-        return answer(request, timeout)
+        answer = server(request, timeout)
+        if request.full_url.endswith("/api/jobs/status/") and not asked.is_set():
+            asked.set()
+            release.wait(10)
+        return answer
 
-    broken.client._opener = slow
+    run.client._opener = slow
+    dock.timer.setInterval(10)
     try:
-        dock.poll()
-        wait_for(lambda: healthy.jobs["job-1"].status == "complete")
-        assert broken.jobs["job-1"].status == "running"
+        dock._start_polling()
+        wait_for(asked.is_set)
+        dock.cancel_selected()
+        wait_for(lambda: job.status == "cancelled")
+        # Ticks without an open job must not end the polling here.
+        QTest.qWait(100)
+        assert dock.timer.isActive()
     finally:
         release.set()
-    wait_for(lambda: broken.jobs["job-1"].status == "complete")
+    wait_for(lambda: not dock.timer.isActive())
+    assert job.status == "cancelled"
     dock.cleanup()
     dock.deleteLater()
 
