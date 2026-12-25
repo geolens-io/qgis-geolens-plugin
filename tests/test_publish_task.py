@@ -1,5 +1,6 @@
 """Publish against a real QGIS: the task, the overwrite warning, the Jobs dock."""
 
+import html
 import json
 import random
 import threading
@@ -503,14 +504,15 @@ def test_a_publish_that_paused_row_retention_says_so(make_dialog, paused):
     if paused:
         assert PAUSED_NOTE in notes
         assert child.text(1) == "complete, row retention paused"
-        assert child.toolTip(1) == PAUSED_NOTE
-        assert dock.tree.columnWidth(1) >= dock.tree.sizeHintForColumn(1)
+        assert child.toolTip(1) == (
+            "<p>complete, row retention paused</p>" f"<p>{html.escape(PAUSED_NOTE)}</p>"
+        )
         assert dock.messages_text(run).count(PAUSED_NOTE) == 1
         assert dock.messages_text(run, job) == f"parks: complete\n{PAUSED_NOTE}"
     else:
         assert not any("retention" in note for note in notes)
         assert child.text(1) == "complete"
-        assert child.toolTip(1) == ""
+        assert child.toolTip(1) == "<p>complete</p>"
         assert "retention" not in dock.messages_text(run)
         assert dock.messages_text(run, job) == "parks: complete"
 
@@ -525,6 +527,38 @@ def test_the_dock_reports_a_retention_pause_it_polls_itself(real_qgis, qgis_ifac
     child = dock.tree.topLevelItem(0).child(0)
     assert child.text(1) == "complete, row retention paused"
     assert PAUSED_NOTE in dock.messages_text(run)
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_a_layer_name_in_the_retention_notice_is_never_markup(real_qgis, qgis_iface):
+    dock, run = failed_job_dock(qgis_iface, PublishServer())
+    job = run.jobs["job-9"]
+    job.name, job.status, job.retention_paused = "<table>", "complete", "<b>seen</b>"
+    dock._refresh()
+    tip = dock.tree.topLevelItem(0).child(0).toolTip(1)
+    assert "paused for &lt;table&gt;, because" in tip
+    assert "the rule on &lt;b&gt;seen&lt;/b&gt; keeps" in tip
+    assert "paused for <table>, because" in dock.messages_text(run, job)
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_a_long_status_leaves_room_for_the_name(real_qgis, qgis_iface):
+    dock, run = failed_job_dock(qgis_iface, PublishServer())
+    job = run.jobs["job-9"]
+    job.status, job.retention_paused = "complete", "seen_at"
+    dock._refresh()
+    dock.setFloating(True)
+    dock.show()
+    tree = dock.tree
+    dock.resize(1000, 300)
+    wait_for(lambda: tree.width() > 900)
+    assert tree.columnWidth(1) >= tree.sizeHintForColumn(1)
+    dock.resize(dock.minimumSizeHint().width(), 300)
+    wait_for(lambda: tree.width() < 600)
+    assert tree.columnWidth(1) < tree.sizeHintForColumn(1)
+    assert tree.columnWidth(0) >= tree.columnWidth(1) - 1
     dock.cleanup()
     dock.deleteLater()
 

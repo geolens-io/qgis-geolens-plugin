@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import shutil
 import traceback
 from dataclasses import dataclass, field
@@ -127,10 +128,13 @@ class JobsDock(QDockWidget):
         self.tree.setHeaderLabels([tr("Item"), tr("Status"), tr("Progress")])
         self.tree.setAccessibleName(tr("GeoLens jobs"))
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.tree.header().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.ResizeToContents
-        )
+        header = self.tree.header()
+        # Item and Status share the width, so a long status can't push the
+        # dataset's name out of a narrow dock.
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.tree, 1)
         buttons = QHBoxLayout()
         self.cancel_button = QPushButton(tr("&Cancel"))
@@ -241,7 +245,15 @@ class JobsDock(QDockWidget):
                     text = tr("{status}, row retention paused").format(status=text)
                 child = QTreeWidgetItem([job.name, text, progress])
                 child.setToolTip(0, job.job_id)
-                child.setToolTip(1, _retention_note(job))
+                # A narrow dock cuts the status off, and a layer name is never markup.
+                child.setToolTip(
+                    1,
+                    "".join(
+                        f"<p>{html.escape(line)}</p>"
+                        for line in (text, _retention_note(job))
+                        if line
+                    ),
+                )
                 child.setData(0, Qt.ItemDataRole.UserRole, (id(run), job.job_id))
                 top.addChild(child)
                 if selected == (id(run), job.job_id):

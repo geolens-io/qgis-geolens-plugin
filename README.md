@@ -93,7 +93,7 @@ Analyze lists each layer it skips and the style settings it knows GeoLens can't 
 - The basemap isn't published while an unticked tile layer lies below it.
 - Publishing replaces a dataset as a whole. It doesn't merge your features with edits made in GeoLens.
 - GeoLens holds a new version of a published dataset that no longer has some of its fields, for example after you remove a join. The job shows **held for review**, and the old fields and values stay until someone accepts it in GeoLens.
-- If a published dataset has a row retention rule and its new data has rows older than the rule keeps, GeoLens 1.38.0 or later pauses the rule and deletes no row. The result and **GeoLens Jobs** name the dataset. To turn retention on again, review it under **Structure → Retention** on the dataset's page and save it.
+- If a published dataset has a row retention rule and its new data has rows older than the rule keeps, GeoLens 1.38.0 or later pauses the rule and deletes no row. The result and **GeoLens Jobs** name the dataset, but only for the publish that paused the rule. A later publish of old rows doesn't report it again. The dataset's page shows the pause until someone saves the rule or turns it off. To turn retention on again, review it under **Structure → Retention** on the dataset's page and save it.
 - One publish holds up to 100 datasets and 200 map layers.
 - If the project is closed without saving after a publish, its links are lost and the next publish creates new items. Restore them from a copy of the project that still has them.
 
