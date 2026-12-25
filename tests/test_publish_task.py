@@ -1127,7 +1127,7 @@ def test_a_cancel_between_uploads_cancels_those_already_sent(make_dialog):
     assert identity.layer_entry(lakes, SERVER) == {}
 
 
-def test_publish_as_new_without_a_map_yet_stops_naming_the_old_map(
+def test_publish_as_new_without_a_map_yet_still_makes_a_new_map_next_time(
     make_dialog, monkeypatch
 ):
     # Otherwise the next publish would replace the old map with the new data.
@@ -1135,7 +1135,12 @@ def test_publish_as_new_without_a_map_yet_stops_naming_the_old_map(
     parks, server, _ = overwrite_setup(make_dialog, publish_module.AS_NEW, ["job-2"])
     (dataset,) = applies(server)[0]["datasets"]
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == dataset["key"]
-    assert identity.map_entry(QgsProject.instance(), SERVER) == {}
+    before = len(applies(server))
+    again, _ = make_dialog(server)
+    again.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(again)
+    publish(again)
+    assert applies(server)[before]["maps"][0]["key"] != "map-key"
 
 
 def test_the_result_card_shows_server_text_as_plain_text(qgis_app):

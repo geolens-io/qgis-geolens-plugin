@@ -1340,6 +1340,8 @@ class PublishDialog(QDialog):
         saved = self._saved()
         if saved is not None:
             self._show_server_fields(saved)
+            if saved.url not in self._as_new:
+                self._resume_as_new(saved)
         self._show_as_new()
         self._set_default_includes()
         if saved is None:
@@ -2778,9 +2780,6 @@ class PublishDialog(QDialog):
             manifest=manifest,
             sharing_level=sharing.level,
             sharing_groups=list(sharing.groups or ()),
-            as_new=self._publishes_as_new(
-                "", identity.map_entry(self.project, saved.url), saved
-            ),
             details=details,
             layer_details={c.key: layer_details.get(c.layer.id(), {}) for c in choices},
             basemap=result_draft.basemap_id,
@@ -2831,6 +2830,9 @@ class PublishDialog(QDialog):
         self, saved, manifest, uploads, names, folder, record, title, checks
     ):
         self._before_as_new = None
+        # Before the first request: whether this publish ends with an error, a
+        # cancel or QGIS itself, the next one goes on with the same new items.
+        self._remember_as_new(saved)
         connection = self.connection
         task = publish_run.PublishTask(
             publish_run.PublishRun(
@@ -2917,7 +2919,7 @@ class PublishDialog(QDialog):
             # What was typed is now what this server has.
             self._sent_collection = self.collection()
             self._filled = self._fields()
-            self._show_as_new()
+        self._show_as_new()
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
         unanswered = outcome.apply_sent and not publish_run.apply_refused(outcome.error)
@@ -3361,13 +3363,45 @@ class PublishDialog(QDialog):
 
     def _put_up_as_new(self, saved):
         """Leave everything published to `saved` as it is and publish new items."""
-        items = {layer.id() for layer in self.layers}
-        if self.mode == "map":
-            items.add("")
+        items = self._items()
         self._as_new[saved.url] = items
         fresh = self._fresh_keys.get(saved.url, {})
         for item in items:
             fresh.pop(item, None)
+
+    def _items(self) -> set[str]:
+        """What this dialog can publish: layer ids, and "" for the map."""
+        items = {layer.id() for layer in self.layers}
+        return items | {""} if self.mode == "map" else items
+
+    def _remember_as_new(self, saved):
+        """Note in the project which items this publish makes new ones of."""
+        mine = self._items()
+        items = {
+            item: key
+            for item, key in identity.new_items(self.project, saved.url).items()
+            if item not in mine
+        }
+        fresh = self._fresh_keys.get(saved.url, {})
+        entries = {
+            layer.id(): identity.layer_entry(layer, saved.url) for layer in self.layers
+        }
+        entries[""] = identity.map_entry(self.project, saved.url)
+        for item in mine:
+            if item in fresh and self._publishes_as_new(item, entries[item], saved):
+                items[item] = fresh[item]
+        identity.remember_new_items(self.project, saved.url, items)
+
+    def _resume_as_new(self, saved):
+        """Go on with the new items an earlier publish didn't finish."""
+        mine = self._items()
+        items = {
+            item: key
+            for item, key in identity.new_items(self.project, saved.url).items()
+            if item in mine
+        }
+        self._as_new[saved.url] = set(items)
+        self._fresh_keys.setdefault(saved.url, {}).update(items)
 
     def _layers_removed(self, layer_ids):
         """Forget layers the project is about to delete; their wrappers die with them."""

@@ -18,6 +18,7 @@ PROJECT_SCOPE = "geolens"
 MAP_ENTRY = "map/{server}"
 SHARING_ENTRY = "sharing/{server}"
 DETAILS_ENTRY = "details/{server}"
+NEW_ENTRY = "new/{server}"
 
 
 def server_hash(url: str) -> str:
@@ -108,6 +109,23 @@ def remember_details(project, server_url: str, details: dict[str, Any]) -> None:
         _project_key(DETAILS_ENTRY, server_hash(server_url)),
         json.dumps(details, separators=(",", ":")),
     )
+
+
+def new_items(project, server_url: str) -> dict[str, str]:
+    """The keys of the new items a publish began to make in place of the ones
+    the project names, by layer id, "" for the map. An item is done once its
+    own entry holds that key."""
+    found = _project_entry(project, NEW_ENTRY, server_url)
+    return {item: key for item, key in found.items() if isinstance(key, str) and key}
+
+
+def remember_new_items(project, server_url: str, items: dict[str, str]) -> None:
+    if items != new_items(project, server_url):
+        project.writeEntry(
+            PROJECT_SCOPE,
+            _project_key(NEW_ENTRY, server_hash(server_url)),
+            json.dumps(items, separators=(",", ":")),
+        )
 
 
 def assign_keys(

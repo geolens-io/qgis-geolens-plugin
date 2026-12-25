@@ -1388,7 +1388,8 @@ def test_a_map_copy_is_not_created_when_an_original_changes_while_jobs_run(
     assert sent["datasets"]
     assert "the new map wasn't created" in dialog.status.text()
     assert "copied data stays" in dialog.status.text()
-    assert not identity.map_entry(QgsProject.instance(), SERVER).get("map_id")
+    # The next publish still makes a new map instead of replacing the old one.
+    assert "" in identity.new_items(QgsProject.instance(), SERVER)
     assert identity.layer_entry(parks, SERVER)["manifest_key"] != "parks-key"
 
 
@@ -2232,6 +2233,124 @@ def test_publish_as_new_is_there_when_publish_is_off(make_dialog, mode):
     # The next publish updates the new items.
     assert not dialog.as_new_box.isChecked()
     assert {identity.layer_entry(x, SERVER)["manifest_key"] for x in layers} == keys
+
+
+@pytest.mark.parametrize("how", ["question", "box", "map fix"])
+@pytest.mark.parametrize(
+    "end", ["upload refused", "answer lost", "cancelled", "job failed", "dialog closed"]
+)
+def test_an_unfinished_publish_as_new_goes_on_with_the_same_new_items(
+    make_dialog, tmp_path, how, end
+):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",))
+    project = QgsProject.instance()
+    answers = {"question": publish_module.AS_NEW}
+    dialog.overwrite_prompt = lambda info: answers.get(how, publish_module.CONTINUE)
+    if how == "box":
+        dialog.as_new_box.setChecked(True)
+    if how == "map fix":
+        server.map_refused = True
+    run_analyze(dialog)
+    if how == "map fix":
+        run_fix(dialog, "A050")
+        server.map_refused = False
+    assert dialog.publish_allowed(), codes(dialog)
+    project.setDirty(False)
+    sound = type(server)
+    if end == "upload refused":
+        fail_detail(server, "/api/ingest/upload", 503)
+        fail_detail(server, "/api/ingest/upload/presign", 503)
+    elif end == "answer lost":
+
+        def hang_up():
+            def lose(self, request, timeout=0):
+                answer = sound.__call__(self, request, timeout)
+                if applies(self):
+                    raise URLError("connection reset")
+                return answer
+
+            server.__class__ = type("Lost", (sound,), {"__call__": lose})
+
+        server.on_upload = hang_up
+    elif end == "job failed":
+        server.job_status["job-2"] = "failed"
+    else:
+        server.stuck.update({"job-2", "job-3"})
+    dialog.publish()
+    if end in ("cancelled", "dialog closed"):
+        wait_for(lambda: dialog.jobs.runs and dialog.jobs.runs[0].jobs)
+    if end == "cancelled":
+        dialog.cancel_running()
+    if end != "dialog closed":
+        settle(dialog)
+    else:
+        dialog.jobs.runs[0].task.cancel()
+    # QGIS asks to save the project, so the new items outlast the program.
+    assert project.isDirty()
+    dialog.done(0)
+    wait_for(lambda: dialog.jobs.runs[0].status != "running")
+    server.__class__ = sound
+    server.on_upload = None
+    server.stuck.clear()
+    server.job_status.clear()
+    sent = [
+        m
+        for m in server.manifests
+        if "datasets" in m and m["maps"][0]["key"] != "map-key"
+    ]
+    again, _ = make_dialog(server)
+    choose_level(again, "internal")
+    again.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(again)
+    before = len(applies(server))
+    publish(again)
+    next_sent = applies(server)[before]
+    assert next_sent["maps"][0]["key"] != "map-key"
+    keys = set(sent_entries(next_sent))
+    if how != "map fix":
+        assert "parks-key" not in keys
+    if end != "upload refused":
+        assert next_sent["maps"][0]["key"] == sent[-1]["maps"][0]["key"]
+        assert keys == set(sent_entries(sent[-1]))
+    # Done: from here on the project names the new map and updates it.
+    done = identity.map_entry(project, SERVER)["manifest_key"]
+    assert done == next_sent["maps"][0]["key"]
+    last, _ = make_dialog(server)
+    assert not last.as_new_box.isChecked()
+    run_analyze(last)
+    assert server.manifests[-1]["maps"][0]["key"] == done
+
+
+def test_unfinished_new_items_are_saved_with_the_project(make_dialog, tmp_path):
+    project = QgsProject.instance()
+    items = {"": "qgis-map-1", "layer": "qgis-1"}
+    identity.remember_new_items(project, SERVER, items)
+    path = str(tmp_path / "town.qgz")
+    assert project.write(path)
+    project.clear()
+    assert identity.new_items(project, SERVER) == {}
+    assert project.read(path)
+    assert identity.new_items(project, SERVER) == items
+
+
+def test_unticking_publish_as_new_after_an_unfinished_one_updates_the_old_items(
+    make_dialog,
+):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",))
+    project = QgsProject.instance()
+    identity.remember_new_items(
+        project, SERVER, {"": "new-map", parks.id(): "new-parks", "other": "kept"}
+    )
+    again, _ = make_dialog(server)
+    assert again.as_new_box.isChecked()
+    again.as_new_box.setChecked(False)
+    choose_level(again, "internal")
+    again.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(again)
+    publish(again)
+    assert set(sent_entries(applies(server)[0])) == {"parks-key"}
+    # Another dialog's unfinished items stay noted.
+    assert identity.new_items(project, SERVER) == {"other": "kept"}
 
 
 def test_unticking_publish_as_new_updates_the_old_items(make_dialog):

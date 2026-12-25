@@ -196,9 +196,6 @@ class Record:
     # publish of layers, and each layer's by manifest key.
     details: dict[str, Any] = field(default_factory=dict)
     layer_details: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # A publish as new: the project stops naming the earlier map even when the
-    # new one isn't written yet, so the next publish can't replace the old map.
-    as_new: bool = False
     # The server basemap the project's basemap matched, "" for none; None
     # keeps what the last publish recorded, as does a publish whose basemap
     # GeoLens kept.
@@ -267,8 +264,6 @@ class Record:
             identity.remember_sharing(
                 self.project, url, self.sharing_level, self.sharing_groups
             )
-        if self.as_new and self.map_key and not outcome.map_written:
-            identity.record_map(self.project, url, {})
         if not (outcome.map_written and self.map_key):
             return
         for key, (layer_id, dataset_id) in self.references.items():
