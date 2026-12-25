@@ -2168,6 +2168,54 @@ def test_several_web_layers_keep_their_own_names(make_dialog):
     assert titles == ["parks", "lakes"]
 
 
+def test_a_message_with_a_code_the_plugin_does_not_know_is_shown(make_dialog):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",))
+    row = {"severity": "warning", "fix": "Look at it."}
+    server.entry_messages = [{**row, "code": "A998", "message": "New about data."}]
+    server.map_messages = [{**row, "code": "A999", "message": "New about the map."}]
+    run_analyze(dialog)
+
+    def shown():
+        table = dialog.messages_table
+        return {
+            table.item(row, 1).text(): table.item(row, 3).text()
+            for row in range(table.rowCount())
+        }
+
+    expected = {"A998": "New about data.", "A999": "New about the map."}
+    assert expected.items() <= shown().items()
+    assert dialog.publish_allowed()
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    publish(dialog)
+    assert expected.items() <= shown().items()
+    (item,) = [m for m in dialog.jobs.runs[0].outcome.messages if m.code == "A999"]
+    assert (item.severity, item.fix) == ("warning", "Look at it.")
+
+
+def test_the_whole_text_of_a_message_can_be_read(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    text = "A long sentence that says what happens to this layer. " * 8
+    server.map_messages = [
+        {"severity": "warning", "code": "A999", "message": text, "fix": text}
+    ]
+    dialog.resize(700, 600)
+    dialog.show()
+    run_analyze(dialog)
+    table = dialog.messages_table
+    row = next(r for r in range(table.rowCount()) if table.item(r, 1).text() == "A999")
+    assert table.item(row, 3).toolTip() == text
+    assert table.item(row, 4).toolTip() == text
+
+    def fits():
+        QgsApplication.processEvents()
+        return table.rowHeight(row) >= table.sizeHintForRow(row)
+
+    assert fits()
+    wide = table.rowHeight(row)
+    dialog.resize(560, 600)
+    assert fits() and table.rowHeight(row) > wide
+
+
 def test_analyze_with_nothing_to_report_says_so(make_dialog):
     dialog, _, _ = catalog_dialog(make_dialog, ("parks",))
     dialog._show_messages([])

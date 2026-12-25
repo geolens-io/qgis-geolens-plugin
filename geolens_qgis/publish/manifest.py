@@ -20,6 +20,7 @@ from qgis.core import (
 )
 
 from ..i18n import tr
+from .analyze import note_items
 from .export import _SERVICE_RASTER_PROVIDERS, RASTER, TABLE, VECTOR
 from .metadata import dataset_metadata
 from .style.layer import MAX_NAME, convert_layer
@@ -197,6 +198,10 @@ def one_line(text: str) -> str:
     dropped, as a loss item needs."""
     kept = (c for c in str(text) if c.isspace() or unicodedata.category(c) != "Cc")
     return " ".join("".join(kept).split())
+
+
+def _note_name(name: str) -> str:
+    return one_line(name) or tr("Layer")
 
 
 def _trim(text: str, limit: int) -> str:
@@ -554,7 +559,7 @@ def draft(
         if placement:
             losses = losses + _place_in_folder(entry, index, placement)
         layers.append(entry)
-        loss_items.extend(losses)
+        loss_items.extend(note_items(_note_name(choice.layer.name()), losses))
         if losses:
             result.losses[choice.key] = losses
     if not layers:
@@ -611,13 +616,12 @@ def draft(
                     "detail": f"{why} {fallback}",
                 }
             ]
-    loss_items.extend(result.basemap_losses)
+    if result.basemap_losses:
+        loss_items.extend(note_items(_note_name(base.name()), result.basemap_losses))
     for layer in skipped or ():
         if base is None or layer.layer_id != base.id():
-            item = {"path": f"layers/{one_line(layer.name)}", "kind": layer.kind}
-            if layer.detail:
-                item["detail"] = one_line(layer.detail)
-            loss_items.append(item)
+            left_out = {"kind": layer.kind, "detail": one_line(layer.detail)}
+            loss_items.extend(note_items(_note_name(layer.name), [left_out]))
     entry["styling"] = styling
     entry.update(sharing.fields())
     if loss_items:

@@ -463,9 +463,28 @@ class MessagesTable(QTableWidget):
         self.setWordWrap(True)
         self.verticalHeader().setVisible(False)
         header = self.horizontalHeader()
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        for column in (3, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        # Each row is as high as its whole text, measured once all columns have
+        # their new width. A scroll bar that came and went would change it again.
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        header.sectionResized.connect(
+            self._fit_rows, Qt.ConnectionType.QueuedConnection
+        )
         self.setAccessibleName(tr("Analyze messages"))
         self.cellDoubleClicked.connect(lambda row, _column: self._run_fix(row))
+
+    @pyqtSlot(int, int, int)
+    def _fit_rows(self, *_):
+        self.resizeRowsToContents()
+
+    def fit_columns(self):
+        """Give the short columns their text's width, a layer's name at most
+        a quarter of the table's, and the messages the rest."""
+        for column in range(3):
+            self.resizeColumnToContents(column)
+        self.setColumnWidth(2, min(self.columnWidth(2), max(self.width() // 4, 80)))
+        self.resizeRowsToContents()
 
     def keyPressEvent(self, event):
         if (
@@ -3057,8 +3076,9 @@ class PublishDialog(QDialog):
                     fix,
                 )
             ):
+                item.setToolTip(item.text())
                 table.setItem(row, column, item)
-        table.resizeRowsToContents()
+        table.fit_columns()
         table.setVisible(bool(rows))
         self.fix_button.setVisible(bool(rows))
         self.no_messages.setVisible(not rows)

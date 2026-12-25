@@ -6,6 +6,7 @@ from typing import Any
 
 from qgis.PyQt.QtGui import QPainter
 
+from ...i18n import tr
 from .labels import label_config
 from .loss import LossLog
 from .renderers import convert_renderer
@@ -113,7 +114,7 @@ def convert_layer(
     style = convert_renderer(layer, losses)
     normal = QPainter.CompositionMode.CompositionMode_SourceOver
     if layer.blendMode() != normal or layer.featureBlendMode() != normal:
-        losses.add("symbol_style", "blendMode")
+        losses.add("symbol_style", "blendMode", tr("blend mode"))
     if shows_no_scale(layer):
         losses.add(
             "scale_range_clamped",

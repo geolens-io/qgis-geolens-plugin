@@ -237,25 +237,8 @@ def _loss_fix(kind: str, path: str) -> str:
     return fixes.get(kind, tr("Change the renderer, or accept"))
 
 
-def _loss_text(code: str, kind: str, detail: str) -> str:
-    if code == "A061":
-        return tr("The renderer isn't supported, so a single symbol is published.")
-    if kind in {"basemap", "nested_group"} and detail:
-        return detail
-    if kind == "label_style" and detail:
-        units = {
-            "MapUnits kept as pixels": tr("map units treated as pixels"),
-            "MetersInMapUnits kept as pixels": tr("metres treated as pixels"),
-            "Percentage kept as pixels": tr("percentages treated as pixels"),
-        }
-        return tr("GeoLens can't keep these label settings ({detail}).").format(
-            detail=units.get(detail, detail)
-        )
-    if kind == "raster_style" and detail:
-        return tr(
-            "GeoLens will use its default raster style and drop these settings "
-            "({detail})."
-        ).format(detail=detail)
+def kind_text(kind: str) -> str:
+    """What a loss of `kind` is about, in the words of the dialog."""
     names = {
         "symbol_style": tr("symbols"),
         "rule_style": tr("styling rules"),
@@ -267,27 +250,87 @@ def _loss_text(code: str, kind: str, detail: str) -> str:
         "raster_style": tr("raster display"),
         "nested_group": tr("nested groups"),
         "basemap": tr("basemap"),
+        "external_layer": tr("not published"),
+        "unsupported_layer": tr("not published"),
+        "non_spatial_layer": tr("table, not shown on the map"),
     }
+    return names.get(kind, tr("layer display"))
+
+
+def detail_text(kind: str, detail: str) -> str:
+    """`detail` as the user reads it."""
+    units = {
+        "MapUnits kept as pixels": tr("map units treated as pixels"),
+        "MetersInMapUnits kept as pixels": tr("metres treated as pixels"),
+        "Percentage kept as pixels": tr("percentages treated as pixels"),
+    }
+    return units.get(detail, detail)
+
+
+def joined_details(items) -> str:
+    """The details of the same kind of loss, each once."""
+    found = [detail_text(i["kind"], i["detail"]) for i in items if i.get("detail")]
+    return "; ".join(dict.fromkeys(found))
+
+
+def by_kind(items, key=lambda item: item["kind"]) -> list[list[dict[str, Any]]]:
+    """`items` gathered by `key`, in the order each first occurs."""
+    found: dict[Any, list[dict[str, Any]]] = {}
+    for item in items:
+        found.setdefault(key(item), []).append(item)
+    return list(found.values())
+
+
+def note_items(name: str, items) -> list[dict[str, Any]]:
+    """One line of the map's notes for each kind of loss of the layer `name`."""
+    found = []
+    for same in by_kind(items):
+        item = {"path": name, "kind": kind_text(same[0]["kind"])}
+        detail = joined_details(same)
+        if detail:
+            item["detail"] = detail
+        found.append(item)
+    return found
+
+
+def _loss_text(code: str, kind: str, detail: str) -> str:
+    if code == "A061":
+        return tr("The renderer isn't supported, so a single symbol is published.")
+    if kind in {"basemap", "nested_group"} and detail:
+        return detail
+    if kind == "label_style" and detail:
+        return tr("GeoLens can't keep these label settings ({detail}).").format(
+            detail=detail
+        )
+    if kind == "raster_style" and detail:
+        return tr(
+            "GeoLens will use its default raster style and drop these settings "
+            "({detail})."
+        ).format(detail=detail)
     return tr("Styling will be simplified: {kind}{detail}.").format(
-        kind=names.get(kind, tr("layer display")),
+        kind=kind_text(kind),
         detail=f" ({detail})" if detail else "",
     )
 
 
 def loss_messages(items: Iterable[dict], layer_name: str, layer_id: str) -> list:
-    """One row per styling loss item."""
-    found = []
-    for item in items:
+    """One row for each problem of the layer, with all its details."""
+
+    def problem(item):
         kind, path = item["kind"], item.get("path", "")
-        code = analyze_code(kind, path)
+        return analyze_code(kind, path), kind, _loss_fix(kind, path)
+
+    found = []
+    for same in by_kind(items, problem):
+        code, kind, fix = problem(same[0])
         found.append(
             Message(
                 code,
                 WARNING,
-                _loss_text(code, kind, item.get("detail", "")),
+                _loss_text(code, kind, joined_details(same)),
                 layer=layer_name,
                 layer_id=layer_id,
-                fix=_loss_fix(kind, path),
+                fix=fix,
                 action=FIX_LAYER,
             )
         )
