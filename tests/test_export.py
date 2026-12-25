@@ -2,6 +2,7 @@
 
 import hashlib
 import itertools
+import time
 
 import pytest
 
@@ -20,7 +21,7 @@ from qgis.core import (  # noqa: E402
     QgsVectorLayer,
     QgsVectorTileLayer,
 )
-
+from qgis.PyQt.QtCore import QDate, QTime  # noqa: E402
 
 from geolens_qgis.publish.analyze import issue_messages  # noqa: E402
 from geolens_qgis.publish.export import (  # noqa: E402
@@ -115,6 +116,56 @@ def test_a_spatial_layer_with_a_null_geometry_still_exports(tmp_path):
     layer.dataProvider().addFeatures([empty])
     (exported,) = run([layer], tmp_path).result.exported
     assert feature_count(exported.path) == 3
+
+
+def test_dates_and_times_keep_their_type(tmp_path):
+    from osgeo import ogr
+
+    layer = memory_layer(
+        "Point",
+        "visits",
+        rows=0,
+        fields="field=day:date&field=at:time&field=geom:string",
+    )
+    feature = QgsFeature(layer.fields())
+    feature.setAttributes([QDate(1950, 1, 15), QTime(9, 5), "a"])
+    feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(1, 2)))
+    bare = QgsFeature(layer.fields())
+    bare.setAttributes([QDate(2020, 2, 3), None, "b"])
+    layer.dataProvider().addFeatures([feature, bare])
+    (exported,) = run([layer], tmp_path).result.exported
+    assert exported.kind == "vector" and exported.path.suffix == ".gpkg"
+    dataset = ogr.Open(str(exported.path))
+    table = dataset.GetLayer(0)
+    fields = table.GetLayerDefn()
+    assert fields.GetFieldDefn(0).GetType() == ogr.OFTDate
+    first, second = list(table)
+    assert first.GetField("day") == "1950/01/15" and first.GetField("at") == "09:05:00"
+    assert not first.GetGeometryRef().IsEmpty()
+    # QGIS writes a missing geometry as an empty one.
+    assert second.GetGeometryRef().IsEmpty()
+    assert [f.GetName() for f in (fields.GetFieldDefn(i) for i in range(3))] == [
+        "day",
+        "at",
+        "geom",
+    ]
+
+
+@pytest.mark.parametrize("geometry", ["NoGeometry", "Point"])
+def test_an_unchanged_geopackage_export_keeps_its_checksum(geometry, tmp_path):
+    from osgeo import gdal
+
+    layer = memory_layer(geometry, "people", fields="field=name:string&field=d:date")
+    sums = set()
+    for folder in ("one", "two"):
+        (tmp_path / folder).mkdir()
+        (exported,) = run([layer], tmp_path / folder).result.exported
+        assert exported.path.suffix == ".gpkg"
+        sums.add(exported.sha256)
+        # test-wait: the file would hold the time of its export, in milliseconds.
+        time.sleep(0.05)
+    assert len(sums) == 1
+    assert gdal.GetThreadLocalConfigOption("OGR_CURRENT_DATE") is None
 
 
 def test_a_table_without_geometry_becomes_a_geopackage(tmp_path):

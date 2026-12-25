@@ -16,6 +16,7 @@ from typing import Iterable
 from urllib.parse import urlparse
 from xml.parsers import expat
 
+from qgis.PyQt.QtCore import QMetaType
 from qgis.core import (
     Qgis,
     QgsFeatureRequest,
@@ -63,6 +64,7 @@ _UNSAFE_FILE_CHARS = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]')
 # A GeoPackage table must not take the layer's name: a layer called
 # gpkg_contents would collide with the file's own metadata tables.
 _TABLE_NAME = "geolens_table"
+_GEOPACKAGE_DATE = "2000-01-01T00:00:00.000Z"
 _WINDOWS_DEVICE_NAMES = re.compile(r"(?i)(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])")
 
 
@@ -380,17 +382,47 @@ def _free_name(fields, name: str) -> str:
     return name
 
 
+def _needs_geopackage(job: _Job) -> bool:
+    """Whether FlatGeobuf would lose something: it holds no table, turns a
+    date into a timestamp and drops a time of day."""
+    return job.kind == TABLE or any(
+        field.type() in (QMetaType.Type.QDate, QMetaType.Type.QTime)
+        for field in job.fields
+    )
+
+
 def _write_vector(job: _Job, path: Path, transform_context, is_canceled) -> None:
+    from osgeo import gdal
+
+    geopackage = _needs_geopackage(job)
+    # Missing from the Python bindings of an old GDAL.
+    set_option = getattr(gdal, "SetThreadLocalConfigOption", lambda *_: None)
     options = QgsVectorFileWriter.SaveVectorOptions()
-    options.driverName = "GPKG" if job.kind == TABLE else "FlatGeobuf"
+    options.driverName = "GPKG" if geopackage else "FlatGeobuf"
     options.fileEncoding = "UTF-8"
     if job.kind == VECTOR:
         # FlatGeobuf refuses features with no geometry while it builds an index.
         options.layerOptions = ["SPATIAL_INDEX=NO"]
-    elif job.kind == TABLE:
-        # The driver would adopt a source field called "fid" as its primary key.
-        options.layerOptions = [f"FID={_free_name(job.fields, '_geolens_fid')}"]
-    options.layerName = _TABLE_NAME if job.kind == TABLE else path.stem
+    if geopackage:
+        # The driver would adopt a source field called "fid" as its primary key,
+        # and refuses one named as the geometry column.
+        options.layerOptions = [
+            *options.layerOptions,
+            f"FID={_free_name(job.fields, '_geolens_fid')}",
+            f"GEOMETRY_NAME={_free_name(job.fields, 'geom')}",
+        ]
+        # It also writes the time of the export, and GeoLens takes a file with
+        # another checksum for changed data.
+        set_option("OGR_CURRENT_DATE", _GEOPACKAGE_DATE)
+    try:
+        _write_features(job, path, transform_context, is_canceled, options)
+    finally:
+        if geopackage:
+            set_option("OGR_CURRENT_DATE", None)
+
+
+def _write_features(job, path, transform_context, is_canceled, options) -> None:
+    options.layerName = path.stem if options.driverName == "FlatGeobuf" else _TABLE_NAME
     writer = QgsVectorFileWriter.create(
         str(path), job.fields, job.wkb_type, job.crs, transform_context, options
     )
@@ -553,7 +585,7 @@ class ExportTask(QgsTask):
     def _export(self, job: _Job) -> ExportedLayer:
         path = job.existing_geotiff
         if path is None:
-            suffix = ".fgb" if job.kind == VECTOR else ".gpkg"
+            suffix = ".gpkg" if _needs_geopackage(job) else ".fgb"
             path = _unique_path(self.folder, safe_file_stem(job.name), suffix)
         try:
             if job.existing_geotiff is None:
