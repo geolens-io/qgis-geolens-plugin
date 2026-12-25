@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from qgis.PyQt.QtCore import QLocale
+
 from ..client import GeoLensError
 from ..i18n import tr
 from .style.loss import analyze_code
@@ -164,7 +166,6 @@ def public_refused(document: dict[str, Any]) -> str:
 def issue_messages(issues: Iterable[Any]) -> list[Message]:
     """The export plan's issues as Analyze rows."""
     texts = {
-        "A010": tr("The exported file is larger than the server accepts."),
         "A030": tr("This layer can't be published and will be skipped."),
         "A031": tr("This layer is empty and will be skipped."),
         "A032": tr(
@@ -176,27 +177,43 @@ def issue_messages(issues: Iterable[Any]) -> list[Message]:
         ),
     }
     fixes = {
-        "A010": tr("Filter features, simplify, or ask the admin"),
         "A030": tr("Remove it, or accept the skip"),
         "A031": tr("Remove it, or accept the skip"),
     }
+
+    def text(issue):
+        if issue.has_sidecars:
+            return tr("This GeoTIFF will be skipped because it has sidecar files.")
+        if issue.code == "A010":
+            size = QLocale().formattedDataSize
+            return tr(
+                "The file to upload is {size}. The server accepts {limit} at most."
+            ).format(size=size(issue.size), limit=size(issue.limit))
+        return texts.get(issue.code, issue.message)
+
+    def fix(issue):
+        if issue.has_sidecars:
+            return tr("Export a self-contained GeoTIFF and use that copy")
+        if issue.code == "A010" and issue.is_raster:
+            return tr(
+                "Clip, compress or resample the raster, or ask an admin to raise "
+                "the limit"
+            )
+        if issue.code == "A010":
+            return tr(
+                "Filter or simplify the features, or ask an admin to raise the limit"
+            )
+        return fixes.get(issue.code, "")
+
     return [
         Message(
             issue.code,
             issue.severity,
-            (
-                tr("This GeoTIFF will be skipped because it has sidecar files.")
-                if issue.has_sidecars
-                else texts.get(issue.code, issue.message)
-            ),
+            text(issue),
             layer=issue.layer_name,
             layer_id=issue.layer_id,
-            fix=(
-                tr("Export a self-contained GeoTIFF and use that copy")
-                if issue.has_sidecars
-                else fixes.get(issue.code, "")
-            ),
-            action=FIX_LAYER if issue.code in fixes else "",
+            fix=fix(issue),
+            action=FIX_LAYER if issue.code in fixes or issue.code == "A010" else "",
         )
         for issue in issues
     ]
@@ -306,7 +323,10 @@ def error_message(error: Exception) -> Message:
         )
     if status == 413 or (status == 422 and code == "file_size_exceeded"):
         return Message(
-            "A010", ERROR, tr("The exported file is larger than the server accepts.")
+            "A010",
+            ERROR,
+            tr("The exported file is larger than the server accepts."),
+            fix=tr("Publish less data, or ask an admin to raise the limit"),
         )
     text = str(error) if isinstance(error, GeoLensError) else repr(error)
     return Message("A099", ERROR, text)

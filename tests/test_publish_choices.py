@@ -1848,3 +1848,22 @@ def test_the_compare_list_leaves_the_question_readable(qgis_app, datasets):
     assert dialog.scroll.height() >= min(full, publish_module.SUMMARY_HEIGHT)
     assert dialog.changes.height() >= publish_module.CHANGES_HEIGHT
     dialog.close()
+
+
+@pytest.mark.parametrize("raster", [True, False])
+def test_a_file_too_large_names_both_sizes_and_fitting_advice(
+    make_dialog, tmp_path, raster
+):
+    if raster:
+        QgsProject.instance().addMapLayer(geotiff(tmp_path / "trails.tif"))
+    else:
+        point_layer("trails")
+    document = capabilities()
+    document["upload"]["max_file_size_bytes"] = 200
+    dialog, _ = make_dialog(FakeServer(document=document))
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if m.code == "A010"]
+    assert row.message.endswith("The server accepts 200 bytes at most.")
+    size = row.message.removeprefix("The file to upload is ").split(". The")[0]
+    assert size.endswith(("bytes", "KiB")) and size != "200 bytes"
+    assert ("raster" in row.fix) == raster and ("features" in row.fix) != raster

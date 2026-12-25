@@ -77,6 +77,10 @@ class Issue:
     loss_kind: str = ""
     loss_detail: str = ""
     has_sidecars: bool = False
+    is_raster: bool = False
+    # For a file over the server's limit: its size and the limit, in bytes.
+    size: int = 0
+    limit: int = 0
 
 
 @dataclass(frozen=True)
@@ -568,8 +572,10 @@ class ExportTask(QgsTask):
                     "error",
                     job.layer_id,
                     job.name,
-                    f"The exported file is {size:,} bytes, over the server's "
-                    f"limit of {self.max_file_size_bytes:,}.",
+                    "The exported file is larger than the server accepts.",
+                    is_raster=job.kind == RASTER,
+                    size=size,
+                    limit=self.max_file_size_bytes,
                 )
             )
         return ExportedLayer(
