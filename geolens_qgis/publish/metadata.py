@@ -61,6 +61,14 @@ def layer_title(layer) -> str:
     return _clean(layer.metadata().title()) or layer.name()
 
 
+def layer_words(layer) -> dict[str, str]:
+    """The name and description a layer has in QGIS."""
+    return {
+        "name": layer_title(layer),
+        "description": _clean(layer.metadata().abstract()),
+    }
+
+
 def dataset_metadata(layer, project_metadata) -> dict[str, Any]:
     """Return the manifest fields a layer's metadata fills in.
 

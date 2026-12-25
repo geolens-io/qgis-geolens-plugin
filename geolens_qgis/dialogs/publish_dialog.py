@@ -71,7 +71,7 @@ from ..publish.manifest import (
     set_public_fallback,
     set_sharing,
 )
-from ..publish.metadata import dataset_metadata, layer_title
+from ..publish.metadata import dataset_metadata, layer_title, layer_words
 from ..publish.style.layer import hidden_fields
 from .jobs_dock import RUNNING, JobsDock, Run
 from .result_card import ResultCard, card_for
@@ -84,6 +84,8 @@ LEVELS = ("private", "internal", "public")
 # Share of the dialog the Content tab's Item column may take; longer names elide.
 ITEM_COLUMN_SHARE = 0.4
 SEVERITY_ORDER = {analyze.ERROR: 0, analyze.WARNING: 1, analyze.INFO: 2}
+# The most collections one request for them returns.
+COLLECTIONS_LISTED = 200
 # The overwrite warning's answers.
 CONTINUE = "continue"
 AS_NEW = "as_new"
@@ -851,6 +853,10 @@ class PublishDialog(QDialog):
         self._filled: dict[str, str] = {}
         self._typed: dict[str, dict[str, str]] = {}
         self._ticked: dict[str, set[str]] = {}
+        # The fields whose remembered values differ between the layers.
+        self._differing: set[str] = set()
+        # The ids of all collections there, or None when they aren't known.
+        self._collection_ids: set[str] | None = None
         # The collection as last sent there.
         self._sent_collection: dict | None = None
         # Copies shared like their original instead of as shown, by layer id, ""
@@ -1265,14 +1271,62 @@ class PublishDialog(QDialog):
             details = identity.remembered_details(self.project, saved.url)
             name = identity.map_entry(self.project, saved.url).get("name")
             return {"name": name, **details}
-        for layer in self.layers:
-            details = identity.layer_entry(layer, saved.url).get("details")
-            if isinstance(details, dict) and details:
-                named = len(self.layers) == 1 and details.get("of") == layer_title(
-                    layer
+        own = [self._own_details(layer, saved) for layer in self.layers]
+        if len(own) == 1:
+            return own[0]
+        return {
+            field: value
+            for field, value in (own[0] if own else {}).items()
+            if field != "name" and all(o.get(field) == value for o in own)
+        }
+
+    def _own_details(self, layer, saved) -> dict:
+        """What was last published to `saved` for `layer` alone. A name or
+        description typed there ends when the layer's own changes in QGIS."""
+        stored = identity.layer_entry(layer, saved.url).get("details")
+        details = dict(stored) if isinstance(stored, dict) else {}
+        before = details.pop("of", None)
+        for field, text in layer_words(layer).items():
+            if not isinstance(before, dict) or before.get(field) != text:
+                details.pop(field, None)
+        return details
+
+    def _show_differing(self, saved):
+        """Find the General fields whose remembered values differ between the
+        layers, and say in each that every layer keeps its own."""
+        self._differing = set()
+        if self.mode == "layer" and len(self.layers) > 1:
+            own = [self._own_details(layer, saved) for layer in self.layers]
+            parts = {
+                "description": ("description",),
+                "tags": ("tags",),
+                "collection": ("collection", "collection_name"),
+            }
+            self._differing = {
+                field
+                for field, stored in parts.items()
+                if any(
+                    (o.get(s) or "") != (own[0].get(s) or "")
+                    for o in own
+                    for s in stored
                 )
-                return details if named else {**details, "name": ""}
-        return {}
+            }
+        for field, box in (
+            ("description", self.summary_edit),
+            ("tags", self.tags_edit),
+            ("collection", self.collection_combo.lineEdit()),
+        ):
+            text = tr("Each layer keeps its own") if field in self._differing else ""
+            box.setPlaceholderText(text)
+
+    def _keeps_own(self, field) -> bool:
+        """Whether each layer keeps its own remembered `field`: they differ,
+        and the user typed nothing for all of them."""
+        if field == "name":
+            return self.mode == "layer" and len(self.layers) > 1
+        return field in self._differing and self._fields()[field] == self._filled.get(
+            field
+        )
 
     def _show_server_fields(self, saved):
         """Fill the General fields for `saved` with what was last published
@@ -1298,6 +1352,7 @@ class PublishDialog(QDialog):
             "tags": str(details.get("tags") or ""),
             "collection": str(details.get("collection_name") or ""),
         }
+        self._show_differing(saved)
         for field, text in {**self._filled, **self._typed.get(server, {})}.items():
             self._show_field(field, text)
 
@@ -1404,6 +1459,9 @@ class PublishDialog(QDialog):
         self.editing_label.setText(
             tr("On") if flags.get("enable_dataset_editing") else tr("Off")
         )
+        # GeoLens lists at most this many.
+        listed = bool(document.get("me")) and len(collections) < COLLECTIONS_LISTED
+        self._collection_ids = {c["id"] for c in collections} if listed else None
         current = self.collection_combo.currentText()
         self.collection_combo.clear()
         self.collection_combo.addItem("", None)
@@ -2269,15 +2327,15 @@ class PublishDialog(QDialog):
                 and (state is None or state[0] != "public")
             ):
                 hidden_public += 1
-            typed = self._typed_for(choice.layer, stored)
+            typed = self._details_for(choice.layer, saved)
             entry = dataset_entry(
                 choice,
                 item,
                 "",
                 project=self.project,
                 intent=update_intent if choice.published else intent,
-                tags=self.tags(),
-                collection=self.collection(),
+                tags=[t.strip() for t in typed["tags"].split(",") if t.strip()],
+                collection=typed["collection"],
                 sharing=entry_sharing,
                 title=typed["name"],
                 description=typed["description"],
@@ -2917,6 +2975,7 @@ class PublishDialog(QDialog):
         self._dry_run = None
         if outcome.applied:
             # What was typed is now what this server has.
+            self._differing = {f for f in self._differing if self._keeps_own(f)}
             self._sent_collection = self.collection()
             self._filled = self._fields()
         self._show_as_new()
@@ -2958,62 +3017,77 @@ class PublishDialog(QDialog):
         self.tabs.addTab(self.result_tab, tr("Result"))
         self.tabs.setCurrentWidget(self.result_tab)
 
-    def tags(self) -> list[str]:
-        return [tag.strip() for tag in self.tags_edit.text().split(",") if tag.strip()]
-
     def collection(self) -> dict[str, str] | None:
         text = self.collection_combo.currentText().strip()
         if not text:
             return None
-        if self._sent_collection and text == self._filled.get("collection"):
+        if text == self._filled.get("collection"):
             # GeoLens takes an entry naming it otherwise for a changed one.
-            return dict(self._sent_collection)
+            if self._still_there(self._sent_collection):
+                return dict(self._sent_collection)
         index = self.collection_combo.findText(text)
         found = self.collection_combo.itemData(index) if index >= 0 else None
         return {"id": found} if found else {"name": text}
 
-    def _typed_for(self, layer, stored) -> dict[str, str]:
-        """The name and description typed for a dataset, "" where its layer
-        gives them. A map repeats what Share as Web Layer sent for the layer,
-        for as long as the layer keeps the title it had then."""
-        if self.mode == "layer":
-            # One name can't title several datasets.
-            name = self.name_edit.text().strip() if len(self.layers) == 1 else ""
-            text = self.summary_edit.toPlainText().strip()
-            return {"name": name, "description": text}
-        details = stored.get("details")
-        if not isinstance(details, dict) or details.get("of") != layer_title(layer):
-            details = {}
-        return {
-            field: str(details.get(field) or "").strip()
+    def _still_there(self, collection) -> bool:
+        """Whether `collection`, as sent before, can be sent again: one deleted
+        in GeoLens has to be named, or the data goes in without it."""
+        if not isinstance(collection, dict) or not collection:
+            return False
+        found = collection.get("id")
+        return (
+            not found or self._collection_ids is None or found in self._collection_ids
+        )
+
+    def _details_for(self, layer, saved) -> dict:
+        """What the entry of `layer` takes from the dialog or from what was
+        published for the layer before: `name` and `description`, "" where the
+        layer gives them, `tags`, `collection` as sent and `collection_name`.
+        A map repeats the name and description typed for the layer alone."""
+        own = self._own_details(layer, saved)
+        fields = self._fields()
+        found = {
+            field: (
+                str(own.get(field) or "")
+                if self.mode == "map" or self._keeps_own(field)
+                else fields[field].strip()
+            )
             for field in ("name", "description")
         }
+        found["tags"] = (
+            str(own.get("tags") or "") if self._keeps_own("tags") else fields["tags"]
+        )
+        found["collection"] = self.collection()
+        found["collection_name"] = fields["collection"].strip()
+        if self._keeps_own("collection"):
+            name = str(own.get("collection_name") or "")
+            sent = own.get("collection")
+            if not self._still_there(sent):
+                sent = {"name": name} if name else None
+            found.update(collection=sent, collection_name=name)
+        return found
 
     def _details(self) -> tuple[dict, dict]:
         """What the dialog holds now, to remember: for the project, {} when it
         publishes layers, and for each included layer by id."""
+        saved = self._saved()
+        included = self._included()
+        layers = {
+            layer.id(): {**self._details_for(layer, saved), "of": layer_words(layer)}
+            for layer in included
+        }
+        if self.mode != "map":
+            return {}, layers
         fields = self._fields()
-        shared = {
+        ids = {layer.id() for layer in included}
+        return {
+            "name": fields["name"],
+            "description": fields["description"],
             "tags": fields["tags"],
             "collection": self.collection(),
             "collection_name": fields["collection"].strip(),
-        }
-        named = {"name": fields["name"], "description": fields["description"]}
-        if self.mode == "layer" and len(self.layers) != 1:
-            named["name"] = ""
-        saved = self._saved()
-        layers = {}
-        for layer in self._included():
-            if self.mode == "layer":
-                layers[layer.id()] = {**named, "of": layer_title(layer), **shared}
-            else:
-                stored = identity.layer_entry(layer, saved.url).get("details") or {}
-                layers[layer.id()] = {**stored, **shared}
-        if self.mode != "map":
-            return {}, layers
-        included = {layer.id() for layer in self._included()}
-        left_out = [layer.id() for layer in self.layers if layer.id() not in included]
-        return {**named, **shared, "left_out": left_out}, layers
+            "left_out": [layer.id() for layer in self.layers if layer.id() not in ids],
+        }, layers
 
     def _basemap_excluded(self, layer):
         box = self.in_map.get(layer.id())

@@ -2442,6 +2442,124 @@ def test_several_web_layers_keep_their_own_names(make_dialog):
     assert titles == ["parks", "lakes"]
 
 
+def two_web_layers(make_dialog):
+    """Two layers published one by one with different details."""
+    server = CatalogServer({})
+    roads, parks = point_layer("roads"), point_layer("parks")
+    metadata = parks.metadata()
+    metadata.setAbstract("All parks of the town")
+    parks.setMetadata(metadata)
+    typed = {
+        roads: {"name": "Town roads", "description": "Surveyed", "tags": "roads"},
+        parks: {"name": "parks", "tags": "green"},
+    }
+    typed[roads]["collection"] = "Streets"
+    for layer, fields in typed.items():
+        dialog, _ = make_dialog(server, mode="layer", layers=[layer])
+        fill(dialog, **fields)
+        choose_level(dialog, "internal")
+        run_analyze(dialog)
+        publish(dialog)
+        entry = identity.layer_entry(layer, SERVER)
+        server.live[entry["manifest_key"]] = entry["dataset_id"]
+        dialog.done(0)
+    both, _ = make_dialog(server, mode="layer", layers=[parks, roads])
+    both.overwrite_prompt = lambda info: publish_module.CONTINUE
+    return both, server
+
+
+def told(entry):
+    return (
+        entry["title"],
+        entry.get("description"),
+        entry.get("metadata", {}).get("tags"),
+        entry.get("collection"),
+    )
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_web_layers_keep_their_own_details_unless_the_user_types_some(
+    make_dialog, typed
+):
+    both, server = two_web_layers(make_dialog)
+    assert both._fields() == {
+        "name": "",
+        "description": "",
+        "tags": "",
+        "collection": "",
+    }
+    own = "Each layer keeps its own"
+    boxes = (both.summary_edit, both.tags_edit, both.collection_combo.lineEdit())
+    assert [box.placeholderText() for box in boxes] == [own] * 3
+    if typed:
+        both.tags_edit.setText("town")
+        both.summary_edit.setPlainText("For everyone")
+        both.collection_combo.setCurrentText("Parks")
+    for _ in range(2):
+        run_analyze(both)
+        publish(both)
+        parks, roads = [told(entry) for entry in applies(server)[-1]["datasets"]]
+        if typed:
+            shared = ("For everyone", ["town"], {"id": "c1"})
+            assert parks == ("parks", *shared)
+            assert roads == ("Town roads", *shared)
+        else:
+            assert parks == ("parks", "All parks of the town", ["green"], None)
+            streets = {"name": "Streets"}
+            assert roads == ("Town roads", "Surveyed", ["roads"], streets)
+
+
+def test_details_all_web_layers_share_are_shown(make_dialog):
+    server = CatalogServer({})
+    layers = [point_layer("roads"), point_layer("parks")]
+    dialog, _ = make_dialog(server, mode="layer", layers=layers)
+    fill(dialog, description="Both", tags="town", collection="Streets")
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    publish(dialog)
+    again, _ = make_dialog(server, mode="layer", layers=layers)
+    assert again._fields() == {
+        "name": "",
+        "description": "Both",
+        "tags": "town",
+        "collection": "Streets",
+    }
+    assert again.tags_edit.placeholderText() == ""
+
+
+def test_a_description_corrected_in_qgis_replaces_the_one_typed(make_dialog):
+    server = CatalogServer({})
+    parks = point_layer("parks")
+    dialog, _ = make_dialog(server, mode="layer", layers=[parks])
+    fill(dialog, name="City parks", description="First draft")
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    publish(dialog)
+    metadata = parks.metadata()
+    metadata.setAbstract("Corrected in QGIS")
+    parks.setMetadata(metadata)
+    entry = identity.layer_entry(parks, SERVER)
+    server.live[entry["manifest_key"]] = entry["dataset_id"]
+    again, _ = make_dialog(server)
+    choose_level(again, "internal")
+    run_analyze(again)
+    (sent,) = server.manifests[-1]["datasets"]
+    # The name in QGIS didn't change, so the one typed stays.
+    assert (sent["title"], sent["description"]) == ("City parks", "Corrected in QGIS")
+
+
+def test_a_collection_deleted_in_geolens_is_sent_by_its_name(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    identity.remember_details(
+        QgsProject.instance(),
+        SERVER,
+        {"collection": {"id": "gone"}, "collection_name": "Streets"},
+    )
+    again, _ = make_dialog(server)
+    assert again.collection_combo.currentText() == "Streets"
+    assert again.collection() == {"name": "Streets"}
+
+
 def test_a_message_with_a_code_the_plugin_does_not_know_is_shown(make_dialog):
     dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",))
     row = {"severity": "warning", "fix": "Look at it."}
