@@ -2247,6 +2247,7 @@ def test_the_compare_list_shows_whole_names(qgis_app):
     QgsApplication.processEvents()
     changes = dialog.changes
     assert changes.height() > publish_module.CHANGES_HEIGHT + 40
+    assert dialog.scroll.height() < changes.height() / 2
     assert changes.columnWidth(1) >= changes.fontMetrics().horizontalAdvance(name)
     assert changes.topLevelItem(0).toolTip(1) == name
     dialog.close()

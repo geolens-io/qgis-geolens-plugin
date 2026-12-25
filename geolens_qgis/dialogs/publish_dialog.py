@@ -661,6 +661,8 @@ class OverwriteDialog(QDialog):
 
     def _show_changes(self, shown):
         self.changes.setVisible(shown)
+        # The list gets the height the text has no use for.
+        self.layout().setStretchFactor(self.scroll, 0 if shown else 1)
         if shown:
             # Room for the list beside the text, as far as the screen allows.
             screen = self.screen().availableGeometry().height()
