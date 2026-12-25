@@ -2,6 +2,7 @@
 
 import hashlib
 import itertools
+import json
 import time
 
 import pytest
@@ -118,7 +119,24 @@ def test_a_spatial_layer_with_a_null_geometry_still_exports(tmp_path):
     assert feature_count(exported.path) == 3
 
 
-def test_dates_and_times_keep_their_type(tmp_path):
+@pytest.mark.parametrize(
+    "kind, value", [("map", {"a": [1, 2]}), ("stringlist", ["x", "y, z"])]
+)
+def test_json_and_list_fields_keep_their_values(tmp_path, kind, value):
+    from osgeo import ogr
+
+    layer = memory_layer("Point", "visits", rows=0, fields=f"field=extra:{kind}")
+    feature = QgsFeature(layer.fields())
+    feature.setAttributes([value])
+    feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(1, 2)))
+    layer.dataProvider().addFeatures([feature])
+    (exported,) = run([layer], tmp_path).result.exported
+    dataset = ogr.Open(str(exported.path))
+    (row,) = list(dataset.GetLayer(0))
+    assert json.loads(row.GetField("extra")) == value
+
+
+def test_dates_keep_their_type_and_times_their_text(tmp_path):
     from osgeo import ogr
 
     layer = memory_layer(
@@ -142,8 +160,7 @@ def test_dates_and_times_keep_their_type(tmp_path):
     first, second = list(table)
     assert first.GetField("day") == "1950/01/15" and first.GetField("at") == "09:05:00"
     assert not first.GetGeometryRef().IsEmpty()
-    # QGIS writes a missing geometry as an empty one.
-    assert second.GetGeometryRef().IsEmpty()
+    assert second.GetGeometryRef() is None
     assert [f.GetName() for f in (fields.GetFieldDefn(i) for i in range(3))] == [
         "day",
         "at",
