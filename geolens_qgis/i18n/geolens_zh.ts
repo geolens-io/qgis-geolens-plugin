@@ -52,6 +52,10 @@
         <translation>服务器(&amp;S)：</translation>
     </message>
     <message>
+        <source>&amp;Share like the originals</source>
+        <translation>与原项目相同(&amp;S)</translation>
+    </message>
+    <message>
         <source>&amp;Tags:</source>
         <translation>标签(&amp;T)：</translation>
     </message>
@@ -468,6 +472,10 @@
         <translation>每个图层都以自己的名称发布。</translation>
     </message>
     <message>
+        <source>Each layer keeps its own</source>
+        <translation>每个图层保留各自的值</translation>
+    </message>
+    <message>
         <source>Edit</source>
         <translation>编辑</translation>
     </message>
@@ -844,6 +852,10 @@
         <translation>新建连接</translation>
     </message>
     <message>
+        <source>New copy</source>
+        <translation>新副本</translation>
+    </message>
+    <message>
         <source>New data</source>
         <translation>新数据</translation>
     </message>
@@ -968,8 +980,8 @@
         <translation>组织</translation>
     </message>
     <message>
-        <source>Other items: {count}</source>
-        <translation>其他项目：{count}</translation>
+        <source>Original</source>
+        <translation>原项目</translation>
     </message>
     <message>
         <source>Overwrite on GeoLens?</source>
@@ -1312,8 +1324,16 @@
         <translation>共享设置</translation>
     </message>
     <message>
+        <source>Share the copies with more people?</source>
+        <translation>要与更多人共享副本吗？</translation>
+    </message>
+    <message>
         <source>Share to GeoLens…</source>
         <translation>共享到 GeoLens…</translation>
+    </message>
+    <message>
+        <source>Share with &amp;more people</source>
+        <translation>与更多人共享(&amp;M)</translation>
     </message>
     <message>
         <source>Shared to GeoLens</source>
@@ -1424,6 +1444,10 @@
         <translation>面板中的 API 密钥不是为 {name} 输入的，因此 GeoLens 不会将其发送到 {target}。请重新粘贴。</translation>
     </message>
     <message>
+        <source>The Sharing level or groups changed after you were asked about the new copies, so nothing was published. Run Analyze again.</source>
+        <translation>在询问新副本之后，共享级别或群组发生了变化，因此未发布任何内容。请重新运行分析。</translation>
+    </message>
+    <message>
         <source>The address of the GeoLens server</source>
         <translation>GeoLens 服务器的地址</translation>
     </message>
@@ -1442,10 +1466,6 @@
     <message>
         <source>The configuration is no longer selected.</source>
         <translation>该配置已不再被选中。</translation>
-    </message>
-    <message>
-        <source>The copies would be open to: {who}.</source>
-        <translation>可以打开副本的人：{who}。</translation>
     </message>
     <message>
         <source>The dataset this layer was published to no longer exists in GeoLens, so the layer is published as a new dataset.</source>
@@ -1502,6 +1522,10 @@
     <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>“添加要素”最多下载的要素数量。瓦片不受此限制。</translation>
+    </message>
+    <message>
+        <source>The new copy is shared like the original ({now}). Publish asks before it shares the copy with more people ({level}).</source>
+        <translation>新副本的共享方式与原项目相同（{now}）。发布时会先询问，然后才与更多人共享副本（{level}）。</translation>
     </message>
     <message>
         <source>The new map uses the server default.</source>
@@ -1648,8 +1672,8 @@
         <translation>此图层为空，将被跳过。</translation>
     </message>
     <message>
-        <source>This layer is published as a new dataset with the Sharing level on the General tab. The dataset published before stays in GeoLens.</source>
-        <translation>此图层会按“常规”选项卡上的共享级别作为新数据集发布。以前发布的数据集保留在 GeoLens 中。</translation>
+        <source>This layer is published as a new dataset. The dataset published before stays in GeoLens.</source>
+        <translation>此图层作为新数据集发布。以前发布的数据集保留在 GeoLens 中。</translation>
     </message>
     <message>
         <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
@@ -1684,8 +1708,8 @@
         <translation>此次发布将替换或更新 {server} 上的项目：</translation>
     </message>
     <message>
-        <source>This publishes new items with the Sharing level on the General tab. The ones published before stay in GeoLens.</source>
-        <translation>会按“常规”选项卡上的共享级别发布新项目。以前发布的项目保留在 GeoLens 中。</translation>
+        <source>This publishes new items. The ones published before stay in GeoLens.</source>
+        <translation>会发布新项目。以前发布的项目保留在 GeoLens 中。</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1776,10 +1800,6 @@
         <translation>将要发布的内容</translation>
     </message>
     <message>
-        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
-        <translation>在您选择“作为新项目发布”后，可以打开新副本的人发生了变化，因此未发布任何内容。请重新运行分析。</translation>
-    </message>
-    <message>
         <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
         <translation>原始项目的访问权限发生了变化或无法读取，因此未发布任何内容。请重新运行分析。</translation>
     </message>
@@ -1788,8 +1808,12 @@
         <translation>原始项目的访问权限发生了变化或无法读取，因此未创建新地图。已复制的数据保留在 GeoLens 中。请重新运行分析。</translation>
     </message>
     <message>
-        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
-        <translation>如果选择“作为新项目发布”，能打开以下项目副本的人会比现在能打开这些项目的人更多：</translation>
+        <source>Who could open the new copies</source>
+        <translation>谁可以打开新副本</translation>
+    </message>
+    <message>
+        <source>With the sharing on the General tab, more people could open these new copies than can open the originals. By default each copy is shared like its original.</source>
+        <translation>按“常规”选项卡上的共享设置，可打开这些新副本的人会多于可打开原项目的人。默认情况下，每个副本的共享方式与原项目相同。</translation>
     </message>
     <message>
         <source>You aren't a member of any sharing group on this server.</source>
@@ -2010,6 +2034,10 @@
     <message>
         <source>overlap only where needed</source>
         <translation>仅在必要时允许重叠</translation>
+    </message>
+    <message>
+        <source>owner and administrators</source>
+        <translation>所有者和管理员</translation>
     </message>
     <message>
         <source>palette</source>

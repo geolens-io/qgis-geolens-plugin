@@ -52,6 +52,10 @@
         <translation>&amp;Serveur :</translation>
     </message>
     <message>
+        <source>&amp;Share like the originals</source>
+        <translation>&amp;Partager comme les originaux</translation>
+    </message>
+    <message>
         <source>&amp;Tags:</source>
         <translation>Mo&amp;ts-clés :</translation>
     </message>
@@ -468,6 +472,10 @@
         <translation>Chaque couche est publiée sous son propre nom.</translation>
     </message>
     <message>
+        <source>Each layer keeps its own</source>
+        <translation>Chaque couche garde le sien</translation>
+    </message>
+    <message>
         <source>Edit</source>
         <translation>Modifier</translation>
     </message>
@@ -844,6 +852,10 @@
         <translation>Nouvelle connexion</translation>
     </message>
     <message>
+        <source>New copy</source>
+        <translation>Nouvelle copie</translation>
+    </message>
+    <message>
         <source>New data</source>
         <translation>Nouvelles données</translation>
     </message>
@@ -968,8 +980,8 @@
         <translation>Organisation</translation>
     </message>
     <message>
-        <source>Other items: {count}</source>
-        <translation>Autres éléments : {count}</translation>
+        <source>Original</source>
+        <translation>Original</translation>
     </message>
     <message>
         <source>Overwrite on GeoLens?</source>
@@ -1312,8 +1324,16 @@
         <translation>Paramètres de partage</translation>
     </message>
     <message>
+        <source>Share the copies with more people?</source>
+        <translation>Partager les copies avec plus de personnes ?</translation>
+    </message>
+    <message>
         <source>Share to GeoLens…</source>
         <translation>Partager sur GeoLens…</translation>
+    </message>
+    <message>
+        <source>Share with &amp;more people</source>
+        <translation>Partager avec p&amp;lus de personnes</translation>
     </message>
     <message>
         <source>Shared to GeoLens</source>
@@ -1424,6 +1444,10 @@
         <translation>La clé API du panneau n'a pas été saisie pour {name}, GeoLens ne l'enverra donc pas à {target}. Collez-la de nouveau.</translation>
     </message>
     <message>
+        <source>The Sharing level or groups changed after you were asked about the new copies, so nothing was published. Run Analyze again.</source>
+        <translation>Le niveau de partage ou les groupes ont changé après la question sur les nouvelles copies. Rien n'a donc été publié. Relancez l'analyse.</translation>
+    </message>
+    <message>
         <source>The address of the GeoLens server</source>
         <translation>L'adresse du serveur GeoLens</translation>
     </message>
@@ -1442,10 +1466,6 @@
     <message>
         <source>The configuration is no longer selected.</source>
         <translation>La configuration n'est plus sélectionnée.</translation>
-    </message>
-    <message>
-        <source>The copies would be open to: {who}.</source>
-        <translation>Pourraient ouvrir les copies : {who}.</translation>
     </message>
     <message>
         <source>The dataset this layer was published to no longer exists in GeoLens, so the layer is published as a new dataset.</source>
@@ -1502,6 +1522,10 @@
     <message>
         <source>The most features Add features downloads. Tiles are not limited by this.</source>
         <translation>Le nombre maximal d'entités que télécharge Ajouter des entités. Les tuiles ne sont pas limitées par ce réglage.</translation>
+    </message>
+    <message>
+        <source>The new copy is shared like the original ({now}). Publish asks before it shares the copy with more people ({level}).</source>
+        <translation>La nouvelle copie est partagée comme l'original ({now}). Publier demande avant de la partager avec plus de personnes ({level}).</translation>
     </message>
     <message>
         <source>The new map uses the server default.</source>
@@ -1648,8 +1672,8 @@
         <translation>Cette couche est vide et sera ignorée.</translation>
     </message>
     <message>
-        <source>This layer is published as a new dataset with the Sharing level on the General tab. The dataset published before stays in GeoLens.</source>
-        <translation>Cette couche est publiée comme nouveau jeu de données avec le niveau de partage de l'onglet Général. Le jeu de données publié auparavant reste dans GeoLens.</translation>
+        <source>This layer is published as a new dataset. The dataset published before stays in GeoLens.</source>
+        <translation>Cette couche est publiée comme nouveau jeu de données. Le jeu de données publié auparavant reste dans GeoLens.</translation>
     </message>
     <message>
         <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
@@ -1684,8 +1708,8 @@
         <translation>Cette publication remplace ou met à jour des éléments sur {server} :</translation>
     </message>
     <message>
-        <source>This publishes new items with the Sharing level on the General tab. The ones published before stay in GeoLens.</source>
-        <translation>De nouveaux éléments sont publiés avec le niveau de partage de l'onglet Général. Ceux publiés auparavant restent dans GeoLens.</translation>
+        <source>This publishes new items. The ones published before stay in GeoLens.</source>
+        <translation>De nouveaux éléments sont publiés. Ceux publiés auparavant restent dans GeoLens.</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1776,10 +1800,6 @@
         <translation>Ce qui sera publié</translation>
     </message>
     <message>
-        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
-        <translation>Les personnes pouvant ouvrir les nouvelles copies ont changé après que vous avez choisi Publier comme nouveau. Rien n'a donc été publié. Relancez l'analyse.</translation>
-    </message>
-    <message>
         <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
         <translation>Les droits d'accès aux éléments d'origine ont changé ou n'ont pas pu être lus. Rien n'a donc été publié. Relancez l'analyse.</translation>
     </message>
@@ -1788,8 +1808,12 @@
         <translation>Les droits d'accès aux éléments d'origine ont changé ou n'ont pas pu être lus. La nouvelle carte n'a donc pas été créée. Les données copiées restent dans GeoLens. Relancez l'analyse.</translation>
     </message>
     <message>
-        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
-        <translation>Avec Publier comme nouveau, les copies de ces éléments pourraient être ouvertes par plus de personnes que les éléments actuels :</translation>
+        <source>Who could open the new copies</source>
+        <translation>Qui pourrait ouvrir les nouvelles copies</translation>
+    </message>
+    <message>
+        <source>With the sharing on the General tab, more people could open these new copies than can open the originals. By default each copy is shared like its original.</source>
+        <translation>Avec le partage de l'onglet Général, plus de personnes pourraient ouvrir ces nouvelles copies que les originaux. Par défaut, chaque copie est partagée comme son original.</translation>
     </message>
     <message>
         <source>You aren't a member of any sharing group on this server.</source>
@@ -2010,6 +2034,10 @@
     <message>
         <source>overlap only where needed</source>
         <translation>chevauchement uniquement si nécessaire</translation>
+    </message>
+    <message>
+        <source>owner and administrators</source>
+        <translation>propriétaire et administrateurs</translation>
     </message>
     <message>
         <source>palette</source>
