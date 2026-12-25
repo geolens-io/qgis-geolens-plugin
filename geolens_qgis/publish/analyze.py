@@ -26,6 +26,7 @@ INFO = "info"
 KEPT_PART = "A075"
 REMOVED_LAYER = "A059"
 NOT_OWNED = "A050"
+RASTER_NOT_REPLACED = "A054"
 # A dataset entry without the status a new dataset needs. The plugin leaves it
 # out only for a dataset it updates, so that dataset was deleted meanwhile.
 STATUS_MISSING = "A021"
@@ -34,6 +35,8 @@ FIX_CONNECTION = "connection"
 FIX_LAYER = "layer_properties"
 FIX_SYNC = "sync"
 FIX_SHARING = "sharing"
+FIX_AS_NEW = "layer_as_new"
+FIX_MAP_AS_NEW = "map_as_new"
 
 MIN_SERVER_VERSION = (1, 35, 0)
 # From this version an update may leave `publication` out and keep the status.
@@ -309,7 +312,9 @@ def error_message(error: Exception) -> Message:
     return Message("A099", ERROR, text)
 
 
-def _server_message(raw: Any, layer: str, key: str = "") -> Message | None:
+def _server_message(
+    raw: Any, layer: str, key: str = "", layer_id: str = "", is_map: bool = False
+) -> Message | None:
     if not isinstance(raw, dict) or not isinstance(raw.get("code"), str):
         return None
     severity = raw.get("severity")
@@ -323,12 +328,33 @@ def _server_message(raw: Any, layer: str, key: str = "") -> Message | None:
             layer=layer,
             fix=tr("Run Analyze again to publish it as a new dataset."),
             key=key,
+            layer_id=layer_id,
+        )
+    if is_map and raw["code"] == NOT_OWNED:
+        return Message(
+            NOT_OWNED,
+            ERROR,
+            str(raw.get("message") or ""),
+            fix=tr("Publish as a new map"),
+            action=FIX_MAP_AS_NEW,
+        )
+    if not is_map and layer_id and raw["code"] in (NOT_OWNED, RASTER_NOT_REPLACED):
+        return Message(
+            raw["code"],
+            ERROR,
+            str(raw.get("message") or ""),
+            layer=layer,
+            layer_id=layer_id,
+            fix=tr("Publish this layer as a new dataset"),
+            action=FIX_AS_NEW,
+            key=key,
         )
     return Message(
         raw["code"],
         severity if severity in (ERROR, WARNING, INFO) else ERROR,
         str(raw.get("message") or ""),
         layer=layer,
+        layer_id=layer_id,
         fix=str(raw.get("fix") or ""),
         action=FIX_SHARING if raw["code"] in ("A020", "A056", "A057") else "",
         key=key,
@@ -338,13 +364,16 @@ def _server_message(raw: Any, layer: str, key: str = "") -> Message | None:
 def server_messages(
     response: dict[str, Any],
     names: dict[str, str],
+    layer_ids: dict[str, str] | None = None,
 ) -> list[Message]:
-    """The dry run's coded messages, with the layer names `names` maps keys to.
+    """The dry run's coded messages, with the layer names `names` maps keys to
+    and the project layers `layer_ids` maps them to.
 
     An entry or map refused without a coded error gets one `A099` row with
     the server's text.
     """
     found: list[Message] = []
+    layer_ids = layer_ids or {}
     for result in response.get("results") or ():
         if not isinstance(result, dict):
             continue
@@ -353,7 +382,7 @@ def server_messages(
         rows = [
             message
             for raw in result.get("messages") or ()
-            if (message := _server_message(raw, layer, key))
+            if (message := _server_message(raw, layer, key, layer_ids.get(key, "")))
         ]
         if result.get("action") == "error" and not any(
             row.severity == ERROR for row in rows
@@ -388,7 +417,13 @@ def server_messages(
         rows = []
         for raw in result.get("messages") or ():
             key = raw.get("layer") if isinstance(raw, dict) else None
-            message = _server_message(raw, names.get(key, key or ""), key or "")
+            message = _server_message(
+                raw,
+                names.get(key, key or ""),
+                key or "",
+                layer_ids.get(key, ""),
+                is_map=True,
+            )
             if message:
                 rows.append(message)
         if result.get("action") == "error" and not any(
@@ -445,7 +480,8 @@ def explain_gone(
                 ),
                 layer=gone[row.key][0],
                 layer_id=gone[row.key][1],
-                fix=tr("Ask its owner or an admin for the dataset."),
+                fix=row.fix,
+                action=row.action,
                 key=row.key,
             )
             if row.code == NOT_OWNED and row.key in gone

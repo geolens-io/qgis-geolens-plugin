@@ -1507,11 +1507,14 @@ class CatalogServer(PublishServer):
     dataset id), and which of those the caller can't see, by `hidden`. It
     refuses entries the way GeoLens does."""
 
-    def __init__(self, live, hidden=(), **kwargs):
+    def __init__(self, live, hidden=(), rasters=(), **kwargs):
         super().__init__(prior={"id": MAP_ID, "visibility": "internal"}, **kwargs)
         self.document["server"]["version"] = "1.38.0"
         self.live = dict(live)
         self.hidden = set(hidden)
+        # Keys whose data a publish key may not replace.
+        self.rasters = set(rasters)
+        self.map_refused = False
 
     def answer(self, manifest):
         response = super().answer(manifest)
@@ -1520,6 +1523,8 @@ class CatalogServer(PublishServer):
             refusal = None
             if key in self.hidden:
                 refusal = ("A050", "This key belongs to a dataset you don't own.")
+            elif key in self.rasters:
+                refusal = ("A054", "A publish key can't replace raster data.")
             elif key in self.live:
                 result["action"] = "update"
                 if not manifest["dry_run"]:
@@ -1537,6 +1542,13 @@ class CatalogServer(PublishServer):
                         "message": text,
                         "fix": "Send publication.intent with one of the statuses.",
                     }
+                ]
+        for entry, result in zip(manifest.get("maps") or (), response["maps"]):
+            if self.map_refused and entry["key"] == "map-key":
+                text = "This map key belongs to a map you can't edit."
+                result["action"] = "error"
+                result["messages"] = [
+                    {"code": "A050", "severity": "error", "message": text}
                 ]
         return response
 
@@ -1677,3 +1689,82 @@ def test_a_failed_read_at_publish_does_not_count_as_a_deletion(make_dialog):
     fail_detail(server, "/api/datasets/id-parks-key", 503)
     publish(dialog)
     assert "publication" not in applies(server)[0]["datasets"][0]
+
+
+def run_fix(dialog, code):
+    (row,) = [i for i, m in enumerate(dialog.messages) if m.code == code]
+    dialog.messages_table.setCurrentCell(row, 0)
+    assert dialog.fix_button.isEnabled()
+    dialog.fix_button.click()
+    settle(dialog)
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize("why", ["changed raster", "someone else's"])
+def test_a_refused_layer_is_published_as_a_new_dataset_by_its_fix(
+    make_dialog, mode, why
+):
+    dialog, server, (parks, lakes) = catalog_dialog(
+        make_dialog, ("parks", "lakes"), mode
+    )
+    if why == "changed raster":
+        server.rasters.add("parks-key")
+    else:
+        server.hidden.add("parks-key")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    assert not dialog.publish_allowed()
+    run_fix(dialog, "A054" if why == "changed raster" else "A050")
+    assert dialog.publish_allowed(), codes(dialog)
+    (row,) = [m for m in dialog.messages if m.layer == "parks"]
+    assert "published as a new dataset" in row.message
+    assert "published before stays in GeoLens" in row.message
+    publish(dialog)
+    entries = sent_entries(applies(server)[0])
+    (new_key,) = set(entries) - {"lakes-key"}
+    assert new_key != "parks-key" and "publication" in entries[new_key]
+    stored = identity.layer_entry(parks, SERVER)
+    assert stored["manifest_key"] == new_key
+    assert stored["dataset_id"] != "id-parks-key"
+    assert identity.layer_entry(lakes, SERVER)["dataset_id"] == "id-lakes-key"
+    # From here on the layer updates the new dataset.
+    server.live[new_key] = stored["dataset_id"]
+    run_analyze(dialog)
+    assert set(sent_entries(server.manifests[-1])) == {new_key, "lakes-key"}
+    assert not any(m.layer == "parks" for m in dialog.messages)
+
+
+def test_a_layer_refused_by_the_publish_itself_has_the_same_fix(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks", "lakes"), "layer")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    server.rasters.add("parks-key")
+    publish(dialog)
+    run_fix(dialog, "A054")
+    assert dialog.publish_allowed(), codes(dialog)
+
+
+def test_a_map_someone_else_owns_is_published_as_a_new_one_by_its_fix(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    server.map_refused = True
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    assert not dialog.publish_allowed()
+    run_fix(dialog, "A050")
+    assert dialog.publish_allowed(), codes(dialog)
+    assert any("makes a new map" in m.message for m in dialog.messages)
+    publish(dialog)
+    sent = applies(server)[-1]["maps"][0]["key"]
+    assert sent != "map-key"
+    assert identity.map_entry(QgsProject.instance(), SERVER)["manifest_key"] == sent
+
+
+def test_a_copy_does_not_take_over_the_dataset_its_original_gave_up(make_dialog):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",), "layer")
+    copy = parks.clone()
+    fresh = {}
+    keys, copies = identity.assign_keys(
+        [parks, copy], SERVER, fresh, unlinked={parks.id()}
+    )
+    assert "parks-key" not in keys.values() and len(set(keys.values())) == 2
+    assert copies == {copy.id()}

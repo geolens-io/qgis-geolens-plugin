@@ -685,6 +685,8 @@ class PublishDialog(QDialog):
         # Keys given to layers and the map not yet published, per server URL,
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
+        # What Run fix publishes as new, per server URL: layer ids, "" the map.
+        self._as_new: dict[str, set[str]] = {}
         # The last dry run's answer, which the overwrite warning compares from.
         self._dry_run: dict | None = None
         # Each published dataset's (visibility, group ids), read with it.
@@ -1479,10 +1481,8 @@ class PublishDialog(QDialog):
             return
         client = self.connection.client
         mode = self.mode
-        entry = identity.map_entry(self.project, saved.url)
-        layer_entries = [
-            identity.layer_entry(layer, saved.url) for layer in self._included()
-        ]
+        entry = self._linked_map(saved)
+        layer_entries = [self._linked_layer(layer, saved) for layer in self._included()]
 
         def read():
             document = client.capabilities(strict=True)["document"]
@@ -1624,9 +1624,20 @@ class PublishDialog(QDialog):
             fresh = publish.setdefault("keys", {})
         else:
             fresh = self._fresh_keys.setdefault(saved.url, {})
+        unlinked = {
+            layer.id()
+            for layer in self.layers
+            if self._publishes_as_new(
+                layer.id(), identity.layer_entry(layer, saved.url), saved
+            )
+        }
         # Every layer, so a copy never takes the key of a layer left out.
         keys, copies = identity.assign_keys(
-            self.layers, saved.url, fresh, ignore_stored=as_new
+            self.layers,
+            saved.url,
+            fresh,
+            ignore_stored=as_new,
+            unlinked=unlinked,
         )
         shown = self.sharing()
         group_names = {
@@ -1634,11 +1645,24 @@ class PublishDialog(QDialog):
             for g in (document.get("me") or {}).get("groups") or ()
             if isinstance(g, dict) and g.get("id")
         }
+        if self.mode == "map" and self._publishes_as_new(
+            "", identity.map_entry(self.project, saved.url), saved
+        ):
+            rows.append(
+                analyze.Message(
+                    "A035",
+                    analyze.WARNING,
+                    tr(
+                        "This publish makes a new map. The map published before "
+                        "stays in GeoLens."
+                    ),
+                )
+            )
         choices = []
         gone: dict[str, str] = {}
         visible = self._tree_visibility()
         for layer in included:
-            entry = identity.layer_entry(layer, saved.url)
+            entry = self._linked_layer(layer, saved)
             reference = references.get(layer.id())
             item = exported.get(layer.id())
             if reference is None and item is None:
@@ -1654,6 +1678,20 @@ class PublishDialog(QDialog):
                 # deleted one again, and refuses the key of one it only hides.
                 gone[layer.id()] = entry["dataset_id"]
                 published = False
+            if item is not None and layer.id() in unlinked:
+                rows.append(
+                    analyze.Message(
+                        "A035",
+                        analyze.WARNING,
+                        tr(
+                            "This layer is published as a new dataset with the "
+                            "Sharing level on the General tab. The dataset "
+                            "published before stays in GeoLens."
+                        ),
+                        layer=layer.name(),
+                        layer_id=layer.id(),
+                    )
+                )
             choices.append(
                 LayerChoice(
                     layer=layer,
@@ -1753,7 +1791,7 @@ class PublishDialog(QDialog):
                     )
         if publish is None:
             self._analyzed_updates = {
-                c.layer.id(): identity.layer_entry(c.layer, saved.url)["dataset_id"]
+                c.layer.id(): self._linked_layer(c.layer, saved)["dataset_id"]
                 for c in choices
                 if c.published
             }
@@ -1789,7 +1827,7 @@ class PublishDialog(QDialog):
             item = exported.get(choice.layer.id())
             if item is None or choice.dataset_id is not None:
                 continue
-            stored = identity.layer_entry(choice.layer, saved.url)
+            stored = self._linked_layer(choice.layer, saved)
             # New items, as new ones too, have no sharing to compare with.
             dataset_id = stored.get("dataset_id") if choice.published else None
             loaded_level, loaded_groups = self._loaded_states.get(
@@ -1864,7 +1902,7 @@ class PublishDialog(QDialog):
         map_sharing, map_spec = shown, None
         new_map, basemap_before = True, None
         if self.mode == "map":
-            stored_map = identity.map_entry(self.project, saved.url)
+            stored_map = self._linked_map(saved)
             if not as_new:
                 # GeoLens creates a map again when the linked one was deleted.
                 new_map = not stored_map.get("map_id") or self._map_state is None
@@ -1918,7 +1956,7 @@ class PublishDialog(QDialog):
         )
         if map_key:
             # The server names a layer the map no longer lists by its key.
-            previous = identity.map_entry(self.project, saved.url).get("layers")
+            previous = self._linked_map(saved).get("layers")
             for key, layer in (previous if isinstance(previous, dict) else {}).items():
                 if isinstance(layer, dict) and layer.get("name"):
                     result_draft.names.setdefault(key, str(layer["name"]))
@@ -1992,11 +2030,11 @@ class PublishDialog(QDialog):
                 self.connection.client,
                 self.mode,
                 # New copies take nothing from the originals' sharing.
-                {} if as_new else identity.map_entry(self.project, saved.url),
+                {} if as_new else self._linked_map(saved),
                 (
                     []
                     if as_new
-                    else [identity.layer_entry(layer, saved.url) for layer in included]
+                    else [self._linked_layer(layer, saved) for layer in included]
                 ),
                 specs,
                 (
@@ -2050,6 +2088,7 @@ class PublishDialog(QDialog):
             if layer.id() not in included_ids
         }
         # A layer can be removed from the project while the check runs.
+        layer_ids = {c.key: c.layer.id() for c in choices}
         gone_layers = {
             c.key: (c.layer.name(), c.layer.id())
             for c in choices
@@ -2080,7 +2119,9 @@ class PublishDialog(QDialog):
                     rows
                     + analyze.explain_gone(
                         analyze.explain_removals(
-                            analyze.server_messages(response, result_draft.names),
+                            analyze.server_messages(
+                                response, result_draft.names, layer_ids
+                            ),
                             left_out,
                         ),
                         response,
@@ -2129,6 +2170,24 @@ class PublishDialog(QDialog):
                 return
             as_new = choice == AS_NEW
         self._start({"as_new": as_new, "widened": widened})
+
+    def _publishes_as_new(self, item, stored, saved) -> bool:
+        """Whether Run fix gave `item`, a layer id or "" for the map, up for a
+        new one that no publish has `stored` in the project yet."""
+        fresh = self._fresh_keys.get(saved.url, {}).get(item)
+        return item in self._as_new.get(saved.url, ()) and (
+            not fresh or stored.get("manifest_key") != fresh
+        )
+
+    def _linked_layer(self, layer, saved) -> dict:
+        """What this publish updates for `layer`, or {} for a new dataset."""
+        stored = identity.layer_entry(layer, saved.url)
+        return {} if self._publishes_as_new(layer.id(), stored, saved) else stored
+
+    def _linked_map(self, saved) -> dict:
+        """The map this publish updates, or {} for a new one."""
+        stored = identity.map_entry(self.project, saved.url)
+        return {} if self._publishes_as_new("", stored, saved) else stored
 
     def _linked_keys(self, saved) -> tuple:
         entry = identity.map_entry(self.project, saved.url)
@@ -2179,7 +2238,7 @@ class PublishDialog(QDialog):
             else:
                 label = tr("{layer} (hidden)").format(layer=layer.name())
                 hidden.append((False, dataset_id, label, state))
-        map_id = identity.map_entry(self.project, saved.url).get("map_id")
+        map_id = self._linked_map(saved).get("map_id")
         if self.mode == "map" and map_id:
             label = tr("Map: {name}").format(name=self._analyzed_name or tr("Map"))
             items.append((True, map_id, label, self._map_state))
@@ -2220,7 +2279,7 @@ class PublishDialog(QDialog):
         """What a publish to `saved` would replace, or None when nothing."""
         published = []
         for layer in self._included():
-            entry = identity.layer_entry(layer, saved.url)
+            entry = self._linked_layer(layer, saved)
             if (
                 entry.get("dataset_id")
                 and entry.get("manifest_key")
@@ -2232,11 +2291,7 @@ class PublishDialog(QDialog):
             manifest=self.last_manifest,
             response=self._dry_run,
             names=self._dry_names or self._choice_names,
-            map_entry=(
-                identity.map_entry(self.project, saved.url)
-                if self.mode == "map"
-                else {}
-            ),
+            map_entry=(self._linked_map(saved) if self.mode == "map" else {}),
             published_keys=list(dict.fromkeys(published)),
             styling=self.styling_combo.currentData() or "",
         )
@@ -2324,7 +2379,12 @@ class PublishDialog(QDialog):
         connection = self.connection
         task = publish_run.PublishTask(
             publish_run.PublishRun(
-                connection.client, manifest, uploads, names, **checks
+                connection.client,
+                manifest,
+                uploads,
+                names,
+                layer_ids=record.layer_ids,
+                **checks,
             ),
             tr("Publish to GeoLens"),
             folder=folder,
@@ -2717,9 +2777,24 @@ class PublishDialog(QDialog):
             self.dock.show()
             self.dock.raise_()
             self.dock.connection_box.setCollapsed(False)
+        elif message.action in (analyze.FIX_AS_NEW, analyze.FIX_MAP_AS_NEW):
+            self._publish_item_as_new(
+                "" if message.action == analyze.FIX_MAP_AS_NEW else message.layer_id
+            )
         elif message.action == analyze.FIX_SHARING:
             self.tabs.setCurrentWidget(self.general_tab)
             self.sharing_combo.setFocus()
+
+    def _publish_item_as_new(self, item):
+        """Leave the item a layer, or with "" the map, was published to as it is
+        and analyze again with a new one in its place."""
+        saved = self._saved()
+        if saved is None or self.busy or self.publish_running():
+            return
+        self._as_new.setdefault(saved.url, set()).add(item)
+        # A key it already published under would name the same item again.
+        self._fresh_keys.get(saved.url, {}).pop(item, None)
+        self.analyze()
 
     def _layers_removed(self, layer_ids):
         """Forget layers the project is about to delete; their wrappers die with them."""

@@ -311,11 +311,14 @@ class PublishRun:
         deadline_seconds: float | None = None,
         refresh: Callable[..., list] | None = None,
         confirm: Callable[[Callable[[], bool]], None] | None = None,
+        layer_ids: dict[str, str] | None = None,
     ):
         self.client = client
         self.manifest = manifest
         self.uploads = uploads
         self.names = names
+        # Project layer ids by manifest key, so a message's fix finds its layer.
+        self.layer_ids = layer_ids or {}
         self.poll_seconds = POLL_SECONDS if poll_seconds is None else poll_seconds
         self.deadline_seconds = (
             DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
@@ -380,7 +383,9 @@ class PublishRun:
         progress(55)
         outcome.messages = [
             *analyze.server_messages(
-                {"results": response.get("results") or ()}, self.names
+                {"results": response.get("results") or ()},
+                self.names,
+                self.layer_ids,
             ),
             *kept,
         ]
@@ -400,7 +405,7 @@ class PublishRun:
                 )
         if outcome.map is not None:
             outcome.messages += analyze.server_messages(
-                {"maps": [outcome.map]}, self.names
+                {"maps": [outcome.map]}, self.names, self.layer_ids
             )
         progress(100)
         return outcome

@@ -2388,6 +2388,30 @@ def test_statistics_saved_after_analyze_need_no_new_check(
     assert not any(m.code in ("A030", "A099") for m in dialog.messages)
 
 
+def test_an_unchanged_raster_repeats_its_entry(make_dialog, tmp_path):
+    # GeoLens skips an entry equal to the one it last applied, apart from an
+    # omitted publication, and a publish key may not replace a raster.
+    path = tmp_path / "terrain.tif"
+    QgsProject.instance().addMapLayer(geotiff(path))
+    server = PublishServer()
+    server.document["server"]["version"] = "1.38.0"
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    publish(dialog)
+    (first,) = applies(server)[0]["datasets"]
+    # As QGIS does when it draws the layer or closes the project.
+    save_statistics(path)
+    run_analyze(dialog)
+    (second,) = server.manifests[-1]["datasets"]
+    assert "publication" not in second
+    for entry in (first, second):
+        entry.pop("publication", None)
+        entry["sources"][0].pop("uri")
+    assert second == first
+
+
 def test_unchecking_a_layer_after_continue_publishes_nothing(make_dialog):
     dialog, server = published_two_layer_map(make_dialog)
     run_analyze(dialog)
