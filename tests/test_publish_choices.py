@@ -2116,3 +2116,46 @@ def test_analyze_names_the_fields_hidden_in_qgis(make_dialog, level, severity):
     assert dialog.publish_allowed()
     choose_level(dialog, "internal" if level != "internal" else "private")
     assert dialog.publish_allowed() == (level != "private")
+
+
+def test_share_as_web_layer_uses_the_name_typed(make_dialog):
+    parks = point_layer("Places")
+    server = CatalogServer({})
+    dialog, _ = make_dialog(server, mode="layer", layers=[parks])
+    assert dialog.name_edit.text() == "Places"
+    fill(dialog, name="Libraries only", description="Just these")
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    publish(dialog)
+    (entry,) = applies(server)[0]["datasets"]
+    assert (entry["title"], entry["description"]) == ("Libraries only", "Just these")
+    # A map that holds the layer changes neither by itself.
+    server.live[entry["key"]] = identity.layer_entry(parks, SERVER)["dataset_id"]
+    shared, _ = make_dialog(server)
+    choose_level(shared, "internal")
+    run_analyze(shared)
+    (again,) = server.manifests[-1]["datasets"]
+    assert (again["title"], again["description"]) == ("Libraries only", "Just these")
+    # A new name for the layer in QGIS is a change.
+    parks.setName("Libraries and museums")
+    run_analyze(shared)
+    assert server.manifests[-1]["datasets"][0]["title"] == "Libraries and museums"
+
+
+def test_the_layers_own_title_is_the_name_offered(make_dialog):
+    parks = point_layer("parks")
+    metadata = parks.metadata()
+    metadata.setTitle("Parks of the town")
+    parks.setMetadata(metadata)
+    dialog, server = make_dialog(mode="layer", layers=[parks])
+    assert dialog.name_edit.text() == "Parks of the town"
+
+
+def test_several_web_layers_keep_their_own_names(make_dialog):
+    layers = [point_layer("parks"), point_layer("lakes")]
+    dialog, server = make_dialog(mode="layer", layers=layers)
+    assert not dialog.name_edit.isEnabled()
+    assert "its own name" in dialog.name_edit.toolTip()
+    run_analyze(dialog)
+    titles = [entry["title"] for entry in server.manifests[-1]["datasets"]]
+    assert titles == ["parks", "lakes"]

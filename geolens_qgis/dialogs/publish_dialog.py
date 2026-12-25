@@ -862,6 +862,9 @@ class PublishDialog(QDialog):
         self.collection_combo.setEditable(True)
         self.collection_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.collection_combo.addItem("", None)
+        if self.mode == "layer" and len(self.layers) != 1:
+            self.name_edit.setEnabled(False)
+            self.name_edit.setToolTip(tr("Each layer is published under its own name."))
         self.sharing_combo = QComboBox()
         self.sharing_combo.addItem(tr("Private (owner and administrators)"), "private")
         self.sharing_combo.addItem(tr("Organization"), "internal")
@@ -1088,8 +1091,8 @@ class PublishDialog(QDialog):
         return [layer for layer in self.layers if self.in_map[layer.id()].isChecked()]
 
     def _default_name(self):
-        if self.mode == "layer" and len(self.layers) == 1:
-            return layer_title(self.layers[0])
+        if self.mode == "layer":
+            return layer_title(self.layers[0]) if len(self.layers) == 1 else ""
         title = self.project.metadata().title() or self.project.title()
         if title:
             return title
@@ -2077,6 +2080,7 @@ class PublishDialog(QDialog):
                 and (state is None or state[0] != "public")
             ):
                 hidden_public += 1
+            typed = self._typed_for(choice.layer, stored)
             entry = dataset_entry(
                 choice,
                 item,
@@ -2086,11 +2090,8 @@ class PublishDialog(QDialog):
                 tags=self.tags(),
                 collection=self.collection(),
                 sharing=entry_sharing,
-                description=(
-                    self.summary_edit.toPlainText().strip()
-                    if self.mode == "layer"
-                    else ""
-                ),
+                title=typed["name"],
+                description=typed["description"],
             )
             datasets.append(entry)
             uploads.append((entry, item.path))
@@ -2738,6 +2739,23 @@ class PublishDialog(QDialog):
         found = self.collection_combo.itemData(index) if index >= 0 else None
         return {"id": found} if found else {"name": text}
 
+    def _typed_for(self, layer, stored) -> dict[str, str]:
+        """The name and description typed for a dataset, "" where its layer
+        gives them. A map repeats what Share as Web Layer sent for the layer,
+        for as long as the layer keeps the title it had then."""
+        if self.mode == "layer":
+            # One name can't title several datasets.
+            name = self.name_edit.text().strip() if len(self.layers) == 1 else ""
+            text = self.summary_edit.toPlainText().strip()
+            return {"name": name, "description": text}
+        details = stored.get("details")
+        if not isinstance(details, dict) or details.get("of") != layer_title(layer):
+            details = {}
+        return {
+            field: str(details.get(field) or "").strip()
+            for field in ("name", "description")
+        }
+
     def _details(self) -> tuple[dict, dict]:
         """What the dialog holds now, to remember: for the project, {} when it
         publishes layers, and for each included layer by id."""
@@ -2748,6 +2766,8 @@ class PublishDialog(QDialog):
             "collection_name": fields["collection"].strip(),
         }
         named = {"name": fields["name"], "description": fields["description"]}
+        if self.mode == "layer" and len(self.layers) != 1:
+            named["name"] = ""
         saved = self._saved()
         layers = {}
         for layer in self._included():
