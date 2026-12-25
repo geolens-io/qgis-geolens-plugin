@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import shutil
 import traceback
 from dataclasses import dataclass, field
@@ -60,6 +61,8 @@ class Run:
     outcome: Any = None
     card: Card | None = None
     messages: list = field(default_factory=list)
+    # Consecutive failed status requests since its publish ended.
+    poll_failures: int = 0
 
 
 def status_text(status: str) -> str:
@@ -74,6 +77,12 @@ def status_text(status: str) -> str:
         "not_found": tr("not found"),
         "held": tr("held for review"),
     }.get(status, status)
+
+
+def _retention_note(job: publish_run.JobState) -> str:
+    if not job.retention_paused:
+        return ""
+    return publish_run.retention_text(job.name, job.retention_paused)
 
 
 class _Watcher(QObject):
@@ -112,7 +121,6 @@ class JobsDock(QDockWidget):
         # Tasks the dock started, kept alive until they end.
         self._keep: dict[int, QgsTask] = {}
         self._polling = False
-        self._poll_failures = 0
         # Jobs with a Cancel or Retry request in flight.
         self._sending: set[str] = set()
         widget = QWidget()
@@ -121,7 +129,13 @@ class JobsDock(QDockWidget):
         self.tree.setHeaderLabels([tr("Item"), tr("Status"), tr("Progress")])
         self.tree.setAccessibleName(tr("GeoLens jobs"))
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header = self.tree.header()
+        # Item and Status share the width, so a long status can't push the
+        # dataset's name out of a narrow dock.
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.tree, 1)
         buttons = QHBoxLayout()
         self.cancel_button = QPushButton(tr("&Cancel"))
@@ -227,8 +241,20 @@ class JobsDock(QDockWidget):
                     if isinstance(job.progress, (int, float)) and not job.ended
                     else ""
                 )
-                child = QTreeWidgetItem([job.name, status_text(status), progress])
+                text = status_text(status)
+                if job.retention_paused:
+                    text = tr("{status}, row retention paused").format(status=text)
+                child = QTreeWidgetItem([job.name, text, progress])
                 child.setToolTip(0, job.job_id)
+                # A narrow dock cuts the status off, and a layer name is never markup.
+                child.setToolTip(
+                    1,
+                    "".join(
+                        f"<p>{html.escape(line)}</p>"
+                        for line in (text, _retention_note(job))
+                        if line
+                    ),
+                )
                 child.setData(0, Qt.ItemDataRole.UserRole, (id(run), job.job_id))
                 top.addChild(child)
                 if selected == (id(run), job.job_id):
@@ -358,6 +384,8 @@ class JobsDock(QDockWidget):
         QgsApplication.taskManager().addTask(task)
 
     def _start_polling(self):
+        for run in self.runs:
+            run.poll_failures = 0
         if self._unwatched_open_jobs() and not self.timer.isActive():
             self.timer.start()
 
@@ -365,13 +393,13 @@ class JobsDock(QDockWidget):
         return [
             (run, job)
             for run in self.runs
-            if run.task is None
+            if run.task is None and run.poll_failures < publish_run.MAX_POLL_FAILURES
             for job in run.jobs.values()
             if not job.ended
         ]
 
     def poll(self):
-        """Ask the server about jobs no running publish follows."""
+        """Ask the servers about jobs no running publish follows."""
         if self._polling:
             return
         open_jobs = self._unwatched_open_jobs()
@@ -380,40 +408,45 @@ class JobsDock(QDockWidget):
             return
         by_client: dict[int, tuple[Any, list]] = {}
         for run, job in open_jobs:
-            by_client.setdefault(id(run.client), (run.client, []))[1].append(job)
+            by_client.setdefault(id(run.client), (run.client, []))[1].append(job.job_id)
 
+        # One task asks every connection: QGIS can leave one of several tasks
+        # added together queued forever.
         def work():
             found = {}
-            for client, jobs in by_client.values():
-                for entry in client.job_statuses([job.job_id for job in jobs]):
-                    found[str(entry.get("id"))] = entry
+            for key, (client, job_ids) in by_client.items():
+                try:
+                    entries = client.job_statuses(job_ids)
+                    found[key] = {str(entry.get("id")): entry for entry in entries}
+                except Exception:  # broad: one connection must not hide another's jobs
+                    found[key] = None
             return found
 
         def finished(exception, value=None):
             if sip.isdeleted(self):
                 return
             self._polling = False
-            if exception is not None:
-                self._poll_failures += 1
-                if self._poll_failures >= publish_run.MAX_POLL_FAILURES:
-                    self.timer.stop()
-                    for run in {id(r): r for r, _job in open_jobs}.values():
-                        run.messages.append(
-                            tr(
-                                "GeoLens didn't answer, so the Jobs panel stopped "
-                                "checking these jobs. See them in GeoLens."
-                            )
+            found = value[0] if exception is None else {}
+            for run in {id(run): run for run, _job in open_jobs}.values():
+                if found.get(id(run.client)) is not None:
+                    run.poll_failures = 0
+                    continue
+                run.poll_failures += 1
+                if run.poll_failures == publish_run.MAX_POLL_FAILURES:
+                    run.messages.append(
+                        tr(
+                            "GeoLens didn't answer, so the Jobs panel stopped "
+                            "checking these jobs. See them in GeoLens."
                         )
-                return
-            self._poll_failures = 0
-            entries = value[0]
-            for _run, job in open_jobs:
-                entry = entries.get(job.job_id)
+                    )
+            for run, job in open_jobs:
+                entry = (found.get(id(run.client)) or {}).get(job.job_id)
                 if entry:
                     job.status = str(entry.get("status") or job.status)
                     job.progress = entry.get("progress")
                     job.error = str(entry.get("error_code") or "")
                     job.can_retry = entry.get("can_retry") is True
+                    job.retention_paused = publish_run.paused_column(entry)
             self._refresh()
             if not self._unwatched_open_jobs():
                 self.timer.stop()
@@ -436,7 +469,8 @@ class JobsDock(QDockWidget):
             if job.error:
                 lines.append(job.error)
             lines += job.review_reasons
-            return "\n".join(lines)
+            lines.append(_retention_note(job))
+            return "\n".join(line for line in lines if line)
         lines = []
         for message in run.messages:
             lines.append(message if isinstance(message, str) else "")
@@ -448,6 +482,8 @@ class JobsDock(QDockWidget):
             for dataset in outcome.datasets:
                 if dataset.reason:
                     lines.append(f"{dataset.name}: {dataset.reason}")
+        lines += [_retention_note(job) for job in run.jobs.values()]
+        if outcome is not None:
             if outcome.map_waiting:
                 lines.append(outcome.map_waiting)
             if outcome.error is not None:

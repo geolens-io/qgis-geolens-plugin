@@ -481,7 +481,7 @@ def change_text(kind: str) -> str:
         compare.REMOVED: tr("Layer removed from the map; its data stays on the server"),
         compare.RESTYLED: tr("Layer styling changed"),
         compare.MOVED: tr("Layer order changed"),
-        compare.REPLACED: tr("Data replaced"),
+        compare.REPLACED: tr("Data replaced or sharing updated"),
         compare.NEW: tr("New data"),
     }.get(kind, kind)
 
@@ -519,7 +519,11 @@ class OverwriteDialog(QDialog):
         self.choice = CANCEL
         self.setWindowTitle(tr("Overwrite on GeoLens?"))
         layout = QVBoxLayout(self)
-        lines = [tr("This publish replaces items on {server}:").format(server=server)]
+        lines = [
+            tr("This publish replaces or updates items on {server}:").format(
+                server=server
+            )
+        ]
         if info.map_name:
             lines.append("• " + tr("Map: {name}").format(name=info.map_name))
         for name in info.datasets:
@@ -813,7 +817,7 @@ class PublishDialog(QDialog):
         self.public_fallback = QCheckBox(tr("If Everyone is refused, use Organization"))
         rows = (
             (tr("&Name:"), self.name_edit),
-            (tr("S&ummary:"), self.summary_edit),
+            (tr("&Description:"), self.summary_edit),
             (tr("&Tags:"), self.tags_edit),
             (tr("C&ollection:"), self.collection_combo),
             (tr("S&haring level:"), self.sharing_combo),

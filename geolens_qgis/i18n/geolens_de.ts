@@ -24,6 +24,10 @@
         <translation>&amp;Fortfahren</translation>
     </message>
     <message>
+        <source>&amp;Description:</source>
+        <translation>Besc&amp;hreibung:</translation>
+    </message>
+    <message>
         <source>&amp;Groups:</source>
         <translation>&amp;Gruppen:</translation>
     </message>
@@ -408,8 +412,8 @@
         <translation>Erstellen Sie unter Einstellungen &gt; API-Schlüssel einen Schlüssel mit dem Bereich Veröffentlichen</translation>
     </message>
     <message>
-        <source>Data replaced</source>
-        <translation>Daten ersetzt</translation>
+        <source>Data replaced or sharing updated</source>
+        <translation>Daten ersetzt oder Freigabe aktualisiert</translation>
     </message>
     <message>
         <source>Data:</source>
@@ -1104,6 +1108,10 @@
         <translation>Ergebnis</translation>
     </message>
     <message>
+        <source>Row retention was paused for {name}, because the new data has rows older than the rule on {column} keeps. No row was deleted. To turn retention on again, review it under Structure → Retention on the dataset's page and save it.</source>
+        <translation>Die Aufbewahrung von Zeilen wurde für {name} pausiert, weil die neuen Daten Zeilen enthalten, die älter sind, als die Regel für {column} zulässt. Es wurde keine Zeile gelöscht. Um die Aufbewahrung wieder einzuschalten, prüfen Sie sie auf der Seite des Datensatzes unter Struktur → Aufbewahrung und speichern Sie sie.</translation>
+    </message>
+    <message>
         <source>Run Analyze first.</source>
         <translation>Führen Sie zuerst Analysieren aus.</translation>
     </message>
@@ -1126,10 +1134,6 @@
     <message>
         <source>S&amp;haring level:</source>
         <translation>&amp;Freigabestufe:</translation>
-    </message>
-    <message>
-        <source>S&amp;ummary:</source>
-        <translation>&amp;Zusammenfassung:</translation>
     </message>
     <message>
         <source>Sample server</source>
@@ -1548,8 +1552,8 @@
         <translation>Diese Veröffentlichung erstellt {count} Datensätze, und Ihr Kontingent erlaubt noch {quota}.</translation>
     </message>
     <message>
-        <source>This publish replaces items on {server}:</source>
-        <translation>Diese Veröffentlichung ersetzt Elemente auf {server}:</translation>
+        <source>This publish replaces or updates items on {server}:</source>
+        <translation>Diese Veröffentlichung ersetzt oder aktualisiert Elemente auf {server}:</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1900,10 +1904,6 @@
         <translation>abgelehnt</translation>
     </message>
     <message>
-        <source>replace</source>
-        <translation>ersetzen</translation>
-    </message>
-    <message>
         <source>rotation</source>
         <translation>Drehung</translation>
     </message>
@@ -2054,6 +2054,10 @@
     <message>
         <source>{shown} of {datasets} shown on {server}.</source>
         <translation>{shown} von {datasets} auf {server} angezeigt.</translation>
+    </message>
+    <message>
+        <source>{status}, row retention paused</source>
+        <translation>{status}, Aufbewahrung von Zeilen pausiert</translation>
     </message>
     <message>
         <source>{title} ({server})</source>

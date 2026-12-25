@@ -89,6 +89,11 @@ def card_for(
         card.datasets.append(
             (dataset.name, dataset.page, dataset.state, dataset.reason)
         )
+    card.notes += [
+        publish_run.retention_text(dataset.name, dataset.retention_paused)
+        for dataset in outcome.datasets
+        if dataset.retention_paused
+    ]
     if outcome.map_waiting:
         card.notes.append(outcome.map_waiting)
     if outcome.error is not None:

@@ -419,7 +419,7 @@ def compare(response: dict[str, Any]) -> dict[str, str]:
     """What the dry run says each dataset key and the map would do."""
     words = {
         "create": tr("new"),
-        "update": tr("replace"),
+        "update": tr("update"),
         "skip": tr("unchanged"),
         "blocked": tr("held for review"),
         "error": tr("refused"),

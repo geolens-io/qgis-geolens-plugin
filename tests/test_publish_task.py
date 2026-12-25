@@ -1,5 +1,6 @@
 """Publish against a real QGIS: the task, the overwrite warning, the Jobs dock."""
 
+import html
 import json
 import random
 import threading
@@ -16,6 +17,7 @@ from qgis.core import QgsProject, QgsRasterLayer, QgsVectorTileLayer  # noqa: E4
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
+from qgis.PyQt.QtWidgets import QLabel  # noqa: E402
 from test_manifest_map import OSM, POSITRON, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     GROUP,
@@ -467,6 +469,98 @@ def test_cancel_from_the_dock_cancels_the_selected_job(make_dialog):
     assert len(applies(server)) == 1
     child = dock.tree.topLevelItem(0).child(0)
     assert child.text(1) == "cancelled"
+
+
+PAUSED_NOTE = (
+    "Row retention was paused for parks, because the new data has rows older than "
+    "the rule on seen_at keeps. No row was deleted. To turn retention on again, "
+    "review it under Structure → Retention on the dataset's page and save it."
+)
+
+
+@pytest.mark.parametrize("paused", [True, False, None])
+def test_a_publish_that_paused_row_retention_says_so(make_dialog, paused):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server = PublishServer(dataset_action="update")
+    # None stands for a server that doesn't send the field.
+    if paused is not None:
+        value = {"column": "seen_at", "days": 30} if paused else None
+        server.extra["job-2"] = {"retention_paused": value}
+    dialog, _ = make_dialog(server)
+    dialog.overwrite_prompt = lambda info: "continue"
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    (run,) = dialog.jobs.runs
+    (job,) = run.jobs.values()
+    assert job.job_id == "job-2"
+    assert run.status == "finished"
+    assert run.outcome.datasets[0].state == publish_run.PUBLISHED
+    assert dialog.status.text().startswith("Published to")
+    notes = [label.text() for label in dialog.result_card.findChildren(QLabel)]
+    dock = dialog.jobs
+    child = dock.tree.topLevelItem(0).child(0)
+    if paused:
+        assert PAUSED_NOTE in notes
+        assert child.text(1) == "complete, row retention paused"
+        assert child.toolTip(1) == (
+            "<p>complete, row retention paused</p>" f"<p>{html.escape(PAUSED_NOTE)}</p>"
+        )
+        assert dock.messages_text(run).count(PAUSED_NOTE) == 1
+        assert dock.messages_text(run, job) == f"parks: complete\n{PAUSED_NOTE}"
+    else:
+        assert not any("retention" in note for note in notes)
+        assert child.text(1) == "complete"
+        assert child.toolTip(1) == "<p>complete</p>"
+        assert "retention" not in dock.messages_text(run)
+        assert dock.messages_text(run, job) == "parks: complete"
+
+
+def test_the_dock_reports_a_retention_pause_it_polls_itself(real_qgis, qgis_iface):
+    server = PublishServer(runs=0)
+    server.extra["job-9"] = {"retention_paused": {"column": "seen_at", "days": 30}}
+    dock, run = failed_job_dock(qgis_iface, server)
+    run.jobs["job-9"].status = "running"
+    dock.poll()
+    wait_for(lambda: run.jobs["job-9"].status == "complete")
+    child = dock.tree.topLevelItem(0).child(0)
+    assert child.text(1) == "complete, row retention paused"
+    assert PAUSED_NOTE in dock.messages_text(run)
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_a_layer_name_in_the_retention_notice_is_never_markup(real_qgis, qgis_iface):
+    dock, run = failed_job_dock(qgis_iface, PublishServer())
+    job = run.jobs["job-9"]
+    job.name, job.status, job.retention_paused = "<table>", "complete", "<b>seen</b>"
+    dock._refresh()
+    tip = dock.tree.topLevelItem(0).child(0).toolTip(1)
+    assert "paused for &lt;table&gt;, because" in tip
+    assert "the rule on &lt;b&gt;seen&lt;/b&gt; keeps" in tip
+    assert "paused for <table>, because" in dock.messages_text(run, job)
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_a_long_status_leaves_room_for_the_name(real_qgis, qgis_iface):
+    dock, run = failed_job_dock(qgis_iface, PublishServer())
+    job = run.jobs["job-9"]
+    job.status, job.retention_paused = "complete", "seen_at"
+    dock._refresh()
+    dock.setFloating(True)
+    dock.show()
+    tree = dock.tree
+    dock.resize(1000, 300)
+    wait_for(lambda: tree.width() > 900)
+    assert tree.columnWidth(1) >= tree.sizeHintForColumn(1)
+    dock.resize(dock.minimumSizeHint().width(), 300)
+    wait_for(lambda: tree.width() < 600)
+    assert tree.columnWidth(1) < tree.sizeHintForColumn(1)
+    assert tree.columnWidth(0) >= tree.columnWidth(1) - 1
+    dock.cleanup()
+    dock.deleteLater()
 
 
 def test_retry_from_the_dock_queues_a_failed_job(real_qgis, qgis_iface):
@@ -1065,9 +1159,102 @@ def test_the_dock_stops_polling_a_server_that_never_answers(real_qgis, qgis_ifac
     dock.timer.setInterval(10)
     dock._start_polling()
     wait_for(lambda: not dock.timer.isActive())
-    assert dock._poll_failures == publish_run.MAX_POLL_FAILURES
+    assert run.poll_failures == publish_run.MAX_POLL_FAILURES
     assert any("didn't answer" in m for m in run.messages)
     dock.cleanup()
+
+
+def two_connections(qgis_iface):
+    """A dock following one job on a server that is down and one that is up."""
+    from geolens_qgis.client import GeoLensClient
+    from geolens_qgis.dialogs.jobs_dock import Run
+
+    down, up = PublishServer(runs=0), PublishServer(runs=0)
+    down.status_error = True
+    up.stuck.add("job-1")
+    dock = JobsDock(qgis_iface)
+    for name, server in (("down", down), ("up", up)):
+        run = Run(title=name, server=name, client=GeoLensClient(SERVER, "", server))
+        run.status = "finished"
+        # Both servers may use the same job id.
+        run.jobs["job-1"] = publish_run.JobState("job-1", name, name, status="running")
+        dock.runs.append(run)
+    dock.timer.setInterval(10)
+    return dock, down, up
+
+
+def test_a_connection_that_fails_hides_no_job_of_another(real_qgis, qgis_iface):
+    dock, down, up = two_connections(qgis_iface)
+    broken, healthy = dock.runs
+    dock._start_polling()
+    wait_for(lambda: broken.poll_failures == publish_run.MAX_POLL_FAILURES)
+    asked = up.polls["job-1"]
+    wait_for(lambda: up.polls["job-1"] > asked)
+    assert dock.timer.isActive()
+    assert any("didn't answer" in m for m in broken.messages)
+    assert healthy.messages == []
+    up.extra["job-1"] = {"retention_paused": {"column": "seen_at", "days": 30}}
+    up.stuck.clear()
+    wait_for(lambda: healthy.jobs["job-1"].ended)
+    child = dock.tree.topLevelItem(1).child(0)
+    assert child.text(1) == "complete, row retention paused"
+    assert broken.jobs["job-1"].status == "running"
+    # Only the connection given up on has an open job left.
+    wait_for(lambda: not dock.timer.isActive())
+    # The next publish or retry asks it again.
+    down.status_error = False
+    dock._start_polling()
+    wait_for(lambda: broken.jobs["job-1"].status == "complete")
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_a_connection_that_answers_again_is_still_followed(real_qgis, qgis_iface):
+    dock, down, _up = two_connections(qgis_iface)
+    broken = dock.runs[0]
+    dock.timer.stop()
+    dock.poll()
+    wait_for(lambda: broken.poll_failures == 1 and not dock._polling)
+    down.status_error = False
+    dock.poll()
+    wait_for(lambda: broken.jobs["job-1"].status == "complete")
+    assert broken.poll_failures == 0
+    assert broken.messages == []
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_an_answer_older_than_a_cancel_does_not_stay(real_qgis, qgis_iface):
+    server = PublishServer()
+    server.job_status["job-9"] = "running"
+    dock, run = failed_job_dock(qgis_iface, server)
+    job = run.jobs["job-9"]
+    job.status = "running"
+    asked, release = threading.Event(), threading.Event()
+
+    def slow(request, timeout=0):
+        answer = server(request, timeout)
+        if request.full_url.endswith("/api/jobs/status/") and not asked.is_set():
+            asked.set()
+            release.wait(10)
+        return answer
+
+    run.client._opener = slow
+    dock.timer.setInterval(10)
+    try:
+        dock._start_polling()
+        wait_for(asked.is_set)
+        dock.cancel_selected()
+        wait_for(lambda: job.status == "cancelled")
+        # Ticks without an open job must not end the polling here.
+        QTest.qWait(100)
+        assert dock.timer.isActive()
+    finally:
+        release.set()
+    wait_for(lambda: not dock.timer.isActive())
+    assert job.status == "cancelled"
+    dock.cleanup()
+    dock.deleteLater()
 
 
 def test_a_publish_ending_after_the_dock_is_gone_still_writes_its_keys(

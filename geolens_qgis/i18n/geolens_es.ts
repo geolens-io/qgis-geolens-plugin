@@ -24,6 +24,10 @@
         <translation>&amp;Continuar</translation>
     </message>
     <message>
+        <source>&amp;Description:</source>
+        <translation>&amp;Descripción:</translation>
+    </message>
+    <message>
         <source>&amp;Groups:</source>
         <translation>&amp;Grupos:</translation>
     </message>
@@ -408,8 +412,8 @@
         <translation>Cree una clave con el ámbito Publicar en Configuración &gt; Claves de API</translation>
     </message>
     <message>
-        <source>Data replaced</source>
-        <translation>Datos reemplazados</translation>
+        <source>Data replaced or sharing updated</source>
+        <translation>Datos reemplazados o uso compartido actualizado</translation>
     </message>
     <message>
         <source>Data:</source>
@@ -1104,6 +1108,10 @@
         <translation>Resultado</translation>
     </message>
     <message>
+        <source>Row retention was paused for {name}, because the new data has rows older than the rule on {column} keeps. No row was deleted. To turn retention on again, review it under Structure → Retention on the dataset's page and save it.</source>
+        <translation>La retención de filas se puso en pausa para {name} porque los datos nuevos tienen filas más antiguas de lo que conserva la regla sobre {column}. No se eliminó ninguna fila. Para volver a activar la retención, revísela en Estructura → Retención en la página del conjunto de datos y guárdela.</translation>
+    </message>
+    <message>
         <source>Run Analyze first.</source>
         <translation>Primero ejecute Analizar.</translation>
     </message>
@@ -1126,10 +1134,6 @@
     <message>
         <source>S&amp;haring level:</source>
         <translation>Nivel de &amp;uso compartido:</translation>
-    </message>
-    <message>
-        <source>S&amp;ummary:</source>
-        <translation>Res&amp;umen:</translation>
     </message>
     <message>
         <source>Sample server</source>
@@ -1548,8 +1552,8 @@
         <translation>Esta publicación crea {count} conjuntos de datos y su cuota permite {quota} más.</translation>
     </message>
     <message>
-        <source>This publish replaces items on {server}:</source>
-        <translation>Esta publicación reemplaza elementos en {server}:</translation>
+        <source>This publish replaces or updates items on {server}:</source>
+        <translation>Esta publicación reemplaza o actualiza elementos en {server}:</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1900,10 +1904,6 @@
         <translation>rechazado</translation>
     </message>
     <message>
-        <source>replace</source>
-        <translation>reemplazar</translation>
-    </message>
-    <message>
         <source>rotation</source>
         <translation>rotación</translation>
     </message>
@@ -2054,6 +2054,10 @@
     <message>
         <source>{shown} of {datasets} shown on {server}.</source>
         <translation>{shown} de {datasets} mostrados en {server}.</translation>
+    </message>
+    <message>
+        <source>{status}, row retention paused</source>
+        <translation>{status}, retención de filas en pausa</translation>
     </message>
     <message>
         <source>{title} ({server})</source>
