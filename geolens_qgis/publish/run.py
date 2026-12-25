@@ -192,6 +192,10 @@ class Record:
     manifest: dict[str, Any] = field(default_factory=dict)
     sharing_level: str | None = None
     sharing_groups: list[str] = field(default_factory=list)
+    # What the dialog held, to show again the next time: a map's, or {} for a
+    # publish of layers, and each layer's by manifest key.
+    details: dict[str, Any] = field(default_factory=dict)
+    layer_details: dict[str, dict[str, Any]] = field(default_factory=dict)
     # A publish as new: the project stops naming the earlier map even when the
     # new one isn't written yet, so the next publish can't replace the old map.
     as_new: bool = False
@@ -254,8 +258,11 @@ class Record:
                     # repeats an unchanged entry exactly, so GeoLens skips it.
                     "sent": sent.get(dataset.key, {}),
                     "visibility": dataset.visibility,
+                    "details": self.layer_details.get(dataset.key, {}),
                 },
             )
+        if self.details:
+            identity.remember_details(self.project, url, self.details)
         if self.sharing_level:
             identity.remember_sharing(
                 self.project, url, self.sharing_level, self.sharing_groups

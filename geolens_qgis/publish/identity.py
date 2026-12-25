@@ -17,6 +17,7 @@ LAYER_PROPERTY = "geolens/publish/{server}"
 PROJECT_SCOPE = "geolens"
 MAP_ENTRY = "map/{server}"
 SHARING_ENTRY = "sharing/{server}"
+DETAILS_ENTRY = "details/{server}"
 
 
 def server_hash(url: str) -> str:
@@ -91,6 +92,21 @@ def remember_sharing(project, server_url: str, level: str, groups: list[str]):
         PROJECT_SCOPE,
         _project_key(SHARING_ENTRY, server_hash(server_url)),
         json.dumps({"level": level, "groups": groups}, separators=(",", ":")),
+    )
+
+
+def remembered_details(project, server_url: str) -> dict[str, Any]:
+    """What the dialog held for the map last published to this server, or {}:
+    `name`, `description`, `tags`, `collection` as sent, `collection_name`, and
+    `left_out`, the ids of the layers not ticked."""
+    return _project_entry(project, DETAILS_ENTRY, server_url)
+
+
+def remember_details(project, server_url: str, details: dict[str, Any]) -> None:
+    project.writeEntry(
+        PROJECT_SCOPE,
+        _project_key(DETAILS_ENTRY, server_hash(server_url)),
+        json.dumps(details, separators=(",", ":")),
     )
 
 

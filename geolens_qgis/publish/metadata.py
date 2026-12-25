@@ -56,6 +56,11 @@ def _attributes(layer) -> list[dict[str, str]]:
     return entries[:MAX_ATTRIBUTES]
 
 
+def layer_title(layer) -> str:
+    """The title a layer is published under when the user types no other."""
+    return _clean(layer.metadata().title()) or layer.name()
+
+
 def dataset_metadata(layer, project_metadata) -> dict[str, Any]:
     """Return the manifest fields a layer's metadata fills in.
 
@@ -67,7 +72,7 @@ def dataset_metadata(layer, project_metadata) -> dict[str, Any]:
     if not _has_content(source):
         source = project_metadata
     entry: dict[str, Any] = {
-        "title": _clean(layer.metadata().title()) or layer.name(),
+        "title": layer_title(layer),
     }
     description = _clean(source.abstract())
     if description:

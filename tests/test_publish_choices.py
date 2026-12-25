@@ -45,6 +45,7 @@ from test_publish_dialog import (  # noqa: E402
     published,
     run_analyze,
     settle,
+    tab_titles,
 )
 from test_publish_task import PublishServer, applies, publish, wait_for  # noqa: E402
 
@@ -1547,6 +1548,12 @@ class CatalogServer(PublishServer):
         for entry, result in zip(manifest.get("maps") or (), response["maps"]):
             if manifest["dry_run"] and self.map_action:
                 result["action"] = self.map_action
+            if result.get("map_id"):
+                self.prior = {
+                    **(self.prior or {"id": MAP_ID, "visibility": "internal"}),
+                    "name": entry["name"],
+                    "description": entry.get("description"),
+                }
             if self.map_refused and entry["key"] == "map-key":
                 text = "This map key belongs to a map you can't edit."
                 result["action"] = "error"
@@ -1557,6 +1564,15 @@ class CatalogServer(PublishServer):
 
     def __call__(self, request, timeout=0):
         path = urlparse(request.full_url).path
+        if path == "/api/catalog/collections/":
+            # An apply that names a new collection creates it.
+            names = ["Parks"]
+            for sent in applies(self):
+                for entry in sent.get("datasets") or ():
+                    name = entry.get("collection", {}).get("name")
+                    names += [name] if name and name not in names else []
+            rows = [{"id": f"c{i}", "name": n} for i, n in enumerate(names, 1)]
+            return BytesIO(json.dumps({"collections": rows}).encode())
         if path.startswith("/api/datasets/"):
             dataset_id = path.split("/")[3]
             shown = {v for k, v in self.live.items() if k not in self.hidden}
@@ -1867,3 +1883,206 @@ def test_a_file_too_large_names_both_sizes_and_fitting_advice(
     size = row.message.removeprefix("The file to upload is ").split(". The")[0]
     assert size.endswith(("bytes", "KiB")) and size != "200 bytes"
     assert ("raster" in row.fix) == raster and ("features" in row.fix) != raster
+
+
+def fill(dialog, **fields):
+    dialog.name_edit.setText(fields.get("name", "Town"))
+    dialog.summary_edit.setPlainText(fields.get("description", ""))
+    dialog.tags_edit.setText(fields.get("tags", ""))
+    dialog.collection_combo.setCurrentText(fields.get("collection", ""))
+
+
+TYPED = {
+    "name": "Town",
+    "description": "For the council",
+    "tags": "alpha, c-only",
+    "collection": "Brand new",
+}
+
+
+def without_upload(entry):
+    entry = json.loads(json.dumps(entry))
+    entry.pop("publication", None)
+    entry["sources"][0].pop("uri")
+    return entry
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+def test_a_reopened_dialog_repeats_what_was_published(make_dialog, tmp_path, mode):
+    # A publish key may replace no raster, so an entry that changes by itself
+    # stops the publish of one that didn't change.
+    raster = geotiff(tmp_path / "terrain.tif")
+    QgsProject.instance().addMapLayer(raster)
+    layers = [raster] if mode == "layer" else None
+    server = CatalogServer({})
+    if mode == "map":
+        notes = point_layer("notes")
+    dialog, _ = make_dialog(server, mode=mode, layers=layers)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    fill(dialog, **TYPED)
+    choose_level(dialog, "internal")
+    if mode == "map":
+        dialog.in_map[notes.id()].setChecked(False)
+    run_analyze(dialog)
+    publish(dialog)
+    (first,) = applies(server)[0]["datasets"]
+    server.live[first["key"]] = identity.layer_entry(raster, SERVER)["dataset_id"]
+    server.prior = {
+        "id": MAP_ID,
+        "visibility": "internal",
+        "name": "Town",
+        "description": "For the council",
+    }
+    again, _ = make_dialog(server, mode=mode, layers=layers)
+    assert again._fields() == TYPED
+    if mode == "map":
+        assert [layer.name() for layer in again._included()] == ["terrain"]
+    run_analyze(again)
+    (second,) = server.manifests[-1]["datasets"]
+    assert without_upload(second) == without_upload(first)
+
+
+def test_a_map_renamed_in_geolens_keeps_that_name(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    assert dialog.name_edit.text() == "Town"
+    server.prior = {
+        "id": MAP_ID,
+        "visibility": "internal",
+        "name": "Renamed there",
+        "description": "Written there",
+    }
+    again, _ = make_dialog(server)
+    assert again.name_edit.text() == "Renamed there"
+    assert again.summary_edit.toPlainText() == "Written there"
+    run_analyze(again)
+    (entry,) = server.manifests[-1]["maps"]
+    assert (entry["name"], entry["description"]) == ("Renamed there", "Written there")
+
+
+def test_a_name_typed_before_the_server_answers_stays(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    server.prior = {"id": MAP_ID, "visibility": "internal", "name": "Renamed there"}
+    # Read again, as when the dialog opens, with a name typed meanwhile.
+    dialog._connection_chosen()
+    dialog.name_edit.setText("Typed meanwhile")
+    settle(dialog)
+    assert dialog.name_edit.text() == "Typed meanwhile"
+
+
+def test_each_server_shows_its_own_fields(make_dialog):
+    QgsProject.instance().setTitle("Project title")
+    save_connection(SavedConnection("staging", STAGING, ""))
+    parks, _lakes = point_layer("parks"), point_layer("lakes")
+    server = CatalogServer({})
+    dialog, _ = make_dialog(server)
+    combo = dialog.connection_combo
+
+    def switch(name):
+        combo.setCurrentIndex(combo.findText(name))
+        settle(dialog)
+
+    fill(dialog, **TYPED)
+    dialog.in_map[parks.id()].setChecked(False)
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    publish(dialog)
+    assert dialog.result_card is not None
+    first = combo.currentText()
+    switch("staging")
+    # Nothing was published there: the project's own values, and nothing said
+    # about the other server.
+    project_values = {
+        "name": "Project title",
+        "description": "",
+        "tags": "",
+        "collection": "",
+    }
+    assert dialog._fields() == project_values
+    assert "Result" not in tab_titles(dialog) and "Messages" not in tab_titles(dialog)
+    dialog.tags_edit.setText("b-only")
+    switch(first)
+    assert dialog._fields() == TYPED
+    dialog.tags_edit.setText("not used yet")
+    switch("staging")
+    assert dialog._fields() == {**project_values, "tags": "b-only"}
+    switch(first)
+    assert dialog._fields() == {**TYPED, "tags": "not used yet"}
+    assert not dialog.in_map[parks.id()].isChecked()
+
+
+def test_a_publish_that_ends_on_another_server_is_not_shown_here(make_dialog):
+    save_connection(SavedConnection("staging", STAGING, ""))
+    point_layer("parks")
+    server = CatalogServer({})
+    dialog, _ = make_dialog(server)
+    fill(dialog, **TYPED)
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    dialog.publish()
+    wait_for(lambda: dialog.jobs.runs and dialog.jobs.runs[0].jobs)
+    combo = dialog.connection_combo
+    combo.setCurrentIndex(combo.findText("staging"))
+    server.stuck.clear()
+    wait_for(lambda: dialog.jobs.runs[0].status != "running")
+    settle(dialog)
+    assert dialog.result_card is None
+    assert "ended. See GeoLens Jobs" in dialog.status.text()
+    assert dialog.tags_edit.text() == ""
+    combo.setCurrentIndex(combo.findText("work"))
+    settle(dialog)
+    assert dialog._fields() == TYPED
+
+
+def test_a_collection_renamed_in_geolens_is_still_the_one_sent(make_dialog):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",))
+    identity.remember_details(
+        QgsProject.instance(),
+        SERVER,
+        {"collection": {"id": "c1"}, "collection_name": "Old name"},
+    )
+    again, _ = make_dialog(server)
+    assert again.collection_combo.currentText() == "Parks"
+    assert again.collection() == {"id": "c1"}
+    again.collection_combo.setCurrentText("Another")
+    assert again.collection() == {"name": "Another"}
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+def test_publish_as_new_is_there_when_publish_is_off(make_dialog, mode):
+    dialog, server, layers = catalog_dialog(make_dialog, ("parks", "lakes"), mode)
+    server.rasters.update(server.live)
+    run_analyze(dialog)
+    assert not dialog.publish_allowed()
+    assert dialog.as_new_box.isEnabled() and not dialog.as_new_box.isChecked()
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    assert dialog.publish_allowed(), codes(dialog)
+    new = [m.message for m in dialog.messages if "new" in m.message]
+    assert len(new) == 1 and "published before stay in GeoLens" in new[0]
+    asked = []
+    dialog.overwrite_prompt = asked.append
+    publish(dialog)
+    assert asked == []
+    keys = set(sent_entries(applies(server)[0]))
+    assert len(keys) == 2 and not keys & set(server.live)
+    # The next publish updates the new items.
+    assert not dialog.as_new_box.isChecked()
+    assert {identity.layer_entry(x, SERVER)["manifest_key"] for x in layers} == keys
+
+
+def test_unticking_publish_as_new_updates_the_old_items(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    dialog.as_new_box.setChecked(False)
+    assert not dialog.publish_allowed()
+    run_analyze(dialog)
+    assert set(sent_entries(server.manifests[-1])) == {"parks-key"}
+    assert server.manifests[-1]["maps"][0]["key"] == "map-key"
+
+
+def test_publish_as_new_needs_something_published_before(make_dialog):
+    point_layer("parks")
+    dialog, _ = make_dialog()
+    assert not dialog.as_new_box.isEnabled()

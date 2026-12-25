@@ -71,7 +71,7 @@ from ..publish.manifest import (
     set_public_fallback,
     set_sharing,
 )
-from ..publish.metadata import dataset_metadata
+from ..publish.metadata import dataset_metadata, layer_title
 from .jobs_dock import RUNNING, JobsDock, Run
 from .result_card import ResultCard, card_for
 
@@ -720,6 +720,14 @@ class PublishDialog(QDialog):
         # Keys given to layers and the map not yet published, per server URL,
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
+        # The server the General fields and the ticks belong to, what they were
+        # filled with there, and what the user changed since, by server.
+        self._shown_server = ""
+        self._filled: dict[str, str] = {}
+        self._typed: dict[str, dict[str, str]] = {}
+        self._ticked: dict[str, set[str]] = {}
+        # The collection as last sent there.
+        self._sent_collection: dict | None = None
         # What Run fix publishes as new, per server URL: layer ids, "" the map.
         self._as_new: dict[str, set[str]] = {}
         # The last dry run's answer, which the overwrite warning compares from.
@@ -810,6 +818,16 @@ class PublishDialog(QDialog):
         self.jobs_button.clicked.connect(self.show_jobs)
         self.close_button = QPushButton(tr("Close"))
         self.close_button.clicked.connect(self.reject)
+        self.as_new_box = QCheckBox(tr("Publish as &new"))
+        self.as_new_box.setAccessibleName(tr("Publish as new"))
+        self.as_new_box.setToolTip(
+            tr(
+                "Leave what this project published to this server before as it is, "
+                "and publish new items instead."
+            )
+        )
+        self.as_new_box.toggled.connect(self._as_new_toggled)
+        buttons.addWidget(self.as_new_box)
         buttons.addStretch(1)
         for button in (
             self.analyze_button,
@@ -955,13 +973,17 @@ class PublishDialog(QDialog):
         if not self._setting_includes:
             if checked:
                 self._left_out.discard(layer_id)
+                self._ticked.setdefault(self._shown_server, set()).add(layer_id)
             else:
                 self._left_out.add(layer_id)
+                for ticked in self._ticked.values():
+                    ticked.discard(layer_id)
         self._layers_changed()
 
     def _set_default_includes(self):
-        """Tick the layers to include on the chosen server. A layer the user
-        unticked stays out; ticking a hidden one counts for one server only."""
+        """Tick the layers to include on the chosen server: those last published
+        there and new visible ones. A layer the user unticked stays out; ticking
+        one counts for one server only."""
         if self.mode != "map":
             return
         saved = self._saved()
@@ -971,6 +993,11 @@ class PublishDialog(QDialog):
             if saved is not None
             else set()
         )
+        remembered = (
+            identity.remembered_details(self.project, saved.url) if saved else {}
+        )
+        left_out = self._left_out | set(remembered.get("left_out") or ())
+        ticked = self._ticked.get(self._shown_server, ())
         self._setting_includes = True
         for layer in self.layers:
             lid = layer.id()
@@ -980,8 +1007,11 @@ class PublishDialog(QDialog):
                 and bool(identity.layer_entry(layer, saved.url).get("manifest_key"))
             )
             self.in_map[lid].setChecked(
-                lid not in self._left_out
-                and included_by_default(not visible.get(lid, True), published)
+                lid in ticked
+                or (
+                    lid not in left_out
+                    and included_by_default(not visible.get(lid, True), published)
+                )
             )
         self._setting_includes = False
 
@@ -1056,12 +1086,91 @@ class PublishDialog(QDialog):
 
     def _default_name(self):
         if self.mode == "layer" and len(self.layers) == 1:
-            return self.layers[0].name()
+            return layer_title(self.layers[0])
         title = self.project.metadata().title() or self.project.title()
         if title:
             return title
         name = Path(self.project.fileName()).stem if self.project.fileName() else ""
         return name
+
+    # What the General tab holds, kept for each server
+
+    def _fields(self) -> dict[str, str]:
+        return {
+            "name": self.name_edit.text(),
+            "description": self.summary_edit.toPlainText(),
+            "tags": self.tags_edit.text(),
+            "collection": self.collection_combo.currentText(),
+        }
+
+    def _show_field(self, field, text):
+        if field == "name":
+            self.name_edit.setText(text)
+        elif field == "description":
+            self.summary_edit.setPlainText(text)
+        elif field == "tags":
+            self.tags_edit.setText(text)
+        else:
+            self.collection_combo.setCurrentText(text)
+
+    def _refill(self, field, text):
+        """Show `text`, which GeoLens gives a field, unless the user changed it."""
+        untouched = self._fields()[field] == self._filled.get(field)
+        self._filled[field] = text
+        if untouched:
+            self._show_field(field, text)
+
+    def _last_details(self, saved) -> dict:
+        """What the dialog held when this last was published to `saved`, or {}."""
+        if self.mode == "map":
+            details = identity.remembered_details(self.project, saved.url)
+            name = identity.map_entry(self.project, saved.url).get("name")
+            return {"name": name, **details}
+        for layer in self.layers:
+            details = identity.layer_entry(layer, saved.url).get("details")
+            if isinstance(details, dict) and details:
+                named = len(self.layers) == 1 and details.get("of") == layer_title(
+                    layer
+                )
+                return details if named else {**details, "name": ""}
+        return {}
+
+    def _show_server_fields(self, saved):
+        """Fill the General fields for `saved` with what was last published
+        there, or the project's own values, and with what the user typed for it
+        before; what was typed for the server shown until now is kept."""
+        if self._shown_server:
+            now = self._fields()
+            self._typed[self._shown_server] = {
+                field: text
+                for field, text in now.items()
+                if text != self._filled.get(field)
+            }
+        server = identity.server_hash(saved.url)
+        if self._shown_server and server != self._shown_server:
+            self._drop_result()
+        self._shown_server = server
+        details = self._last_details(saved)
+        collection = details.get("collection")
+        self._sent_collection = collection if isinstance(collection, dict) else None
+        self._filled = {
+            "name": str(details.get("name") or "") or self._default_name(),
+            "description": str(details.get("description") or ""),
+            "tags": str(details.get("tags") or ""),
+            "collection": str(details.get("collection_name") or ""),
+        }
+        for field, text in {**self._filled, **self._typed.get(server, {})}.items():
+            self._show_field(field, text)
+
+    def _drop_result(self):
+        """Take away what the last publish and Analyze said of another server."""
+        for tab in (self.result_tab, self.messages_tab):
+            index = self.tabs.indexOf(tab) if tab is not None else -1
+            if index >= 0:
+                self.tabs.removeTab(index)
+        if self.result_tab is not None:
+            self.result_tab.deleteLater()
+        self.result_tab = self.result_card = None
 
     def _fill_connections(self):
         self.connection_combo.blockSignals(True)
@@ -1088,8 +1197,11 @@ class PublishDialog(QDialog):
         self._loaded_states = {}
         self._loaded_id = None
         self.analyzed = False
-        self._set_default_includes()
         saved = self._saved()
+        if saved is not None:
+            self._show_server_fields(saved)
+        self._show_as_new()
+        self._set_default_includes()
         if saved is None:
             self.status.setText(
                 tr("Add a GeoLens connection in the GeoLens panel first.")
@@ -1156,6 +1268,16 @@ class PublishDialog(QDialog):
         for collection in collections:
             self.collection_combo.addItem(collection["name"], collection["id"])
         self.collection_combo.setCurrentText(current)
+        sent = (self._sent_collection or {}).get("id")
+        name = next((c["name"] for c in collections if sent and c["id"] == sent), None)
+        if name is not None:
+            self._refill("collection", name)
+        if self.mode == "map" and prior:
+            # Another name or description there is a change somebody made in
+            # GeoLens, which the next publish must not undo by itself.
+            if prior.get("name"):
+                self._refill("name", str(prior["name"]))
+            self._refill("description", str(prior.get("description") or ""))
         self._fill_groups((document.get("me") or {}).get("groups") or [])
         refused = analyze.public_refused(document)
         item = self.sharing_combo.model().item(LEVELS.index("public"))
@@ -1684,8 +1806,21 @@ class PublishDialog(QDialog):
             for g in (document.get("me") or {}).get("groups") or ()
             if isinstance(g, dict) and g.get("id")
         }
-        if self.mode == "map" and self._publishes_as_new(
-            "", identity.map_entry(self.project, saved.url), saved
+        if self.as_new_box.isChecked():
+            rows.append(
+                analyze.Message(
+                    "A035",
+                    analyze.WARNING,
+                    tr(
+                        "This publishes new items with the Sharing level on the "
+                        "General tab. The ones published before stay in GeoLens."
+                    ),
+                )
+            )
+        elif (
+            self.mode == "map"
+            and identity.map_entry(self.project, saved.url).get("map_id")
+            and not self._linked_map(saved)
         ):
             rows.append(
                 analyze.Message(
@@ -1717,7 +1852,12 @@ class PublishDialog(QDialog):
                 # deleted one again, and refuses the key of one it only hides.
                 gone[layer.id()] = entry["dataset_id"]
                 published = False
-            if item is not None and layer.id() in unlinked:
+            if (
+                item is not None
+                and layer.id() in unlinked
+                and identity.layer_entry(layer, saved.url).get("dataset_id")
+                and not self.as_new_box.isChecked()
+            ):
                 rows.append(
                     analyze.Message(
                         "A035",
@@ -2366,6 +2506,7 @@ class PublishDialog(QDialog):
         manifest = result_draft.manifest
         agreed = publish["widened"] if publish.get("as_new") else None
         has_map = bool(manifest.get("maps"))
+        details, layer_details = self._details()
         record = publish_run.Record(
             project=self.project,
             server_url=saved.url,
@@ -2382,6 +2523,8 @@ class PublishDialog(QDialog):
             sharing_level=sharing.level,
             sharing_groups=list(sharing.groups or ()),
             as_new=bool(publish.get("as_new")),
+            details=details,
+            layer_details={c.key: layer_details.get(c.layer.id(), {}) for c in choices},
             basemap=result_draft.basemap_id,
         )
         folder, self._export_folder = self._export_folder, None
@@ -2476,6 +2619,16 @@ class PublishDialog(QDialog):
         self._publish_task = None
         self._publish_run = None
         outcome = run.outcome
+        if identity.server_hash(run.server_url) != self._shown_server:
+            # The user chose another server meanwhile, which this isn't about.
+            self._typed.pop(identity.server_hash(run.server_url), None)
+            self._set_busy(False)
+            self.status.setText(
+                tr("The publish to {server} ended. See GeoLens Jobs.").format(
+                    server=run.server
+                )
+            )
+            return
         rows = list(outcome.messages)
         if outcome.error is not None:
             rows.append(analyze.error_message(outcome.error))
@@ -2501,6 +2654,11 @@ class PublishDialog(QDialog):
         # What Analyze found no longer describes the server.
         self.analyzed = False
         self._dry_run = None
+        if outcome.applied:
+            # What was typed is now what this server has.
+            self._sent_collection = self.collection()
+            self._filled = self._fields()
+            self._show_as_new()
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
         unanswered = outcome.apply_sent and not publish_run.apply_refused(outcome.error)
@@ -2542,9 +2700,36 @@ class PublishDialog(QDialog):
         text = self.collection_combo.currentText().strip()
         if not text:
             return None
+        if self._sent_collection and text == self._filled.get("collection"):
+            # GeoLens takes an entry naming it otherwise for a changed one.
+            return dict(self._sent_collection)
         index = self.collection_combo.findText(text)
         found = self.collection_combo.itemData(index) if index >= 0 else None
         return {"id": found} if found else {"name": text}
+
+    def _details(self) -> tuple[dict, dict]:
+        """What the dialog holds now, to remember: for the project, {} when it
+        publishes layers, and for each included layer by id."""
+        fields = self._fields()
+        shared = {
+            "tags": fields["tags"],
+            "collection": self.collection(),
+            "collection_name": fields["collection"].strip(),
+        }
+        named = {"name": fields["name"], "description": fields["description"]}
+        saved = self._saved()
+        layers = {}
+        for layer in self._included():
+            if self.mode == "layer":
+                layers[layer.id()] = {**named, "of": layer_title(layer), **shared}
+            else:
+                stored = identity.layer_entry(layer, saved.url).get("details") or {}
+                layers[layer.id()] = {**stored, **shared}
+        if self.mode != "map":
+            return {}, layers
+        included = {layer.id() for layer in self._included()}
+        left_out = [layer.id() for layer in self.layers if layer.id() not in included]
+        return {**named, **shared, "left_out": left_out}, layers
 
     def _basemap_excluded(self, layer):
         box = self.in_map.get(layer.id())
@@ -2852,7 +3037,45 @@ class PublishDialog(QDialog):
         self._as_new.setdefault(saved.url, set()).add(item)
         # A key it already published under would name the same item again.
         self._fresh_keys.get(saved.url, {}).pop(item, None)
+        self._show_as_new()
         self.analyze()
+
+    def _show_as_new(self):
+        """Offer Publish as new where this project published something, ticked
+        while anything still waits to be published as new."""
+        saved = self._saved()
+        stored = {}
+        if saved is not None:
+            for layer in self.layers:
+                entry = identity.layer_entry(layer, saved.url)
+                if not entry.get("reference"):
+                    stored[layer.id()] = entry
+            if self.mode == "map":
+                stored[""] = identity.map_entry(self.project, saved.url)
+        linked = {item for item, entry in stored.items() if entry.get("manifest_key")}
+        self.as_new_box.blockSignals(True)
+        self.as_new_box.setEnabled(bool(linked))
+        self.as_new_box.setChecked(
+            bool(linked)
+            and all(
+                self._publishes_as_new(item, stored[item], saved) for item in linked
+            )
+        )
+        self.as_new_box.blockSignals(False)
+
+    def _as_new_toggled(self, checked):
+        saved = self._saved()
+        if saved is None:
+            return
+        items = {layer.id() for layer in self.layers}
+        if self.mode == "map":
+            items.add("")
+        self._as_new[saved.url] = items if checked else set()
+        if checked:
+            fresh = self._fresh_keys.get(saved.url, {})
+            for item in items:
+                fresh.pop(item, None)
+        self._layers_changed()
 
     def _layers_removed(self, layer_ids):
         """Forget layers the project is about to delete; their wrappers die with them."""
