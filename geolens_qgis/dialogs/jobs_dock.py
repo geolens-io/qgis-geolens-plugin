@@ -61,6 +61,8 @@ class Run:
     outcome: Any = None
     card: Card | None = None
     messages: list = field(default_factory=list)
+    # Consecutive failed status requests since its publish ended.
+    poll_failures: int = 0
 
 
 def status_text(status: str) -> str:
@@ -118,8 +120,8 @@ class JobsDock(QDockWidget):
         self._watchers: dict[int, _Watcher] = {}
         # Tasks the dock started, kept alive until they end.
         self._keep: dict[int, QgsTask] = {}
-        self._polling = False
-        self._poll_failures = 0
+        # The clients, by id, with a status request in flight.
+        self._polling: set[int] = set()
         # Jobs with a Cancel or Retry request in flight.
         self._sending: set[str] = set()
         widget = QWidget()
@@ -383,6 +385,8 @@ class JobsDock(QDockWidget):
         QgsApplication.taskManager().addTask(task)
 
     def _start_polling(self):
+        for run in self.runs:
+            run.poll_failures = 0
         if self._unwatched_open_jobs() and not self.timer.isActive():
             self.timer.start()
 
@@ -390,61 +394,65 @@ class JobsDock(QDockWidget):
         return [
             (run, job)
             for run in self.runs
-            if run.task is None
+            if run.task is None and run.poll_failures < publish_run.MAX_POLL_FAILURES
             for job in run.jobs.values()
             if not job.ended
         ]
 
     def poll(self):
-        """Ask the server about jobs no running publish follows."""
-        if self._polling:
-            return
+        """Ask the servers about jobs no running publish follows."""
         open_jobs = self._unwatched_open_jobs()
         if not open_jobs:
             self.timer.stop()
             return
-        by_client: dict[int, tuple[Any, list]] = {}
+        by_client: dict[int, list] = {}
         for run, job in open_jobs:
-            by_client.setdefault(id(run.client), (run.client, []))[1].append(job)
+            by_client.setdefault(id(run.client), []).append((run, job))
+        for key, jobs in by_client.items():
+            if key not in self._polling:
+                self._poll_client(key, jobs)
+
+    def _poll_client(self, key, open_jobs):
+        """Ask one connection about its jobs, so its failure or a slow answer
+        holds up no other connection."""
+        client = open_jobs[0][0].client
+        job_ids = [job.job_id for _run, job in open_jobs]
 
         def work():
-            found = {}
-            for client, jobs in by_client.values():
-                for entry in client.job_statuses([job.job_id for job in jobs]):
-                    found[str(entry.get("id"))] = entry
-            return found
+            return {str(e.get("id")): e for e in client.job_statuses(job_ids)}
 
         def finished(exception, value=None):
             if sip.isdeleted(self):
                 return
-            self._polling = False
+            self._polling.discard(key)
+            runs = {id(run): run for run, _job in open_jobs}.values()
             if exception is not None:
-                self._poll_failures += 1
-                if self._poll_failures >= publish_run.MAX_POLL_FAILURES:
-                    self.timer.stop()
-                    for run in {id(r): r for r, _job in open_jobs}.values():
+                for run in runs:
+                    run.poll_failures += 1
+                    if run.poll_failures == publish_run.MAX_POLL_FAILURES:
                         run.messages.append(
                             tr(
                                 "GeoLens didn't answer, so the Jobs panel stopped "
                                 "checking these jobs. See them in GeoLens."
                             )
                         )
-                return
-            self._poll_failures = 0
-            entries = value[0]
-            for _run, job in open_jobs:
-                entry = entries.get(job.job_id)
-                if entry:
-                    job.status = str(entry.get("status") or job.status)
-                    job.progress = entry.get("progress")
-                    job.error = str(entry.get("error_code") or "")
-                    job.can_retry = entry.get("can_retry") is True
-                    job.retention_paused = publish_run.paused_column(entry)
-            self._refresh()
+            else:
+                for run in runs:
+                    run.poll_failures = 0
+                entries = value[0]
+                for _run, job in open_jobs:
+                    entry = entries.get(job.job_id)
+                    if entry:
+                        job.status = str(entry.get("status") or job.status)
+                        job.progress = entry.get("progress")
+                        job.error = str(entry.get("error_code") or "")
+                        job.can_retry = entry.get("can_retry") is True
+                        job.retention_paused = publish_run.paused_column(entry)
+                self._refresh()
             if not self._unwatched_open_jobs():
                 self.timer.stop()
 
-        self._polling = True
+        self._polling.add(key)
         task = QgsTask.fromFunction(
             tr("Check GeoLens jobs"),
             lambda _task: (work(),),

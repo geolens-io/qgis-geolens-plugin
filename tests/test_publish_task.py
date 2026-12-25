@@ -1159,9 +1159,92 @@ def test_the_dock_stops_polling_a_server_that_never_answers(real_qgis, qgis_ifac
     dock.timer.setInterval(10)
     dock._start_polling()
     wait_for(lambda: not dock.timer.isActive())
-    assert dock._poll_failures == publish_run.MAX_POLL_FAILURES
+    assert run.poll_failures == publish_run.MAX_POLL_FAILURES
     assert any("didn't answer" in m for m in run.messages)
     dock.cleanup()
+
+
+def two_connections(qgis_iface):
+    """A dock following one job on a server that is down and one that is up."""
+    from geolens_qgis.client import GeoLensClient
+    from geolens_qgis.dialogs.jobs_dock import Run
+
+    down, up = PublishServer(runs=0), PublishServer(runs=0)
+    down.status_error = True
+    up.stuck.add("job-1")
+    dock = JobsDock(qgis_iface)
+    for name, server in (("down", down), ("up", up)):
+        run = Run(title=name, server=name, client=GeoLensClient(SERVER, "", server))
+        run.status = "finished"
+        # Both servers may use the same job id.
+        run.jobs["job-1"] = publish_run.JobState("job-1", name, name, status="running")
+        dock.runs.append(run)
+    dock.timer.setInterval(10)
+    return dock, down, up
+
+
+def test_a_connection_that_fails_hides_no_job_of_another(real_qgis, qgis_iface):
+    dock, down, up = two_connections(qgis_iface)
+    broken, healthy = dock.runs
+    dock._start_polling()
+    wait_for(lambda: broken.poll_failures == publish_run.MAX_POLL_FAILURES)
+    asked = up.polls["job-1"]
+    wait_for(lambda: up.polls["job-1"] > asked)
+    assert dock.timer.isActive()
+    assert any("didn't answer" in m for m in broken.messages)
+    assert healthy.messages == []
+    up.extra["job-1"] = {"retention_paused": {"column": "seen_at", "days": 30}}
+    up.stuck.clear()
+    wait_for(lambda: healthy.jobs["job-1"].ended)
+    child = dock.tree.topLevelItem(1).child(0)
+    assert child.text(1) == "complete, row retention paused"
+    assert broken.jobs["job-1"].status == "running"
+    # Only the connection given up on has an open job left.
+    wait_for(lambda: not dock.timer.isActive())
+    # The next publish or retry asks it again.
+    down.status_error = False
+    dock._start_polling()
+    wait_for(lambda: broken.jobs["job-1"].status == "complete")
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_a_connection_that_answers_again_is_still_followed(real_qgis, qgis_iface):
+    dock, down, _up = two_connections(qgis_iface)
+    broken = dock.runs[0]
+    dock.timer.stop()
+    dock.poll()
+    wait_for(lambda: broken.poll_failures == 1 and not dock._polling)
+    down.status_error = False
+    dock.poll()
+    wait_for(lambda: broken.jobs["job-1"].status == "complete")
+    assert broken.poll_failures == 0
+    assert broken.messages == []
+    dock.cleanup()
+    dock.deleteLater()
+
+
+def test_a_slow_connection_holds_up_no_other(real_qgis, qgis_iface):
+    dock, down, up = two_connections(qgis_iface)
+    broken, healthy = dock.runs
+    down.status_error = False
+    up.stuck.clear()
+    release, answer = threading.Event(), broken.client._opener
+
+    def slow(request, timeout=0):
+        release.wait(10)
+        return answer(request, timeout)
+
+    broken.client._opener = slow
+    try:
+        dock.poll()
+        wait_for(lambda: healthy.jobs["job-1"].status == "complete")
+        assert broken.jobs["job-1"].status == "running"
+    finally:
+        release.set()
+    wait_for(lambda: broken.jobs["job-1"].status == "complete")
+    dock.cleanup()
+    dock.deleteLater()
 
 
 def test_a_publish_ending_after_the_dock_is_gone_still_writes_its_keys(

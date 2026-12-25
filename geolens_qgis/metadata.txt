@@ -25,7 +25,7 @@ changelog=
         - Supported vector styles, field labels and layer order carry over. Top-level groups become folders, and groups inside them are folded in
         - You can publish only the selected features of a layer. Layers you untick under Include in map aren't sent to GeoLens, except fields a published layer takes from them, for example through a join. Analyze warns about joins. Layers hidden in the project start unticked until you have published them
         - Before a publish replaces items, you can compare the changes, publish new items instead or cancel. Save the QGIS project after publishing to keep its links to GeoLens
-        - If new data pauses a dataset's row retention rule in GeoLens 1.38.0 or later, the result and the GeoLens Jobs dock say so for that publish, but not for later ones while the rule stays paused. No row is deleted, and retention stays off until someone reviews the rule in GeoLens and saves it
+        - If new data pauses a dataset's row retention rule in GeoLens 1.38.0 or later, the GeoLens Jobs dock says so, and so does the result if the publish was still waiting. Later publishes don't report it again while the rule stays paused. No row is deleted, and retention stays off until someone reviews the rule in GeoLens and saves it
         - Limit: a change someone else makes between Analyze and Publish isn't detected, and Publish replaces it. Run Analyze again just before publishing
         - Limit: Synchronize can overwrite an edit someone else made after you loaded the layer, without a warning
         - Before updating, check your recently synchronized features in GeoLens and save a copy of edits you haven't synchronized. Updating deletes the temporary files of layers added with Add features
