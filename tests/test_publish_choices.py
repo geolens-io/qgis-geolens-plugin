@@ -2628,6 +2628,50 @@ def test_a_publish_asks_to_save_the_project(make_dialog):
     assert "Save the project" in dialog.status.text()
 
 
+@pytest.mark.parametrize("end", ["refused", "cancelled", "failed"])
+def test_a_publish_that_did_nothing_leaves_what_the_project_remembers(make_dialog, end):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    project = QgsProject.instance()
+    before = {"name": "Town", "tags": "old"}
+    identity.remember_details(project, SERVER, before)
+    identity.remember_sharing(project, SERVER, "internal", [])
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    fill(dialog, **TYPED)
+    choose_level(dialog, "private")
+    run_analyze(dialog)
+
+    def stop():
+        if end == "refused":
+            server.hidden.add("parks-key")
+            server.map_refused = True
+        elif end == "cancelled":
+            dialog.cancel_running()
+        else:
+            raise URLError("connection reset")
+
+    server.on_upload = stop
+    publish(dialog)
+    assert identity.remembered_details(project, SERVER) == before
+    assert identity.remembered_sharing(project, SERVER)["level"] == "internal"
+    assert "Save the project" not in dialog.status.text()
+
+
+def test_ticking_publish_as_new_after_a_publish_makes_new_items_again(make_dialog):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",))
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    sent = []
+    for _ in range(2):
+        dialog.as_new_box.setChecked(True)
+        run_analyze(dialog)
+        publish(dialog)
+        entry = identity.layer_entry(parks, SERVER)
+        server.live[entry["manifest_key"]] = entry["dataset_id"]
+        map_key = identity.map_entry(QgsProject.instance(), SERVER)["manifest_key"]
+        sent += [entry["manifest_key"], map_key]
+        assert not dialog.as_new_box.isChecked()
+    assert len(set(sent)) == 4 and "parks-key" not in sent and "map-key" not in sent
+
+
 def test_the_compare_list_shows_whole_names(qgis_app):
     name = "A dataset with a rather long name that somebody typed " * 3
     info = publish_module.compare.Overwrite(

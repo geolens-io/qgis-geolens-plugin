@@ -2973,7 +2973,7 @@ class PublishDialog(QDialog):
         # What Analyze found no longer describes the server.
         self.analyzed = False
         self._dry_run = None
-        if outcome.applied:
+        if outcome.took_something:
             # What was typed is now what this server has.
             self._differing = {f for f in self._differing if self._keeps_own(f)}
             self._sent_collection = self.collection()
@@ -2999,7 +2999,7 @@ class PublishDialog(QDialog):
             text = tr("Published with problems. See Messages.")
         else:
             text = tr("Published to {server}.").format(server=run.server)
-        if outcome.applied and self.project.isDirty():
+        if outcome.took_something and self.project.isDirty():
             text += " " + tr(
                 "Save the project, so the next publish updates these items."
             )

@@ -168,6 +168,13 @@ class Outcome:
             self.map and self.map.get("action") != "error" and self.map.get("map_id")
         )
 
+    @property
+    def took_something(self) -> bool:
+        """Whether GeoLens took the map or a dataset instead of refusing all."""
+        return self.applied and (
+            self.map_written or any(d.state != FAILED for d in self.datasets)
+        )
+
 
 @dataclass
 class Record:
@@ -258,9 +265,9 @@ class Record:
                     "details": self.layer_details.get(dataset.key, {}),
                 },
             )
-        if self.details:
+        if self.details and outcome.took_something:
             identity.remember_details(self.project, url, self.details)
-        if self.sharing_level:
+        if self.sharing_level and outcome.took_something:
             identity.remember_sharing(
                 self.project, url, self.sharing_level, self.sharing_groups
             )
