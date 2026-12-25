@@ -26,6 +26,7 @@ from qgis.PyQt.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -35,6 +36,7 @@ from qgis.PyQt.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
@@ -486,6 +488,10 @@ def change_text(kind: str) -> str:
     }.get(kind, kind)
 
 
+# The most of the replaced items the warning shows without scrolling, and the
+# least of the Compare list, in pixels.
+SUMMARY_HEIGHT = 260
+CHANGES_HEIGHT = 140
 # How many items whose new copy more people could open the warning names.
 WIDENED_SHOWN = 5
 
@@ -525,10 +531,19 @@ class OverwriteDialog(QDialog):
             )
         ]
         if info.map_name:
-            lines.append("• " + tr("Map: {name}").format(name=info.map_name))
+            text = tr("Map: {name}").format(name=info.map_name)
+            if info.new_name:
+                text = tr('Map: {name}, which will be called "{new_name}"').format(
+                    name=info.map_name, new_name=info.new_name
+                )
+            lines.append("• " + text)
         for name in info.datasets:
             lines.append("• " + tr("Data: {name}").format(name=name))
         lines += ["• " + text for text in info.edited]
+        if info.created_map:
+            lines.append(
+                tr("It creates a new map: {name}").format(name=info.created_map)
+            )
         if info.styling == "replace_if_unedited":
             lines.append(
                 tr(
@@ -545,20 +560,30 @@ class OverwriteDialog(QDialog):
                     "including edits made in GeoLens."
                 )
             )
-        lines.append(
+        self.summary = QLabel("\n".join(lines))
+        # Names are shown as written, never as markup.
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        self.summary.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.summary.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # A map can replace more items than fit on a screen.
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidget(self.summary)
+        self.scroll.setAccessibleName(tr("What this publish replaces"))
+        layout.addWidget(self.scroll, 1)
+        self.as_new_note = QLabel(
             tr(
                 "Publish as new keeps those items as they are and publishes "
                 "new ones instead."
             )
         )
-        self.summary = QLabel("\n".join(lines))
-        self.summary.setWordWrap(True)
-        self.summary.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        layout.addWidget(self.summary)
+        self.as_new_note.setWordWrap(True)
+        layout.addWidget(self.as_new_note)
         self.widened = QLabel(widened_text(info))
-        # Layer names are shown as written, never as markup.
         self.widened.setTextFormat(Qt.TextFormat.PlainText)
         self.widened.setWordWrap(True)
         self.widened.setVisible(bool(info.widened))
@@ -574,6 +599,7 @@ class OverwriteDialog(QDialog):
             self.changes.addTopLevelItem(empty)
             empty.setFirstColumnSpanned(True)
         self.changes.resizeColumnToContents(0)
+        self.changes.setMinimumHeight(CHANGES_HEIGHT)
         self.changes.hide()
         layout.addWidget(self.changes, 1)
         box = QDialogButtonBox()
@@ -598,6 +624,13 @@ class OverwriteDialog(QDialog):
         box.rejected.connect(self.reject)
         layout.addWidget(box)
         self.continue_button.setDefault(True)
+        self.resize(560, self.sizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # The Compare list would squeeze the text below its height otherwise.
+        needed = self.summary.heightForWidth(self.scroll.viewport().width())
+        self.scroll.setMinimumHeight(min(needed, SUMMARY_HEIGHT))
 
     def _close(self, choice):
         self.choice = choice
@@ -660,6 +693,8 @@ class PublishDialog(QDialog):
         # The map's (level, group ids) on the server, read just before each
         # Analyze and publish; None when unknown.
         self._map_state: tuple | None = None
+        # Its name there, read with it.
+        self._map_name = ""
         self._loaded_level: str | None = None
         # Layers the user unticked, which stay out whichever server is chosen.
         self._left_out: set[str] = set()
@@ -1487,7 +1522,7 @@ class PublishDialog(QDialog):
         def read():
             document = client.capabilities(strict=True)["document"]
             if not document.get("me"):
-                return document, None, {}
+                return document, None, {}, ""
             try:
                 prior, states = read_sharing(client, mode, entry, layer_entries)
             except Exception as error:  # broad: unread sharing must not be guessed
@@ -1501,7 +1536,7 @@ class PublishDialog(QDialog):
                     )
                     raise SharingUnread() from error
                 # Analyze's reading stands; the read before the apply retries.
-                return document, UNREAD, None
+                return document, UNREAD, None, ""
             map_state = raw_sharing(prior) if mode == "map" else None
             unread = map_state is UNREAD or UNREAD in states.values()
             if publish is None and unread:
@@ -1512,7 +1547,8 @@ class PublishDialog(QDialog):
                     Qgis.MessageLevel.Info,
                 )
                 raise SharingUnread()
-            return document, map_state, states
+            name = str((prior or {}).get("name") or "") if mode == "map" else ""
+            return document, map_state, states, name
 
         self._run(
             tr("Analyzing…") if publish is None else tr("Preparing the publish…"),
@@ -1524,13 +1560,13 @@ class PublishDialog(QDialog):
         )
 
     def _checked_connection(self, saved, value, publish=None):
-        document, map_state, states = value
+        document, map_state, states, map_name = value
         self.document = document
         if (
             publish is not None
             and not publish.get("as_new")
             and states is not None
-            and self._existence_changed(states)
+            and self._existence_changed(map_state, states)
         ):
             return
         # Compared with what the server holds now, not when the dialog opened:
@@ -1538,6 +1574,7 @@ class PublishDialog(QDialog):
         # An item a publish's read misses keeps what Analyze read.
         if publish is None:
             self._map_state, self._dataset_states = map_state, states
+            self._map_name = map_name
         else:
             if map_state is not None and map_state is not UNREAD:
                 self._map_state = map_state
@@ -1584,18 +1621,20 @@ class PublishDialog(QDialog):
         self._track(task, publishing=publish is not None)
         QgsApplication.taskManager().addTask(task)
 
-    def _existence_changed(self, states) -> bool:
-        """Whether a dataset was deleted or came back since Analyze, by the
-        `states` read now; says so in Messages. The entry of a deleted one
-        needs what a new dataset's does, and Analyze has to say it is new."""
-        if set(self._analyzed_updates.values()) <= set(states) and not (
-            set(self._analyzed_gone.values()) & set(states)
+    def _existence_changed(self, map_state, states) -> bool:
+        """Whether the map or a dataset was deleted or came back since Analyze,
+        by what was read now; says so in Messages. A deleted dataset's entry
+        needs what a new one's does, and the user was told what is replaced."""
+        if (
+            (map_state is None) == (self._map_state is None)
+            and set(self._analyzed_updates.values()) <= set(states)
+            and not (set(self._analyzed_gone.values()) & set(states))
         ):
             return False
         text = tr(
-            "A dataset this publish updates was deleted in GeoLens after Analyze, "
-            "or who can open it changed, so nothing was published. Run Analyze "
-            "again."
+            "The map or a dataset this publish updates was deleted in GeoLens "
+            "after Analyze, or who can open it changed, so nothing was published. "
+            "Run Analyze again."
         )
         self._show_messages([analyze.Message("A099", analyze.ERROR, text)])
         self.analyzed = False
@@ -2087,6 +2126,11 @@ class PublishDialog(QDialog):
             for layer in self.layers
             if layer.id() not in included_ids
         }
+        map_deleted = (
+            self.mode == "map"
+            and self._map_state is None
+            and bool(self._linked_map(saved).get("map_id"))
+        )
         # A layer can be removed from the project while the check runs.
         layer_ids = {c.key: c.layer.id() for c in choices}
         gone_layers = {
@@ -2126,7 +2170,8 @@ class PublishDialog(QDialog):
                         ),
                         response,
                         gone_layers,
-                    ),
+                    )
+                    + (analyze.new_map_messages(response) if map_deleted else []),
                     choices,
                     map_key,
                     analyze.compare(response),
@@ -2240,7 +2285,9 @@ class PublishDialog(QDialog):
                 hidden.append((False, dataset_id, label, state))
         map_id = self._linked_map(saved).get("map_id")
         if self.mode == "map" and map_id:
-            label = tr("Map: {name}").format(name=self._analyzed_name or tr("Map"))
+            label = tr("Map: {name}").format(
+                name=self._map_name or self._analyzed_name or tr("Map")
+            )
             items.append((True, map_id, label, self._map_state))
         return hidden + items
 
@@ -2291,7 +2338,13 @@ class PublishDialog(QDialog):
             manifest=self.last_manifest,
             response=self._dry_run,
             names=self._dry_names or self._choice_names,
-            map_entry=(self._linked_map(saved) if self.mode == "map" else {}),
+            # GeoLens replaces no map where the linked one was deleted.
+            map_entry=(
+                self._linked_map(saved)
+                if self.mode == "map" and self._map_state is not None
+                else {}
+            ),
+            map_name=self._map_name,
             published_keys=list(dict.fromkeys(published)),
             styling=self.styling_combo.currentData() or "",
         )

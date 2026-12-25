@@ -55,7 +55,11 @@ def published_layers(manifest, names: dict[str, str]) -> dict[str, dict[str, str
 class Overwrite:
     """What a publish would replace on one server."""
 
+    # The map's name in GeoLens, and the one this publish gives it if that differs.
     map_name: str = ""
+    new_name: str = ""
+    # The name of the map this publish creates instead of replacing one.
+    created_map: str = ""
     datasets: list[str] = field(default_factory=list)
     # The server's A053 warnings: data edited in GeoLens since the last publish.
     edited: list[str] = field(default_factory=list)
@@ -74,11 +78,13 @@ def overwrite(
     map_entry: dict[str, Any],
     published_keys: list[str],
     styling: str,
+    map_name: str = "",
 ) -> Overwrite | None:
     """What publishing `manifest` replaces, or None when it replaces nothing.
 
     `response` is the dry run of `manifest`; `map_entry` is what the project
-    last published to the server; `published_keys` are the dataset keys the
+    last published to the server, {} for a map GeoLens creates; `map_name` is
+    the map's name there; `published_keys` are the dataset keys the
     project already published there.
     """
     response = response or {}
@@ -94,9 +100,13 @@ def overwrite(
     if not (replaces_map or published_keys or edited):
         return None
     found = Overwrite(edited=edited, styling=styling if replaces_map else "")
+    sent = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
+    if sent and not replaces_map:
+        found.created_map = str(sent[0].get("name") or "")
     if replaces_map:
-        sent = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
-        found.map_name = str(sent[0].get("name") or map_entry.get("name") or "")
+        name = str(sent[0].get("name") or "")
+        found.map_name = map_name or str(map_entry.get("name") or "") or name
+        found.new_name = name if name != found.map_name else ""
     updated = {
         str(r.get("dataset_key")) for r in results if r.get("action") == "update"
     }

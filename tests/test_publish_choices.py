@@ -1515,6 +1515,7 @@ class CatalogServer(PublishServer):
         # Keys whose data a publish key may not replace.
         self.rasters = set(rasters)
         self.map_refused = False
+        self.map_action = None
 
     def answer(self, manifest):
         response = super().answer(manifest)
@@ -1544,6 +1545,8 @@ class CatalogServer(PublishServer):
                     }
                 ]
         for entry, result in zip(manifest.get("maps") or (), response["maps"]):
+            if manifest["dry_run"] and self.map_action:
+                result["action"] = self.map_action
             if self.map_refused and entry["key"] == "map-key":
                 text = "This map key belongs to a map you can't edit."
                 result["action"] = "error"
@@ -1620,7 +1623,7 @@ def test_a_layer_whose_dataset_was_deleted_is_published_as_a_new_one(
         assert ("publication" in entries[f"{name}-key"]) == (name in gone)
     # A question comes only where something is replaced, and names only that.
     kept = [n for n in ("parks", "lakes") if n not in gone]
-    replaces = bool(kept) or mode == "map"
+    replaces = bool(kept) or (mode == "map" and not map_deleted)
     assert [info.datasets for info in asked] == ([kept] if replaces else [])
     stored = {
         layer.name(): identity.layer_entry(layer, SERVER)["dataset_id"]
@@ -1768,3 +1771,80 @@ def test_a_copy_does_not_take_over_the_dataset_its_original_gave_up(make_dialog)
     )
     assert "parks-key" not in keys.values() and len(set(keys.values())) == 2
     assert copies == {copy.id()}
+
+
+def test_the_question_names_the_map_as_geolens_does(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    server.prior = {"id": MAP_ID, "visibility": "internal", "name": "Renamed there"}
+    dialog.name_edit.setText("Typed here")
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
+    run_analyze(dialog)
+    dialog.publish()
+    (info,), text = asked, summary_of(asked)
+    assert (info.map_name, info.new_name) == ("Renamed there", "Typed here")
+    assert 'Map: Renamed there, which will be called "Typed here"' in text
+
+
+def summary_of(asked):
+    return publish_module.OverwriteDialog(asked[0], "GeoLens").summary.text()
+
+
+def test_a_deleted_map_is_created_and_the_question_says_so(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",), map_deleted=True)
+    dialog.name_edit.setText("Town")
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    server.map_action = "create"
+    run_analyze(dialog)
+    assert any(
+        "map this project was published to no longer exists" in m.message
+        for m in dialog.messages
+    )
+    publish(dialog)
+    text = summary_of(asked)
+    assert "Map: Town" not in text and "It creates a new map: Town" in text
+    assert applies(server)
+
+
+@pytest.mark.parametrize("change", ["deleted", "back"])
+def test_a_map_deleted_or_back_since_analyze_stops_the_publish(make_dialog, change):
+    dialog, server, _ = catalog_dialog(
+        make_dialog, ("parks",), map_deleted=change == "back"
+    )
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    server.prior = (
+        {"id": MAP_ID, "visibility": "internal"} if change == "back" else None
+    )
+    publish(dialog)
+    assert not applies(server)
+    assert "Run Analyze again" in dialog.messages[0].message
+
+
+@pytest.mark.parametrize("datasets", [2, 60])
+def test_the_compare_list_leaves_the_question_readable(qgis_app, datasets):
+    names = [f"A layer with a rather long name {i}" for i in range(datasets)]
+    info = publish_module.compare.Overwrite(
+        map_name="Town",
+        datasets=names,
+        styling="replace_if_unedited",
+        changes=[(publish_module.compare.REPLACED, name) for name in names],
+        widened=tuple(names),
+        audience="everyone",
+    )
+    dialog = publish_module.OverwriteDialog(info, "GeoLens")
+    dialog.show()
+    dialog.compare_button.setChecked(True)
+    # As on a screen with no room for more.
+    dialog.resize(420, 10)
+    for _ in range(3):
+        QgsApplication.processEvents()
+    for label in (dialog.as_new_note, dialog.widened):
+        assert label.height() >= label.heightForWidth(label.width())
+    # The items scroll once they need more room than the dialog gives them.
+    full = dialog.summary.heightForWidth(dialog.summary.width())
+    assert dialog.summary.height() >= full
+    assert dialog.scroll.height() >= min(full, publish_module.SUMMARY_HEIGHT)
+    assert dialog.changes.height() >= publish_module.CHANGES_HEIGHT
+    dialog.close()

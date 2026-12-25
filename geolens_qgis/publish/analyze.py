@@ -508,6 +508,25 @@ def explain_gone(
     return found
 
 
+def new_map_messages(response: dict[str, Any]) -> list[Message]:
+    """The row for a dry run that creates the map the project published before."""
+    if not any(
+        isinstance(result, dict) and result.get("action") == "create"
+        for result in response.get("maps") or ()
+    ):
+        return []
+    return [
+        Message(
+            "A035",
+            WARNING,
+            tr(
+                "The map this project was published to no longer exists in GeoLens, "
+                "so this publish makes a new one."
+            ),
+        )
+    ]
+
+
 def compare(response: dict[str, Any]) -> dict[str, str]:
     """What the dry run says each dataset key and the map would do."""
     words = {
