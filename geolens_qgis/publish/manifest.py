@@ -209,6 +209,11 @@ def _to_wgs84(project, crs):
     )
 
 
+def _bearing(rotation: float) -> float:
+    # QGIS turns the map clockwise; a web map bearing turns the camera.
+    return round(((-rotation + 180) % 360) - 180, 2)
+
+
 def map_view(canvas, project) -> dict[str, Any] | None:
     """The canvas's centre and zoom, or None when it shows nothing yet."""
     extent = canvas.extent()
@@ -219,13 +224,15 @@ def map_view(canvas, project) -> dict[str, Any] | None:
         center = _to_wgs84(project, crs).transform(extent.center())
     except QgsCsException:
         return None
+    if not (abs(center.x()) <= 180 and abs(center.y()) <= 90):
+        # Off the edge of the world, where a web map can't be centred.
+        return None
     zoom = min(24.0, max(0.0, scale_to_zoom(canvas.scale())))
     view = {
         "center": [round(center.x(), 6), round(center.y(), 6)],
         "zoom": zoom,
     }
-    # QGIS turns the map clockwise; a web map bearing turns the camera.
-    bearing = round(((-canvas.rotation() + 180) % 360) - 180, 2)
+    bearing = _bearing(canvas.rotation())
     if bearing:
         view["bearing"] = bearing
     return view
@@ -244,12 +251,14 @@ def bookmarks(project) -> list[dict[str, Any]]:
         east, north = min(180.0, box.xMaximum()), min(90.0, box.yMaximum())
         name = _trim(bookmark.name(), MAX_BOOKMARK_NAME)
         if name and west < east and south < north:
-            found.append(
-                {
-                    "name": name,
-                    "extent": [round(v, 6) for v in (west, south, east, north)],
-                }
-            )
+            mark = {
+                "name": name,
+                "extent": [round(v, 6) for v in (west, south, east, north)],
+            }
+            bearing = _bearing(bookmark.rotation())
+            if bearing:
+                mark["bearing"] = bearing
+            found.append(mark)
     return found
 
 

@@ -76,6 +76,7 @@ from qgis.gui import QgsCollapsibleGroupBox
 from ..browser import ROOT_PATH as BROWSER_ROOT_PATH
 from ..client import (
     Dataset,
+    NOT_GEOLENS,
     GeoLensError,
     refresh_delay_seconds,
     same_origin,
@@ -172,6 +173,10 @@ def plain_error(text):
     text = _HTTP_ERROR.sub(lambda match: _http_failure(int(match.group(1))), text)
     text = _UNREACHABLE.sub(
         tr("Couldn't reach the server. Check the address and your connection."), text
+    )
+    text = text.replace(
+        NOT_GEOLENS,
+        tr("The answer from this address isn't GeoLens's. Check the server URL."),
     )
     return _UNREADABLE.sub(
         tr(

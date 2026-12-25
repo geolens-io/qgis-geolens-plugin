@@ -594,12 +594,19 @@ class OverwriteDialog(QDialog):
         self.changes.setAccessibleName(tr("What changes"))
         self.changes.setRootIsDecorated(False)
         for kind, name in info.changes:
-            self.changes.addTopLevelItem(QTreeWidgetItem([change_text(kind), name]))
+            item = QTreeWidgetItem([change_text(kind), name])
+            for column in range(2):
+                item.setToolTip(column, item.text(column))
+            self.changes.addTopLevelItem(item)
         if not info.changes:
             empty = QTreeWidgetItem([tr("Run Analyze to compare.")])
             self.changes.addTopLevelItem(empty)
             empty.setFirstColumnSpanned(True)
-        self.changes.resizeColumnToContents(0)
+        # Both columns keep their width: a list wider than the dialog scrolls.
+        self.changes.header().setStretchLastSection(False)
+        self.changes.header().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
         self.changes.setMinimumHeight(CHANGES_HEIGHT)
         self.changes.hide()
         layout.addWidget(self.changes, 1)
@@ -619,7 +626,7 @@ class OverwriteDialog(QDialog):
         # A screen reader reads the warning with the button it is about.
         self.new_button.setAccessibleDescription(self.widened.text())
         self.compare_button.setCheckable(True)
-        self.compare_button.toggled.connect(self.changes.setVisible)
+        self.compare_button.toggled.connect(self._show_changes)
         self.new_button.clicked.connect(lambda *_: self._close(AS_NEW))
         self.continue_button.clicked.connect(lambda *_: self._close(CONTINUE))
         box.rejected.connect(self.reject)
@@ -632,6 +639,14 @@ class OverwriteDialog(QDialog):
         # The Compare list would squeeze the text below its height otherwise.
         needed = self.summary.heightForWidth(self.scroll.viewport().width())
         self.scroll.setMinimumHeight(min(needed, SUMMARY_HEIGHT))
+
+    def _show_changes(self, shown):
+        self.changes.setVisible(shown)
+        if shown:
+            # Room for the list beside the text, as far as the screen allows.
+            screen = self.screen().availableGeometry().height()
+            wanted = max(self.height(), self.sizeHint().height()) + CHANGES_HEIGHT
+            self.resize(self.width(), min(wanted, int(screen * 0.9)))
 
     def _close(self, choice):
         self.choice = choice
@@ -1063,6 +1078,10 @@ class PublishDialog(QDialog):
         layout = QVBoxLayout(page)
         self.messages_table = MessagesTable(self.run_fix)
         layout.addWidget(self.messages_table, 1)
+        self.no_messages = QLabel(tr("Analyze found nothing to report."))
+        self.no_messages.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.no_messages.hide()
+        layout.addWidget(self.no_messages)
         row = QHBoxLayout()
         self.fix_button = QPushButton(tr("&Run fix"))
         self.fix_button.setAccessibleName(tr("Run fix"))
@@ -2711,6 +2730,10 @@ class PublishDialog(QDialog):
             text = tr("Published with problems. See Messages.")
         else:
             text = tr("Published to {server}.").format(server=run.server)
+        if outcome.applied and self.project.isDirty():
+            text += " " + tr(
+                "Save the project, so the next publish updates these items."
+            )
         self.status.setText(text)
         self._update_publish()
 
@@ -3036,6 +3059,9 @@ class PublishDialog(QDialog):
             ):
                 table.setItem(row, column, item)
         table.resizeRowsToContents()
+        table.setVisible(bool(rows))
+        self.fix_button.setVisible(bool(rows))
+        self.no_messages.setVisible(not rows)
         if self.tabs.indexOf(self.messages_tab) < 0:
             self.tabs.addTab(self.messages_tab, tr("Messages"))
         self.tabs.setCurrentWidget(self.messages_tab)

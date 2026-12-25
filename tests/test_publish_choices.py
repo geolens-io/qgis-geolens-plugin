@@ -55,7 +55,7 @@ from geolens_qgis.connections import (  # noqa: E402
     save_connection,
 )
 from geolens_qgis.dialogs import publish_dialog as publish_module  # noqa: E402
-from geolens_qgis.publish import identity  # noqa: E402
+from geolens_qgis.publish import analyze, identity  # noqa: E402
 
 UNSHARED = "confidential"
 
@@ -1518,6 +1518,9 @@ class CatalogServer(PublishServer):
         self.rasters = set(rasters)
         self.map_refused = False
         self.map_action = None
+        # Messages added to each entry's, and to the map's.
+        self.entry_messages = []
+        self.map_messages = []
 
     def answer(self, manifest):
         response = super().answer(manifest)
@@ -1546,6 +1549,8 @@ class CatalogServer(PublishServer):
                         "fix": "Send publication.intent with one of the statuses.",
                     }
                 ]
+            elif self.entry_messages:
+                result["messages"] = self.entry_messages
         for entry, result in zip(manifest.get("maps") or (), response["maps"]):
             if manifest["dry_run"] and self.map_action:
                 result["action"] = self.map_action
@@ -1555,6 +1560,8 @@ class CatalogServer(PublishServer):
                     "name": entry["name"],
                     "description": entry.get("description"),
                 }
+            if self.map_messages:
+                result["messages"] = self.map_messages
             if self.map_refused and entry["key"] == "map-key":
                 text = "This map key belongs to a map you can't edit."
                 result["action"] = "error"
@@ -2159,3 +2166,39 @@ def test_several_web_layers_keep_their_own_names(make_dialog):
     run_analyze(dialog)
     titles = [entry["title"] for entry in server.manifests[-1]["datasets"]]
     assert titles == ["parks", "lakes"]
+
+
+def test_analyze_with_nothing_to_report_says_so(make_dialog):
+    dialog, _, _ = catalog_dialog(make_dialog, ("parks",))
+    dialog._show_messages([])
+    assert not dialog.no_messages.isHidden()
+    assert "nothing to report" in dialog.no_messages.text()
+    assert dialog.messages_table.isHidden() and dialog.fix_button.isHidden()
+    dialog._show_messages([analyze.Message("A099", analyze.ERROR, "Something")])
+    assert dialog.no_messages.isHidden()
+    assert not dialog.messages_table.isHidden()
+
+
+def test_a_publish_asks_to_save_the_project(make_dialog):
+    point_layer("parks")
+    dialog, _ = make_dialog(CatalogServer({}))
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    publish(dialog)
+    assert "Save the project" in dialog.status.text()
+
+
+def test_the_compare_list_shows_whole_names(qgis_app):
+    name = "A dataset with a rather long name that somebody typed " * 3
+    info = publish_module.compare.Overwrite(
+        map_name="Town", changes=[(publish_module.compare.NEW, name)] * 12
+    )
+    dialog = publish_module.OverwriteDialog(info, SERVER)
+    dialog.show()
+    dialog.compare_button.setChecked(True)
+    QgsApplication.processEvents()
+    changes = dialog.changes
+    assert changes.height() > publish_module.CHANGES_HEIGHT + 40
+    assert changes.columnWidth(1) >= changes.fontMetrics().horizontalAdvance(name)
+    assert changes.topLevelItem(0).toolTip(1) == name
+    dialog.close()

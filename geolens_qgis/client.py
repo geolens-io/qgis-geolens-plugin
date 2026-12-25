@@ -15,6 +15,8 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urljoin, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
+NOT_GEOLENS = "The answer from this address isn't GeoLens's. Check the server URL."
+
 
 class GeoLensError(RuntimeError):
     """A failed GeoLens request; `status` and `code` are set for an HTTP error."""
@@ -201,7 +203,10 @@ class GeoLensClient:
                 payload = response.read()
                 if raw:
                     return payload
-                return json.loads(payload.decode("utf-8")) if payload else None
+                try:
+                    return json.loads(payload.decode("utf-8")) if payload else None
+                except ValueError as error:
+                    raise GeoLensError(NOT_GEOLENS, code="not_geolens") from error
         except HTTPError as error:
             detail = ""
             try:

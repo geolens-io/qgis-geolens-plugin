@@ -328,6 +328,14 @@ def error_message(error: Exception) -> Message:
             tr("The exported file is larger than the server accepts."),
             fix=tr("Publish less data, or ask an admin to raise the limit"),
         )
+    if code == "not_geolens":
+        return Message(
+            "A099",
+            ERROR,
+            tr("The answer from this address isn't GeoLens's. Check the server URL."),
+            fix=tr("Check the connection"),
+            action=FIX_CONNECTION,
+        )
     text = str(error) if isinstance(error, GeoLensError) else repr(error)
     return Message("A099", ERROR, text)
 

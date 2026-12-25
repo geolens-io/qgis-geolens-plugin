@@ -9,16 +9,21 @@ pytest.importorskip("pytest_qgis")
 
 import jsonschema  # noqa: E402
 from qgis.core import (  # noqa: E402
+    QgsBookmark,
     QgsColorRampShader,
     QgsContrastEnhancement,
+    QgsCoordinateReferenceSystem,
     QgsPalettedRasterRenderer,
     QgsProject,
     QgsRasterLayer,
     QgsRasterShader,
+    QgsRectangle,
+    QgsReferencedRectangle,
     QgsSingleBandPseudoColorRenderer,
     QgsVectorLayer,
     QgsVectorTileLayer,
 )
+from qgis.gui import QgsMapCanvas  # noqa: E402
 from qgis.PyQt.QtGui import QColor  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     FakeServer,
@@ -36,6 +41,7 @@ from geolens_qgis.publish.manifest import (  # noqa: E402
     Sharing,
     Skipped,
     draft,
+    map_view,
     one_line,
 )
 
@@ -657,3 +663,32 @@ def test_a_grey_raster_on_another_band_inverted_and_ranged_is_reported(tmp_path)
             "detail": "band 2, white to black, value range",
         }
     ]
+
+
+def test_a_turned_bookmark_opens_turned():
+    bookmark = QgsBookmark()
+    bookmark.setName("Turned")
+    bookmark.setExtent(
+        QgsReferencedRectangle(
+            QgsRectangle(1, 2, 3, 4), QgsCoordinateReferenceSystem("EPSG:4326")
+        )
+    )
+    manager = QgsProject.instance().bookmarkManager()
+    manager.addBookmark(bookmark)
+    bookmark.setRotation(30)
+    manager.addBookmark(bookmark)
+    entry, _ = build([add(vector("parks"))])
+    level, turned = entry["bookmarks"]
+    assert "bearing" not in level
+    assert turned["bearing"] == -30
+
+
+def test_a_canvas_off_the_edge_of_the_world_sends_no_view():
+    canvas = QgsMapCanvas()
+    canvas.resize(400, 400)
+    crs = QgsCoordinateReferenceSystem("EPSG:4326")
+    canvas.setDestinationCrs(crs)
+    canvas.setExtent(QgsRectangle(200, 10, 210, 20))
+    assert map_view(canvas, QgsProject.instance()) is None
+    canvas.setExtent(QgsRectangle(100, 10, 110, 20))
+    assert map_view(canvas, QgsProject.instance())["center"][0] == 105
