@@ -2485,9 +2485,14 @@ class PublishDialog(QDialog):
                     rows.append(
                         analyze.Message(
                             "A099",
-                            analyze.ERROR,
+                            analyze.WARNING if dataset.cancelled else analyze.ERROR,
                             dataset.reason,
                             layer=dataset.name,
+                            fix=(
+                                publish_run.failure_fix(dataset.cancelled)
+                                if dataset.job_failed
+                                else ""
+                            ),
                             key=dataset.key,
                         )
                     )

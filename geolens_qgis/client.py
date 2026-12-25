@@ -318,11 +318,15 @@ class GeoLensClient:
     def cancel_job(self, job_id: str) -> None:
         self._request(f"/api/jobs/{quote(job_id, safe='')}/cancel", "POST")
 
-    def retry_job(self, job_id: str) -> str:
-        """Queue a failed job again; returns the id of the job to follow."""
-        body = self._request(f"/api/jobs/{quote(job_id, safe='')}/retry", "POST")
-        found = body.get("job_id") if isinstance(body, dict) else None
-        return found if isinstance(found, str) and found else job_id
+    def job_error(self, job_id: str) -> str:
+        """Why a job failed, in the server's words, or "" when it gives none.
+
+        The batch of statuses holds a code at most; only the job itself has
+        the text."""
+        body = self._request(f"/api/jobs/{quote(job_id, safe='')}")
+        text = body.get("error_message") if isinstance(body, dict) else None
+        # A reason GeoLens withholds is one bare word, such as internal_error.
+        return text.strip() if isinstance(text, str) and " " in text.strip() else ""
 
     def job_statuses(self, job_ids: Iterable[str]) -> list[dict[str, Any]]:
         """The status entries of `job_ids`, asked 100 at a time."""

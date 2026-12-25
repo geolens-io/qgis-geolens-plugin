@@ -53,8 +53,8 @@ class JobState:
     status: str = "pending"
     progress: float | None = None
     step: str = ""
+    # Why it failed, in the server's words, or "".
     error: str = ""
-    can_retry: bool = False
     held: bool = False
     review_reasons: list[str] = field(default_factory=list)
     # The date column of the row retention rule this job paused, or "".
@@ -75,10 +75,56 @@ class DatasetOutcome:
     page: str | None = None
     job_id: str | None = None
     reason: str = ""
+    # Its job ended without publishing it, and whether a cancel ended it.
+    job_failed: bool = False
+    cancelled: bool = False
     visibility: str | None = None
     groups: list[str] = field(default_factory=list)
     # The date column of the row retention rule its new data paused, or "".
     retention_paused: str = ""
+
+
+def job_reason(job: JobState) -> str:
+    """Why an ended `job` published nothing, as a sentence."""
+    if job.status == "cancelled":
+        return tr("The job was cancelled, so this layer's data wasn't published.")
+    if job.status == "not_found":
+        return tr("GeoLens doesn't list this layer's job any more.")
+    if job.status != "failed":
+        return ""
+    if job.step in ("downloading", "validating"):
+        text = tr("GeoLens couldn't read the uploaded file.")
+    elif job.step == "ogr2ogr":
+        text = tr("GeoLens couldn't load the layer's features.")
+    elif job.step == "cog_convert":
+        text = tr("GeoLens couldn't read or convert the raster file.")
+    elif job.step in ("finalize", "quicklook", "registering", "complete"):
+        text = tr("GeoLens couldn't finish saving the layer's data.")
+    else:
+        text = tr("GeoLens couldn't publish the layer's data.")
+    return f"{text} {job.error}" if job.error else text
+
+
+def failure_fix(cancelled: bool) -> str:
+    """The way on from a job that failed or was cancelled. GeoLens runs no
+    publish job again by itself."""
+    if cancelled:
+        return tr("Run Analyze and publish again.")
+    return tr("Check the layer in QGIS, then run Analyze and publish again.")
+
+
+def read_error(client, entry: dict[str, Any]) -> str:
+    """Why the job of a status `entry` failed, "" for one that didn't or gives
+    no reason."""
+    if entry.get("status") != "failed":
+        return ""
+    try:
+        return client.job_error(str(entry.get("id") or ""))
+    except Exception as error:  # broad: the step alone still says something
+        QgsMessageLog.logMessage(
+            f"Couldn't read why a job failed: {error}", LOG_TAG, Qgis.MessageLevel.Info
+        )
+        return ""
 
 
 def paused_column(entry: dict[str, Any]) -> str:
@@ -404,9 +450,16 @@ class PublishRun:
                     "the map wasn't updated. Publish again once the jobs finish."
                 )
         if outcome.map is not None:
-            outcome.messages += analyze.server_messages(
+            rows = analyze.server_messages(
                 {"maps": [outcome.map]}, self.names, self.layer_ids
             )
+            if outcome.map_waiting:
+                # Said once for the map, not again for each of its layers.
+                rows = [row for row in rows if row.code != NOT_READY]
+                rows.append(
+                    analyze.Message(NOT_READY, analyze.ERROR, outcome.map_waiting)
+                )
+            outcome.messages += rows
         progress(100)
         return outcome
 
@@ -554,7 +607,9 @@ class PublishRun:
                     dataset.page = self.client.metadata_url(dataset.dataset_id)
             elif job.status in ENDED:
                 dataset.state = FAILED
-                dataset.reason = job.error or job.status
+                dataset.reason = job_reason(job)
+                dataset.job_failed = True
+                dataset.cancelled = job.status == "cancelled"
             # Anything else is still running on the server: PENDING.
 
     def _sleep(self, canceled):
@@ -582,8 +637,7 @@ class PublishRun:
         job.status = str(entry.get("status") or job.status)
         job.progress = entry.get("progress")
         job.step = str(entry.get("current_step") or "")
-        job.error = str(entry.get("error_code") or "")
-        job.can_retry = entry.get("can_retry") is True
+        job.error = read_error(self.client, entry)
         job.retention_paused = paused_column(entry)
         run = entry.get("refresh_run")
         if isinstance(run, dict) and run.get("status") == "blocked":

@@ -52,12 +52,14 @@ def audience(visibility: str | None, groups: list[str]) -> str:
     return ""
 
 
+CANCELLED = "cancelled"
 STATE_TEXT = {
     publish_run.PUBLISHED: lambda: tr("published"),
     publish_run.UNCHANGED: lambda: tr("unchanged"),
     publish_run.FAILED: lambda: tr("failed"),
     publish_run.HELD: lambda: tr("held for review"),
     publish_run.PENDING: lambda: tr("still being written"),
+    CANCELLED: lambda: tr("cancelled"),
 }
 
 
@@ -86,9 +88,8 @@ def card_for(
             card.visibility = levels.pop()
             card.groups = sorted({g for d in outcome.datasets for g in d.groups})
     for dataset in outcome.datasets:
-        card.datasets.append(
-            (dataset.name, dataset.page, dataset.state, dataset.reason)
-        )
+        state = CANCELLED if dataset.cancelled else dataset.state
+        card.datasets.append((dataset.name, dataset.page, state, dataset.reason))
     card.notes += [
         publish_run.retention_text(dataset.name, dataset.retention_paused)
         for dataset in outcome.datasets

@@ -17,7 +17,7 @@ from qgis.core import QgsProject, QgsRasterLayer, QgsVectorTileLayer  # noqa: E4
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
-from qgis.PyQt.QtWidgets import QLabel  # noqa: E402
+from qgis.PyQt.QtWidgets import QLabel, QPushButton  # noqa: E402
 from test_export import add_no_data, save_statistics  # noqa: E402
 from test_manifest_map import OSM, POSITRON, geotiff  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
@@ -78,8 +78,8 @@ class PublishServer(FakeServer):
         self.map_styling = "applied"
         self.map_messages = []
         self.dataset_override = None
-        self.retries: list[str] = []
-        self.on_retry = None
+        # What GET /jobs/{id} answers for a job; any other answers 404.
+        self.job_details: dict[str, dict] = {}
         self.status_error = False
         # Status polls answered with a body that isn't JSON.
         self.bad_status = 0
@@ -202,15 +202,10 @@ class PublishServer(FakeServer):
             raise HTTPError(
                 request.full_url, self.detail_status, "", {}, BytesIO(b"{}")
             )
-        if path.startswith("/api/jobs/") and path.endswith("/retry"):
-            if self.on_retry:
-                self.on_retry()
-            job_id = path.split("/")[3]
-            self.retries.append(job_id)
-            if self.job_status.get(job_id) != "failed":
-                raise HTTPError(request.full_url, 400, "", {}, BytesIO(b"{}"))
-            self.job_status[job_id] = "pending"
-            return BytesIO(json.dumps({"job_id": job_id}).encode())
+        if path.startswith("/api/jobs/") and path.split("/")[3] in self.job_details:
+            if not path.endswith("/cancel"):
+                body = self.job_details[path.split("/")[3]]
+                return BytesIO(json.dumps(body).encode())
         if path == "/api/jobs/status/":
             ids = json.loads(request.data)["job_ids"]
             jobs = []
@@ -221,7 +216,7 @@ class PublishServer(FakeServer):
                     "status": status,
                     "dataset_id": dataset_id(job_id) if status == "complete" else None,
                     "progress": 1.0 if status == "complete" else 0.5,
-                    "can_retry": status == "failed",
+                    "can_retry": False,
                 }
                 entry.update(self.extra.get(job_id, {}))
                 jobs.append(entry)
@@ -560,36 +555,98 @@ def test_a_long_status_leaves_room_for_the_name(real_qgis, qgis_iface):
     dock.deleteLater()
 
 
-def test_retry_from_the_dock_queues_a_failed_job(real_qgis, qgis_iface):
+INTERNAL = {"error_message": "internal_error"}
+
+
+@pytest.mark.parametrize(
+    "status, step, detail, reason, fix",
+    [
+        (
+            "failed",
+            "cog_convert",
+            {"error_message": "The raster has no coordinate system."},
+            "GeoLens couldn't read or convert the raster file. "
+            "The raster has no coordinate system.",
+            "Check the layer in QGIS",
+        ),
+        (
+            "failed",
+            "cog_convert",
+            INTERNAL,
+            "GeoLens couldn't read or convert the raster file.",
+            "Check the layer in QGIS",
+        ),
+        (
+            "failed",
+            "ogr2ogr",
+            None,
+            "GeoLens couldn't load the layer's features.",
+            "Check the layer in QGIS",
+        ),
+        (
+            "failed",
+            None,
+            INTERNAL,
+            "GeoLens couldn't publish the layer's data.",
+            "Check the layer in QGIS",
+        ),
+        (
+            "cancelled",
+            None,
+            None,
+            "The job was cancelled, so this layer's data wasn't published.",
+            "Run Analyze and publish again.",
+        ),
+    ],
+)
+def test_a_layer_whose_job_ended_badly_says_why_and_what_to_do(
+    make_dialog, status, step, detail, reason, fix
+):
+    point_layer("parks")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    server.job_status["job-2"] = status
+    server.extra["job-2"] = {"current_step": step}
+    if status == "cancelled":
+        server.extra["job-2"]["error_code"] = "user_cancelled"
+    if detail is not None:
+        server.job_details["job-2"] = detail
+    publish(dialog)
+    (row,) = [m for m in dialog.messages if m.layer == "parks"]
+    assert row.message == reason and row.fix.startswith(fix)
+    assert row.severity == ("warning" if status == "cancelled" else "error")
+    waiting = [m.message for m in dialog.messages if m.code == "A052"]
+    assert waiting == [dialog.jobs.runs[0].outcome.map_waiting]
+    shown = [label.text() for label in dialog.result_card.findChildren(QLabel)]
+    assert any(t.endswith(f": {status}: {html.escape(reason)}") for t in shown)
+    dock = dialog.jobs
+    (run,) = dock.runs
+    text = dock.messages_text(run, run.jobs["job-2"])
+    assert reason in text and fix in text
+    assert reason in dock.messages_text(run) and fix in dock.messages_text(run)
+    everything = " ".join([*shown, text, row.message])
+    assert "user_cancelled" not in everything and "internal_error" not in everything
+
+
+def test_a_job_that_fails_after_its_publish_says_why_too(real_qgis, qgis_iface):
     server = PublishServer()
     server.job_status["job-9"] = "failed"
-    dock = JobsDock(qgis_iface)
-    from geolens_qgis.client import GeoLensClient
-    from geolens_qgis.dialogs.jobs_dock import Run
-
-    run = Run(title="Parks", server="work", client=GeoLensClient(SERVER, "", server))
-    run.status = "finished"
-    run.jobs["job-9"] = publish_run.JobState(
-        "job-9", "parks", "parks", status="failed", can_retry=True
-    )
-    dock.runs.append(run)
-    dock._refresh()
-    dock.select(run, "job-9")
-    assert dock.retry_button.isEnabled()
-    retried = []
-    original = server.__call__
-
-    def record(request, timeout=0):
-        if request.full_url.endswith("/retry"):
-            retried.append(request.full_url)
-            return BytesIO(json.dumps({"job_id": "job-9"}).encode())
-        return original(request, timeout)
-
-    run.client._opener = record
-    dock.retry_selected()
-    wait_for(lambda: run.jobs["job-9"].status == "pending")
-    assert retried == [f"{SERVER}/api/jobs/job-9/retry"]
-    assert "Publish again" in dock.messages_text(run)
+    server.extra["job-9"] = {"current_step": "validating"}
+    server.job_details["job-9"] = {"error_message": "The file holds no features."}
+    dock, run = failed_job_dock(qgis_iface, server)
+    run.jobs["job-9"].status = "running"
+    dock.poll()
+    wait_for(lambda: run.jobs["job-9"].status == "failed")
+    text = dock.messages_text(run, run.jobs["job-9"])
+    assert "couldn't read the uploaded file. The file holds no features." in text
+    # GeoLens runs no publish job again by itself, so no button offers it.
+    assert [b.text().replace("&", "") for b in dock.findChildren(QPushButton)] == [
+        "Cancel",
+        "View messages",
+        "View result",
+    ]
     dock.cleanup()
     dock.deleteLater()
 
@@ -1122,29 +1179,29 @@ def failed_job_dock(qgis_iface, server):
     dock = JobsDock(qgis_iface)
     run = Run(title="Parks", server="work", client=GeoLensClient(SERVER, "", server))
     run.status = "finished"
-    run.jobs["job-9"] = publish_run.JobState(
-        "job-9", "parks", "parks", status="failed", can_retry=True
-    )
+    run.jobs["job-9"] = publish_run.JobState("job-9", "parks", "parks", status="failed")
     dock.runs.append(run)
     dock._refresh()
     dock.select(run, "job-9")
     return dock, run
 
 
-def test_retry_is_sent_once_while_its_request_is_in_flight(real_qgis, qgis_iface):
+def test_cancel_is_sent_once_while_its_request_is_in_flight(real_qgis, qgis_iface):
     server = PublishServer()
-    server.job_status["job-9"] = "failed"
     release = threading.Event()
-    server.on_retry = lambda: release.wait(10)
+    # test-wait: the request stays in flight while Cancel is pressed again.
+    server.on_cancel = lambda: release.wait(10)
     dock, run = failed_job_dock(qgis_iface, server)
+    run.jobs["job-9"].status = "running"
+    dock._refresh()
     try:
-        dock.retry_selected()
-        assert not dock.retry_button.isEnabled()
-        dock.retry_selected()
+        dock.cancel_selected()
+        assert not dock.cancel_button.isEnabled()
+        dock.cancel_selected()
     finally:
         release.set()
     wait_for(lambda: not dock._sending)
-    assert server.retries == ["job-9"]
+    assert server.cancelled == ["job-9"]
     assert not any("Couldn't" in m for m in run.messages)
     dock.cleanup()
 
@@ -1199,7 +1256,7 @@ def test_a_connection_that_fails_hides_no_job_of_another(real_qgis, qgis_iface):
     assert broken.jobs["job-1"].status == "running"
     # Only the connection given up on has an open job left.
     wait_for(lambda: not dock.timer.isActive())
-    # The next publish or retry asks it again.
+    # The next publish asks it again.
     down.status_error = False
     dock._start_polling()
     wait_for(lambda: broken.jobs["job-1"].status == "complete")
