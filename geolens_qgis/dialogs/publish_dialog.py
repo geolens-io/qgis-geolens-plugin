@@ -72,6 +72,7 @@ from ..publish.manifest import (
     set_sharing,
 )
 from ..publish.metadata import dataset_metadata, layer_title
+from ..publish.style.layer import hidden_fields
 from .jobs_dock import RUNNING, JobsDock, Run
 from .result_card import ResultCard, card_for
 
@@ -701,6 +702,8 @@ class PublishDialog(QDialog):
         self._setting_includes = False
         # The sharing level Analyze's messages were written for.
         self._analyzed_level: str | None = None
+        # Whether it found fields hidden in QGIS among the published data.
+        self._analyzed_hidden_fields = False
         # The dataset each included layer updates, by layer id.
         self._analyzed_updates: dict[str, str] = {}
         # The same for datasets GeoLens no longer shows: deleted, or hidden.
@@ -1361,6 +1364,10 @@ class PublishDialog(QDialog):
         )
 
     def _sharing_changed(self, *_):
+        rank = LEVEL_RANK.get(self.sharing().level, 0)
+        if self._analyzed_hidden_fields and rank and not self._analyzed_level_rank():
+            # Analyze has to warn that others could now read hidden fields.
+            self._layers_changed()
         if self.sharing().level == "public" and self._analyzed_level != "public":
             # Analyze has to say which hidden layers Everyone could now see.
             visible = self._tree_visibility()
@@ -1369,6 +1376,9 @@ class PublishDialog(QDialog):
             ):
                 self._layers_changed()
         self._update_publish()
+
+    def _analyzed_level_rank(self) -> int:
+        return LEVEL_RANK.get(self._analyzed_level, 0)
 
     @pyqtSlot()
     def _selection_changed(self):
@@ -1834,6 +1844,7 @@ class PublishDialog(QDialog):
             )
         choices = []
         gone: dict[str, str] = {}
+        hidden_found = False
         visible = self._tree_visibility()
         for layer in included:
             entry = self._linked_layer(layer, saved)
@@ -1893,6 +1904,25 @@ class PublishDialog(QDialog):
                         ),
                         layer=layer.name(),
                         layer_id=layer.id(),
+                    )
+                )
+            hidden = (
+                hidden_fields(layer) if item is not None and item.kind != RASTER else []
+            )
+            if hidden:
+                hidden_found = True
+                others = LEVEL_RANK.get(shown.level, 0) > 0
+                rows.append(
+                    analyze.Message(
+                        "A035",
+                        analyze.WARNING if others else analyze.INFO,
+                        tr(
+                            "Fields hidden in QGIS are published with the data, and "
+                            "whoever can open the dataset can read them: {fields}."
+                        ).format(fields=", ".join(hidden)),
+                        layer=layer.name(),
+                        layer_id=layer.id(),
+                        fix=tr("Remove the fields from the layer, or accept"),
                     )
                 )
             if item is not None and item.kind != RASTER and layer.isModified():
@@ -1975,6 +2005,7 @@ class PublishDialog(QDialog):
                 if c.published
             }
             self._analyzed_gone = gone
+            self._analyzed_hidden_fields = hidden_found
         rows += self._count_checks(choices, document)
         if self.mode == "map" and self.project.layoutManager().layouts():
             rows.append(

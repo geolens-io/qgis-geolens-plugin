@@ -13,6 +13,7 @@ pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
     QgsApplication,
+    QgsEditorWidgetSetup,
     QgsFeature,
     QgsField,
     QgsGeometry,
@@ -24,7 +25,7 @@ from qgis.core import (  # noqa: E402
     QgsVectorLayerJoinInfo,
     QgsVectorTileLayer,
 )
-from qgis.PyQt.QtCore import Qt  # noqa: E402
+from qgis.PyQt.QtCore import QMetaType, Qt  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from dock_tasks import settle as settle_dock  # noqa: E402
 from test_dock_ui import (  # noqa: E402
@@ -2086,3 +2087,32 @@ def test_publish_as_new_needs_something_published_before(make_dialog):
     point_layer("parks")
     dialog, _ = make_dialog()
     assert not dialog.as_new_box.isEnabled()
+
+
+@pytest.mark.parametrize(
+    "level, severity",
+    [("private", "info"), ("internal", "warning"), ("public", "warning")],
+)
+def test_analyze_names_the_fields_hidden_in_qgis(make_dialog, level, severity):
+    parks = point_layer("parks")
+    parks.dataProvider().addAttributes(
+        [
+            QgsField("secret_note", QMetaType.Type.QString),
+            QgsField("owner", QMetaType.Type.QString),
+        ]
+    )
+    parks.updateFields()
+    for name in ("secret_note", "owner"):
+        index = parks.fields().indexFromName(name)
+        parks.setEditorWidgetSetup(index, QgsEditorWidgetSetup("Hidden", {}))
+    point_layer("lakes")
+    dialog, _ = make_dialog()
+    choose_level(dialog, level)
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if "hidden in QGIS" in m.message]
+    assert (row.layer, row.severity) == ("parks", severity)
+    assert row.message.endswith("can read them: secret_note, owner.")
+    # The warning is due as soon as others could read them.
+    assert dialog.publish_allowed()
+    choose_level(dialog, "internal" if level != "internal" else "private")
+    assert dialog.publish_allowed() == (level != "private")
