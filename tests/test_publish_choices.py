@@ -1071,24 +1071,48 @@ def as_new_dialog(make_dialog, now, level, groups=(), names=("parks",), map_leve
     return dialog, server, layers
 
 
-def publish_as_new(dialog, meanwhile=None):
+def publish_as_new(
+    dialog, meanwhile=None, answer=publish_module.WIDEN, how="question", asking=None
+):
+    """Publish everything as new, through the overwrite question or the box.
+    `meanwhile` runs once that is chosen, and `asking` while the dialog asks
+    about copies that would open to more people. Returns what it asked: (item,
+    who can open it, who could open the copy) for each, or [] for nothing."""
     asked = []
 
     def prompt(info):
-        asked.append(info)
         if meanwhile:
             meanwhile()
         return publish_module.AS_NEW
 
+    def wider(copies):
+        asked.append(copies)
+        if asking:
+            asking()
+        return answer
+
     dialog.overwrite_prompt = prompt
+    dialog.wider_prompt = wider
+    if how == "box":
+        dialog.as_new_box.setChecked(True)
     run_analyze(dialog)
-    assert dialog.publish_allowed()
+    assert dialog.publish_allowed(), codes(dialog)
+    if how == "box" and meanwhile:
+        meanwhile()
     publish(dialog)
-    (info,) = asked
-    return info
+    assert len(asked) < 2
+    return asked[0] if asked else []
 
 
-@pytest.mark.parametrize("hidden", [False, True])
+NOW = {
+    "private": "owner and administrators",
+    "internal": "your organization",
+    "public": "everyone",
+}
+
+
+@pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
+@pytest.mark.parametrize("how, hidden", [("question", False), ("box", True)])
 @pytest.mark.parametrize(
     "now, level, groups, who",
     [
@@ -1108,70 +1132,122 @@ def publish_as_new(dialog, meanwhile=None):
         (("public", []), "public", [], None),
     ],
 )
-def test_publish_as_new_says_who_more_can_open_the_copy(
-    make_dialog, now, level, groups, who, hidden
+def test_a_copy_opens_to_more_people_only_when_the_user_says_so(
+    make_dialog, now, level, groups, who, hidden, answer, how
 ):
     dialog, server, (parks,) = as_new_dialog(make_dialog, now, level, groups)
     if hidden:
         hide(parks)
-    info = publish_as_new(dialog)
-    # What the copy is sent with is what the warning has to describe.
+    asked = publish_as_new(dialog, answer=answer, how=how)
     (sent,) = applies(server)[0]["datasets"]
-    assert sent["key"] != "parks-key" and sent["visibility"] == level
-    assert sent.get("groups", []) == groups
-    ranks = ["private", "restricted", "internal", "public"]
-    wider = (
-        bool(set(groups) - set(now[1]))
-        if level == "private"
-        else ranks.index(level) > ranks.index(now[0])
-    )
-    assert wider == bool(who)
-    name = "parks (hidden)" if hidden else "parks"
+    assert sent["key"] != "parks-key"
+    if who and answer == publish_module.KEEP:
+        kept = "private" if now[0] == "restricted" else now[0]
+        assert (sent["visibility"], sent.get("groups", [])) == (kept, now[1])
+    else:
+        assert (sent["visibility"], sent.get("groups", [])) == (level, groups)
     # The map is shared at the level chosen, but in none of its groups.
-    items = [i for i in info.widened if not i.startswith("Map: ")]
-    assert items == ([name] if who else [])
+    items = [copy for copy in asked if not copy[0].startswith("Map: ")]
     if who:
-        assert info.audience == who
+        name = "parks (hidden)" if hidden else "parks"
+        names = {GROUP: "Parks staff", OTHER_GROUP: "Rangers"}
+        before = names[now[1][0]] if now[1] else NOW[now[0]]
+        assert items == [(name, before, who)]
+    else:
+        assert items == []
 
 
-@pytest.mark.parametrize("map_level, named", [("internal", True), ("public", False)])
-def test_publish_as_new_names_a_map_more_can_open(make_dialog, map_level, named):
+@pytest.mark.parametrize("how", ["question", "box"])
+@pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
+@pytest.mark.parametrize("map_level", ["internal", "public"])
+def test_a_map_copy_opens_to_more_people_only_when_the_user_says_so(
+    make_dialog, map_level, answer, how
+):
     dialog, server, _ = as_new_dialog(
         make_dialog, ("public", []), "public", map_level=map_level
     )
-    info = publish_as_new(dialog)
-    assert applies(server)[0]["maps"][0]["visibility"] == "public"
-    assert info.widened == (("Map: Town",) if named else ())
+    asked = publish_as_new(dialog, answer=answer, how=how)
+    wider = map_level == "internal"
+    assert asked == ([("Map: Town", "your organization", "everyone")] if wider else [])
+    kept = wider and answer == publish_module.KEEP
+    for manifest in applies(server):
+        for sent in manifest.get("maps") or ():
+            assert sent["visibility"] == ("internal" if kept else "public")
 
 
-def test_publish_as_new_names_only_items_it_replaces(make_dialog):
+def test_only_the_included_items_are_asked_about(make_dialog):
     dialog, _, (parks, lakes) = as_new_dialog(
         make_dialog, ("private", []), "public", names=("parks", "lakes")
     )
     dialog.in_map[lakes.id()].setChecked(False)
     point_layer("not in the dialog")
-    assert publish_as_new(dialog).widened == ("parks",)
+    assert [copy[0] for copy in publish_as_new(dialog)] == ["parks"]
+
+
+@pytest.mark.parametrize("how", ["question", "box"])
+def test_analyze_says_which_copies_stay_shared_like_their_original(make_dialog, how):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "public")
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
+    if how == "question":
+        run_analyze(dialog)
+        # An update keeps the narrower sharing by itself.
+        assert not any("shared like the original" in m.message for m in dialog.messages)
+        return
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    (row,) = [m for m in dialog.messages if "shared like the original" in m.message]
+    assert row.layer == "parks"
+    assert "(your organization)" in row.message and "(everyone)" in row.message
+    assert server.manifests[-1]["datasets"][0]["visibility"] == "internal"
+
+
+def test_cancelling_the_question_about_copies_publishes_nothing(make_dialog):
+    dialog, server, _ = as_new_dialog(make_dialog, ("private", []), "public")
+    publish_as_new(dialog, answer=publish_module.CANCEL)
+    assert not applies(server) and not dialog.jobs.runs
+    assert "Nothing was sent" in dialog.status.text()
+    # Publish as new was that question's answer, so it is taken back too.
+    assert not dialog.as_new_box.isChecked()
+    assert dialog.publish_allowed()
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    publish(dialog)
+    assert applies(server)[0]["datasets"][0]["key"] == "parks-key"
 
 
 @pytest.mark.parametrize("change", ["narrowed in GeoLens", "sharing level"])
-def test_a_copy_that_opens_wider_than_the_warning_said_is_not_sent(make_dialog, change):
-    now = ("internal", []) if change == "narrowed in GeoLens" else ("private", [])
-    # At another level the same items open wider, to other people.
-    map_level = "private" if change == "sharing level" else "internal"
-    dialog, server, _ = as_new_dialog(make_dialog, now, "internal", map_level=map_level)
+def test_the_question_about_copies_shows_the_sharing_of_that_moment(
+    make_dialog, change
+):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("internal", []), "public", map_level="public"
+    )
     combo = dialog.sharing_combo
 
     def meanwhile():
+        server.details["id-parks-key"] = {"visibility": "private", "groups": []}
         if change == "sharing level":
-            combo.setCurrentIndex(combo.findData("public"))
-        else:
-            server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+            combo.setCurrentIndex(combo.findData("internal"))
 
-    publish_as_new(dialog, meanwhile)
-    assert not applies(server) and not dialog.jobs.runs
-    what = "new copies" if change == "sharing level" else "original items"
-    assert f"Who can open the {what} changed" in dialog.messages[0].message
-    assert not dialog.publish_allowed()
+    asked = publish_as_new(dialog, meanwhile)
+    level = "internal" if change == "sharing level" else "public"
+    assert asked == [("parks", "owner and administrators", NOW[level])]
+    assert applies(server)[0]["datasets"][0]["visibility"] == level
+
+
+@pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
+def test_an_original_narrowed_while_the_question_is_open_stops_the_copy(
+    make_dialog, answer
+):
+    dialog, server, _ = as_new_dialog(
+        make_dialog, ("internal", []), "public", map_level="public"
+    )
+
+    def narrow():
+        server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+
+    publish_as_new(dialog, answer=answer, asking=narrow)
+    assert not applies(server)
+    assert "Who can open the original items changed" in dialog.messages[0].message
 
 
 def fail_detail(server, path, status):
@@ -1260,10 +1336,10 @@ def test_an_original_hidden_since_analyze_stops_a_copy_nobody_was_warned_about(
     def hidden():
         fail_detail(server, path, status)
 
-    info = publish_as_new(
+    asked = publish_as_new(
         dialog, uploading(server, hidden) if when == "uploading" else hidden
     )
-    assert info.widened == ()
+    assert asked == []
     assert not applies(server)
     (row,) = [m for m in dialog.messages if m.code == "A099"]
     assert "original items changed or couldn't be read" in row.message
@@ -1397,26 +1473,33 @@ def test_an_original_that_opens_up_does_not_stop_the_other_copies(
         if other_narrowed:
             server.details["id-trails-key"] = {"visibility": "private", "groups": []}
 
-    info = publish_as_new(
+    asked = publish_as_new(
         dialog, uploading(server, widened) if when == "uploading" else widened
     )
-    assert sorted(info.widened) == ["lakes", "parks"]
-    assert bool(applies(server)) != other_narrowed
+    names = {copy[0] for copy in asked if not copy[0].startswith("Map: ")}
+    if when == "uploading":
+        assert names == {"lakes", "parks"}
+        assert bool(applies(server)) != other_narrowed
+    else:
+        # The question shows the sharing read once Publish as new was chosen.
+        assert names == {"parks", "trails"} if other_narrowed else {"parks"}
+        assert applies(server)
 
 
 @pytest.mark.parametrize("now", ["private", "internal"])
 def test_a_copy_is_sent_when_its_original_stays_the_same(make_dialog, now):
     dialog, server, _ = as_new_dialog(make_dialog, (now, []), "internal")
     reads = []
-    info = publish_as_new(dialog, uploading(server, lambda: reads.append(1)))
-    assert info.widened == (("parks",) if now == "private" else ())
+    asked = publish_as_new(dialog, uploading(server, lambda: reads.append(1)))
+    assert [copy[0] for copy in asked] == (["parks"] if now == "private" else [])
     assert reads and applies(server)[0]["datasets"][0]["visibility"] == "internal"
 
 
-def test_an_unread_original_stops_only_a_copy_that_opens_wider(make_dialog):
+def test_an_unread_original_stops_its_copy(make_dialog):
     dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
     publish_as_new(dialog, uploading(server, lambda: fail_detail(server, PARKS, 503)))
-    assert applies(server)
+    assert not applies(server)
+    assert "couldn't be read" in dialog.messages[0].message
 
 
 def test_an_original_deleted_before_analyze_does_not_stop_a_copy(make_dialog):
@@ -1424,8 +1507,18 @@ def test_an_original_deleted_before_analyze_does_not_stop_a_copy(make_dialog):
         make_dialog, ("private", []), "internal", names=("parks", "lakes")
     )
     fail_detail(server, PARKS, 404)
-    assert publish_as_new(dialog).widened == ("lakes",)
+    assert [copy[0] for copy in publish_as_new(dialog)] == ["lakes"]
     assert applies(server)
+
+
+def test_an_original_geolens_no_longer_shows_counts_as_last_published(make_dialog):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, ("private", []), "public")
+    entry = identity.layer_entry(parks, SERVER)
+    identity.record_layer(parks, SERVER, {**entry, "visibility": "internal"})
+    fail_detail(server, PARKS, 404)
+    asked = publish_as_new(dialog, answer=publish_module.KEEP, how="box")
+    assert asked == [("parks", "your organization", "everyone")]
+    assert applies(server)[0]["datasets"][0]["visibility"] == "internal"
 
 
 @pytest.mark.parametrize("change", ["narrowed", 503])
@@ -1460,7 +1553,7 @@ def test_a_level_changed_while_the_thumbnail_is_drawn_stops_the_copy(
     monkeypatch.setattr(publish_module.thumbnail, "render", render)
     publish_as_new(dialog)
     assert not applies(server) and not dialog.jobs.runs
-    assert "Who can open the new copies changed" in dialog.messages[0].message
+    assert "Sharing level or groups changed after" in dialog.messages[0].message
 
 
 def test_continue_ignores_what_a_copy_would_open(make_dialog):
@@ -1472,27 +1565,18 @@ def test_continue_ignores_what_a_copy_would_open(make_dialog):
     assert applies(server)[0]["datasets"][0]["key"] == "parks-key"
 
 
-def test_the_overwrite_warning_ties_the_wider_copies_to_publish_as_new(qgis_app):
-    names = [f"layer <b>{n}</b>" for n in range(8)]
-    info = publish_module.compare.Overwrite(
-        map_name="Parks", widened=tuple(names), audience="everyone"
-    )
-    dialog = publish_module.OverwriteDialog(info, "GeoLens")
-    text = dialog.widened.text()
-    assert dialog.widened.isVisibleTo(dialog)
-    assert dialog.widened.textFormat() == Qt.TextFormat.PlainText
-    assert "With Publish as new" in text and "open to: everyone." in text
-    assert [n for n in names if n in text] == names[:5]
-    assert "Other items: 3" in text
-    assert dialog.new_button.accessibleDescription() == text
-
-    info.widened = tuple(names[:5])
-    assert "Other items" not in publish_module.widened_text(info)
-    info.widened = ()
-    dialog = publish_module.OverwriteDialog(info, "GeoLens")
-    assert not dialog.widened.isVisibleTo(dialog)
-    assert not dialog.new_button.accessibleDescription()
-    assert "more people" not in dialog.summary.text()
+def test_the_question_about_copies_lists_every_item_as_written(qgis_app):
+    copies = [(f"layer <b>{n}</b>", "your organization", "everyone") for n in range(8)]
+    dialog = publish_module.WiderCopiesDialog(copies)
+    rows = [
+        dialog.items.topLevelItem(i) for i in range(dialog.items.topLevelItemCount())
+    ]
+    assert [tuple(row.text(c) for c in range(3)) for row in rows] == copies
+    assert dialog.keep_button.isDefault() and dialog.choice == publish_module.CANCEL
+    dialog.keep_button.click()
+    assert dialog.choice == publish_module.KEEP
+    dialog.widen_button.click()
+    assert dialog.choice == publish_module.WIDEN
 
 
 def test_analyze_says_when_every_layer_is_hidden_and_unticked(make_dialog):
@@ -1761,6 +1845,79 @@ def test_a_refused_layer_is_published_as_a_new_dataset_by_its_fix(
     assert not any(m.layer == "parks" for m in dialog.messages)
 
 
+@pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
+@pytest.mark.parametrize("fixed", ["A054", "A050"])
+def test_a_fixed_item_opens_to_more_people_only_when_the_user_says_so(
+    make_dialog, fixed, answer
+):
+    """A054 makes a new dataset for one layer, A050 here a new map."""
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks", "lakes"))
+    choose_level(dialog, "public")
+    if fixed == "A054":
+        server.rasters.add("parks-key")
+    else:
+        server.map_refused = True
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    asked = []
+    dialog.wider_prompt = lambda copies: asked.append(copies) or answer
+    run_analyze(dialog)
+    run_fix(dialog, fixed)
+    publish(dialog)
+    label = "parks" if fixed == "A054" else "Map: Town"
+    assert asked == [[(label, "your organization", "everyone")]]
+    first = applies(server)[0]
+    if fixed == "A054":
+        (sent,) = [e for e in first["datasets"] if e["title"] == "parks"]
+    else:
+        (sent,) = first["maps"]
+    assert sent["key"] not in ("parks-key", "map-key")
+    wide = answer == publish_module.WIDEN
+    assert sent["visibility"] == ("public" if wide else "internal")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_copy_kept_like_its_original_is_not_widened_by_the_next_publish(
+    make_dialog, changed
+):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",))
+    choose_level(dialog, "public")
+    dialog.wider_prompt = lambda copies: publish_module.KEEP
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    publish(dialog)
+    entry = identity.layer_entry(parks, SERVER)
+    server.live[entry["manifest_key"]] = entry["dataset_id"]
+    before = len(applies(server))
+    if changed:
+        # Choosing the level again is a new wish.
+        choose_level(dialog, "internal")
+        choose_level(dialog, "public")
+    run_analyze(dialog)
+    rows = [m for m in dialog.messages if m.code == "A056"]
+    assert bool(rows) != changed
+    publish(dialog)
+    sent = applies(server)[before]
+    for entry in (*sent["datasets"], *sent["maps"]):
+        assert entry.get("visibility", "internal") == (
+            "public" if changed else "internal"
+        )
+
+
+def test_a_fix_followed_by_publish_as_new_makes_one_copy(make_dialog):
+    dialog, server, (parks, lakes) = catalog_dialog(make_dialog, ("parks", "lakes"))
+    server.rasters.add("parks-key")
+    dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+    run_analyze(dialog)
+    run_fix(dialog, "A054")
+    publish(dialog)
+    stored = [identity.layer_entry(layer, SERVER) for layer in (parks, lakes)]
+    server.live.update({e["manifest_key"]: e["dataset_id"] for e in stored})
+    run_analyze(dialog)
+    keys = set(sent_entries(server.manifests[-1]))
+    assert keys == {entry["manifest_key"] for entry in stored}
+
+
 def test_a_layer_refused_by_the_publish_itself_has_the_same_fix(make_dialog):
     dialog, server, _ = catalog_dialog(make_dialog, ("parks", "lakes"), "layer")
     dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
@@ -1854,8 +2011,6 @@ def test_the_compare_list_leaves_the_question_readable(qgis_app, datasets):
         datasets=names,
         styling="replace_if_unedited",
         changes=[(publish_module.compare.REPLACED, name) for name in names],
-        widened=tuple(names),
-        audience="everyone",
     )
     dialog = publish_module.OverwriteDialog(info, "GeoLens")
     dialog.show()
@@ -1864,7 +2019,7 @@ def test_the_compare_list_leaves_the_question_readable(qgis_app, datasets):
     dialog.resize(420, 10)
     for _ in range(3):
         QgsApplication.processEvents()
-    for label in (dialog.as_new_note, dialog.widened):
+    for label in (dialog.as_new_note,):
         assert label.height() >= label.heightForWidth(label.width())
     # The items scroll once they need more room than the dialog gives them.
     full = dialog.summary.heightForWidth(dialog.summary.width())

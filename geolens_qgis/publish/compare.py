@@ -65,9 +65,6 @@ class Overwrite:
     edited: list[str] = field(default_factory=list)
     styling: str = ""
     changes: list[tuple[str, str]] = field(default_factory=list)
-    # The items whose new copy more people could open, and who could open it.
-    widened: tuple[str, ...] = ()
-    audience: str = ""
 
 
 def overwrite(

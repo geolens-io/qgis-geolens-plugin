@@ -115,7 +115,6 @@ def assign_keys(
     server_url: str,
     fresh: dict[str, str] | None = None,
     *,
-    ignore_stored: bool = False,
     unlinked: Iterable[str] = (),
 ) -> tuple[dict[str, str], set[str]]:
     """The manifest key each layer publishes under on this server.
@@ -124,9 +123,8 @@ def assign_keys(
     original's key, so of two layers with one key the first keeps it and the
     other gets a fresh one, as does a layer never published here. `fresh`
     holds the fresh keys given so far by layer id, and is updated, so a
-    layer keeps one fresh key until it is published. With `ignore_stored`
-    every layer gets a fresh key, for a publish as new items, and so does a
-    layer whose id is in `unlinked`; no copy takes the key it had. Returns the
+    layer keeps one fresh key until it is published. A layer whose id is in
+    `unlinked` gets a fresh key, and no copy takes the key it had. Returns the
     keys by layer id, and the ids of layers that got a fresh key because
     their key was a copy.
     """
@@ -135,11 +133,7 @@ def assign_keys(
     copies: set[str] = set()
     taken: set[str] = set()
     for layer in layers:
-        key = (
-            None
-            if ignore_stored
-            else layer_entry(layer, server_url).get("manifest_key")
-        )
+        key = layer_entry(layer, server_url).get("manifest_key")
         if key and layer.id() in unlinked:
             keys[layer.id()] = fresh.setdefault(layer.id(), new_key())
             taken.add(key)

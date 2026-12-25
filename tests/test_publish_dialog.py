@@ -193,6 +193,8 @@ def make_dialog(real_qgis, qgis_iface, qgis_app):
     def make(server=None, mode="map", layers=None, jobs=None):
         server = server or FakeServer()
         dialog = PublishDialog(qgis_iface, mode, layers, opener=server, jobs=jobs)
+        # The real question would wait for an answer; a test gives its own.
+        dialog.wider_prompt = lambda copies: publish_module.CANCEL
         dialogs.append(dialog)
         dialog.show()
         settle(dialog)
