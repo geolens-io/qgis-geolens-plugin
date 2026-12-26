@@ -403,7 +403,7 @@ class PublishRun:
         poll_seconds: float | None = None,
         deadline_seconds: float | None = None,
         refresh: Callable[..., list] | None = None,
-        confirm: Callable[[Callable[[], bool]], None] | None = None,
+        confirm: Callable[[Callable[[], bool], dict[str, Any]], None] | None = None,
         layer_ids: dict[str, str] | None = None,
     ):
         self.client = client
@@ -419,8 +419,8 @@ class PublishRun:
         # Decides the manifest's sharing again from a new read, just before
         # the apply; the decision made at Analyze stands if the read fails.
         self.refresh = refresh
-        # Called with the cancel check right before an apply; raises a
-        # GeoLensError to stop the publish.
+        # Called with the cancel check and the manifest about to be sent.
+        # Raises a GeoLensError to stop the publish.
         self.confirm = confirm
         self.upload_jobs: dict[str, str] = {}
         self.jobs: dict[str, JobState] = {}
@@ -462,7 +462,7 @@ class PublishRun:
         # The map's own A056 rows, which a map sent again replaces.
         self.map_kept = [row for row in kept if not row.layer_id]
         if self.confirm is not None:
-            self.confirm(canceled)
+            self.confirm(canceled, self.manifest)
         self._check(canceled)
         try:
             response = self._apply(self.manifest, canceled)
@@ -752,7 +752,7 @@ class PublishRun:
                 return
         if self.confirm is not None:
             try:
-                self.confirm(canceled)
+                self.confirm(canceled, manifest)
             except GeoLensError:
                 self._check(canceled)
                 outcome.map_waiting = tr(

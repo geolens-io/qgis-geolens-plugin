@@ -2877,6 +2877,43 @@ def go_on(dialog, level, answer):
     return asked
 
 
+@pytest.mark.parametrize(
+    "change", ["dataset unreadable", "dataset narrowed", "map narrowed"]
+)
+def test_map_retry_only_rechecks_unfinished_copies_it_writes(make_dialog, change):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, ("internal", []), "internal")
+    project = QgsProject.instance()
+    identity.record_layer(
+        parks, SERVER, {**identity.layer_entry(parks, SERVER), "unfinished": True}
+    )
+    identity.record_map(
+        project, SERVER, {**identity.map_entry(project, SERVER), "unfinished": True}
+    )
+    server.extra["job-2"] = {"dataset_id": "id-parks-key"}
+
+    def during():
+        if change == "dataset unreadable":
+            server.dataset_detail_error = True
+        elif change == "dataset narrowed":
+            server.details["id-parks-key"]["visibility"] = "private"
+        else:
+            server.prior["visibility"] = "private"
+
+    while_jobs_run(server, during)
+    assert go_on(dialog, "internal", publish_module.KEEP) == []
+    first, *again = applies(server)
+    assert first["datasets"][0]["key"] == "parks-key"
+    if change == "map narrowed":
+        assert not again
+        assert "the new map wasn't created" in dialog.status.text()
+    else:
+        (retry,) = again
+        assert "datasets" not in retry
+        (layer,) = retry["maps"][0]["layers"]
+        assert layer["dataset_key"] == "parks-key"
+        assert dialog.jobs.runs[0].outcome.map_written
+
+
 @pytest.mark.parametrize("level", ["internal", "public"])
 @pytest.mark.parametrize("how", ["question", "box"])
 @pytest.mark.parametrize(

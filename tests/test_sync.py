@@ -812,7 +812,8 @@ def test_a_reply_cannot_store_new_ids_after_a_split_fails(
 @pytest.mark.parametrize("updated", [False, True])
 def test_a_failed_split_reports_a_refused_create(loaded, monkeypatch, updated):
     server = _Server()
-    server.answers["POST"] = (429, {})
+    detail = "Too many feature writes. Retry after 30 seconds."
+    server.answers["POST"] = (429, {"detail": detail})
     gate = threading.Event()
 
     def serve(request, timeout):
@@ -840,7 +841,13 @@ def test_a_failed_split_reports_a_refused_create(loaded, monkeypatch, updated):
         ["PATCH", "POST"] if updated else ["POST"]
     )
     assert _new(dock, before, "The server is busy. Try again in a moment.")
-    assert _new(dock, before, "check the server before reapplying")
+    assert _new(
+        dock,
+        before,
+        "Do not save either layer. Export your edits separately and use Add "
+        "features to check the server before reapplying any edits.",
+    )
+    assert not _new(dock, before, detail)
     assert _new(dock, before, "Updated (server ID) 1.") == updated
     assert not _new(dock, before, "Created (QGIS ID")
     assert not layer.startEditing()

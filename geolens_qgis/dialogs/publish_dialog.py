@@ -439,7 +439,7 @@ def layers_changed_text() -> str:
     )
 
 
-def apply_check(client, originals, sent, agreed, skipped, datasets):
+def apply_check(client, originals, sent, agreed, skipped):
     """Check the refreshed entries against the dry run before applying them.
 
     Recheck who can open the originals and refuse a copy that opens to more
@@ -454,12 +454,17 @@ def apply_check(client, originals, sent, agreed, skipped, datasets):
     text = copies_changed_text(originals=True)
     changed = layers_changed_text()
 
-    def check(canceled):
+    def check(canceled, manifest):
+        datasets = manifest.get("datasets") or ()
         if compare.changed_skips(skipped, datasets):
             raise GeoLensError(changed)
         for original in originals:
             if canceled():
                 return
+            # A map retry cannot widen an already made dataset. A new
+            # copy still needs consent for its original until the map is sent.
+            if not datasets and original.item and original.made:
+                continue
             read = client.dataset_detail if original.item else client.map_detail
             try:
                 state = raw_sharing(read(original.id))
@@ -2608,7 +2613,6 @@ class PublishDialog(QDialog):
                     {item: copies_sent.get(item, shown) for item in originals},
                     agreed,
                     publish["skipped"],
-                    datasets,
                 )
             self._send_publish(
                 saved,
@@ -2823,7 +2827,7 @@ class PublishDialog(QDialog):
         """The published items this publish makes new copies of, hidden layers
         first and the map last. Recreating a deleted item under its stored key
         has no original. Choosing a new key after Analyze makes it a copy.
-        Unfinished copies stay listed through the last sharing check."""
+        Unfinished copies stay listed for the sharing check on their writes."""
         visible = self._tree_visibility()
         hidden, items = [], []
         for layer in self._included():
