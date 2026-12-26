@@ -60,6 +60,10 @@
         <translation>&amp;Etiquetas:</translation>
     </message>
     <message>
+        <source>&amp;Use default sharing</source>
+        <translation>&amp;Usar los permisos predeterminados</translation>
+    </message>
+    <message>
         <source>A Publish API key can't make anything public.</source>
         <translation>Una clave de API de publicación no puede hacer nada público.</translation>
     </message>
@@ -1536,6 +1540,10 @@
         <translation>El mapa nuevo usa el mapa base predeterminado del servidor.</translation>
     </message>
     <message>
+        <source>The original's groups are unavailable. By default, only the owner and administrators can open the new copy. Publish asks before sharing it with more people ({level}).</source>
+        <translation>No se conocen los grupos del original. De forma predeterminada, solo el propietario y los administradores pueden abrir la nueva copia. Al publicar, se te preguntará antes de compartirla con más personas ({level}).</translation>
+    </message>
+    <message>
         <source>The owner and GeoLens administrators can open it.</source>
         <translation>El propietario y los administradores de GeoLens pueden abrir el elemento.</translation>
     </message>
@@ -1618,6 +1626,10 @@
     <message>
         <source>The server sent a response GeoLens couldn't read. It may run an incompatible version.</source>
         <translation>El servidor envió una respuesta que GeoLens no pudo leer. Puede que ejecute una versión incompatible.</translation>
+    </message>
+    <message>
+        <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
+        <translation>Las opciones de la pestaña General podrían dar acceso a más personas. Si no se conocen los grupos del original, de forma predeterminada solo el propietario y los administradores pueden abrir la nueva copia.</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>
@@ -1984,6 +1996,10 @@
         <translation>no se publicarán las etiquetas basadas en expresiones (GeoLens usa un campo para las etiquetas)</translation>
     </message>
     <message>
+        <source>last known access ({audience})</source>
+        <translation>últimos permisos conocidos ({audience})</translation>
+    </message>
+    <message>
         <source>layer display</source>
         <translation>visualización de la capa</translation>
     </message>
@@ -2082,6 +2098,10 @@
     <message>
         <source>refused</source>
         <translation>rechazado</translation>
+    </message>
+    <message>
+        <source>restricted (groups unavailable)</source>
+        <translation>restringido (grupos no disponibles)</translation>
     </message>
     <message>
         <source>rotation</source>

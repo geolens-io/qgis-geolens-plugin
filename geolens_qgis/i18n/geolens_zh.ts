@@ -60,6 +60,10 @@
         <translation>标签(&amp;T)：</translation>
     </message>
     <message>
+        <source>&amp;Use default sharing</source>
+        <translation>使用默认共享设置(&amp;U)</translation>
+    </message>
+    <message>
         <source>A Publish API key can't make anything public.</source>
         <translation>发布范围的 API 密钥不能将任何内容设为公开。</translation>
     </message>
@@ -1536,6 +1540,10 @@
         <translation>新地图使用服务器的默认底图。</translation>
     </message>
     <message>
+        <source>The original's groups are unavailable. By default, only the owner and administrators can open the new copy. Publish asks before sharing it with more people ({level}).</source>
+        <translation>无法获取原件的群组信息。默认情况下，只有所有者和管理员可以打开新副本。发布时，系统会先询问您是否要与更多人共享副本（{level}）。</translation>
+    </message>
+    <message>
         <source>The owner and GeoLens administrators can open it.</source>
         <translation>所有者和 GeoLens 管理员可以打开此项目。</translation>
     </message>
@@ -1618,6 +1626,10 @@
     <message>
         <source>The server sent a response GeoLens couldn't read. It may run an incompatible version.</source>
         <translation>服务器发来的响应 GeoLens 无法读取，它运行的版本可能不兼容。</translation>
+    </message>
+    <message>
+        <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
+        <translation>“常规”选项卡中的共享设置可能会让更多人获得访问权限。如果无法获取原件的群组信息，默认情况下只有所有者和管理员可以打开新副本。</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>
@@ -1984,6 +1996,10 @@
         <translation>不会发布基于表达式的标注（GeoLens 使用字段进行标注）</translation>
     </message>
     <message>
+        <source>last known access ({audience})</source>
+        <translation>上次记录的访问权限（{audience}）</translation>
+    </message>
+    <message>
         <source>layer display</source>
         <translation>图层显示</translation>
     </message>
@@ -2082,6 +2098,10 @@
     <message>
         <source>refused</source>
         <translation>已拒绝</translation>
+    </message>
+    <message>
+        <source>restricted (groups unavailable)</source>
+        <translation>受限（群组信息不可用）</translation>
     </message>
     <message>
         <source>rotation</source>

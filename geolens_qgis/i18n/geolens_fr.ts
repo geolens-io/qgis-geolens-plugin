@@ -60,6 +60,10 @@
         <translation>Mo&amp;ts-clés :</translation>
     </message>
     <message>
+        <source>&amp;Use default sharing</source>
+        <translation>&amp;Utiliser le partage par défaut</translation>
+    </message>
+    <message>
         <source>A Publish API key can't make anything public.</source>
         <translation>Une clé d'API de publication ne peut rien rendre public.</translation>
     </message>
@@ -1536,6 +1540,10 @@
         <translation>La nouvelle carte utilise le fond de carte par défaut du serveur.</translation>
     </message>
     <message>
+        <source>The original's groups are unavailable. By default, only the owner and administrators can open the new copy. Publish asks before sharing it with more people ({level}).</source>
+        <translation>Les groupes de l’original sont indisponibles. Par défaut, seuls le propriétaire et les administrateurs peuvent ouvrir la nouvelle copie. Une confirmation sera demandée à la publication avant d’élargir l’accès ({level}).</translation>
+    </message>
+    <message>
         <source>The owner and GeoLens administrators can open it.</source>
         <translation>Le propriétaire et les administrateurs de GeoLens peuvent ouvrir cet élément.</translation>
     </message>
@@ -1618,6 +1626,10 @@
     <message>
         <source>The server sent a response GeoLens couldn't read. It may run an incompatible version.</source>
         <translation>Le serveur a envoyé une réponse que GeoLens n'a pas pu lire. Il exécute peut-être une version incompatible.</translation>
+    </message>
+    <message>
+        <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
+        <translation>Le partage choisi dans l’onglet Général pourrait élargir l’accès. Si les groupes de l’original sont indisponibles, seuls le propriétaire et les administrateurs peuvent ouvrir la nouvelle copie par défaut.</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>
@@ -1984,6 +1996,10 @@
         <translation>les étiquettes issues d’une expression ne seront pas publiées (GeoLens utilise un champ pour les étiquettes)</translation>
     </message>
     <message>
+        <source>last known access ({audience})</source>
+        <translation>derniers droits d’accès connus ({audience})</translation>
+    </message>
+    <message>
         <source>layer display</source>
         <translation>affichage de la couche</translation>
     </message>
@@ -2082,6 +2098,10 @@
     <message>
         <source>refused</source>
         <translation>refusé</translation>
+    </message>
+    <message>
+        <source>restricted (groups unavailable)</source>
+        <translation>accès restreint (groupes indisponibles)</translation>
     </message>
     <message>
         <source>rotation</source>

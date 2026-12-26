@@ -1527,7 +1527,7 @@ def test_an_original_geolens_no_longer_shows_counts_as_last_published(make_dialo
     identity.record_layer(parks, SERVER, {**entry, "visibility": "internal"})
     fail_detail(server, PARKS, 404)
     asked = publish_as_new(dialog, answer=publish_module.KEEP, how="box")
-    assert asked == [("parks", "your organization", "everyone")]
+    assert asked == [("parks", "last known access (your organization)", "everyone")]
     assert applies(server)[0]["datasets"][0]["visibility"] == "internal"
 
 
@@ -1587,6 +1587,16 @@ def test_the_question_about_copies_lists_every_item_as_written(qgis_app):
     assert dialog.choice == publish_module.KEEP
     dialog.widen_button.click()
     assert dialog.choice == publish_module.WIDEN
+
+
+def test_the_question_explains_private_copies_when_groups_are_unavailable(qgis_app):
+    dialog = publish_module.WiderCopiesDialog(
+        [("parks", "restricted (groups unavailable)", "Rangers")],
+        groups_unavailable=True,
+    )
+    assert "only the owner and administrators" in dialog.items.accessibleDescription()
+    assert dialog.keep_button.isDefault()
+    assert dialog.keep_button.accessibleName() == "Use default sharing"
 
 
 def test_analyze_says_when_every_layer_is_hidden_and_unticked(make_dialog):
@@ -1677,6 +1687,8 @@ class CatalogServer(PublishServer):
             return BytesIO(json.dumps({"collections": rows}).encode())
         if path.startswith("/api/datasets/"):
             dataset_id = path.split("/")[3]
+            if dataset_id in self.details:
+                return super().__call__(request, timeout)
             shown = {v for k, v in self.live.items() if k not in self.hidden}
             if dataset_id in shown:
                 body = {"visibility": "internal", "groups": []}
@@ -1855,6 +1867,55 @@ def test_a_refused_layer_is_published_as_a_new_dataset_by_its_fix(
     run_analyze(dialog)
     assert set(sent_entries(server.manifests[-1])) == {new_key, "lakes-key"}
     assert not any(m.layer == "parks" for m in dialog.messages)
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_a_transferred_dataset_distinguishes_unavailable_groups_from_last_access(
+    make_dialog, visible
+):
+    document = capabilities(scope="full")
+    document["me"]["groups"].append({"id": OTHER_GROUP, "name": "Rangers"})
+    dialog, server, (parks,) = catalog_dialog(
+        make_dialog, ("parks",), "layer", document=document, hidden={"parks-key"}
+    )
+    entry = identity.layer_entry(parks, SERVER)
+    identity.record_layer(
+        parks,
+        SERVER,
+        {**entry, "visibility": "restricted", "sent": {"groups": [GROUP]}},
+    )
+    if visible:
+        server.details[entry["dataset_id"]] = {
+            "visibility": "restricted",
+            "groups": None,
+        }
+    choose_level(dialog, "private")
+    for row in range(dialog.groups_list.count()):
+        item = dialog.groups_list.item(row)
+        selected = item.data(Qt.ItemDataRole.UserRole) == OTHER_GROUP
+        item.setCheckState(
+            Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked
+        )
+    run_analyze(dialog)
+    run_fix(dialog, "A050")
+    asked = []
+    dialog.wider_prompt = lambda copies: asked.append(copies) or publish_module.KEEP
+    warnings = [m.message for m in dialog.messages if m.code == "A035"]
+    publish(dialog)
+    before = (
+        "restricted (groups unavailable)"
+        if visible
+        else "last known access (Parks staff)"
+    )
+    assert asked == [[("parks", before, "Rangers")]]
+    if visible:
+        assert any("only the owner and administrators" in text for text in warnings)
+    else:
+        assert any(before in text for text in warnings)
+    (sent,) = applies(server)[0]["datasets"]
+    assert sent["key"] != "parks-key"
+    assert sent["visibility"] == "private"
+    assert sent["groups"] == ([] if visible else [GROUP])
 
 
 @pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])

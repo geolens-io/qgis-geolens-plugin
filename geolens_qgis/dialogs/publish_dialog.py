@@ -367,11 +367,6 @@ def copy_sharing(state, shown: Sharing, own_groups) -> Sharing:
     )
 
 
-def who_opened(state, names: dict) -> str:
-    """Who can open an item copied at `state`, None when nobody knows."""
-    return tr("unknown") if state is None else who_opens(*state, names)
-
-
 def who_opens(level, groups, names: dict) -> str:
     """Who can open an item at `level`, naming its `groups` by `names`."""
     rank = LEVEL_RANK.get(level, 0)
@@ -412,6 +407,23 @@ class Original:
     # Whether GeoLens showed the item; else `state` is what the project last knew.
     seen: bool
     made: bool = False
+
+    @property
+    def groups_unavailable(self) -> bool:
+        # A reader can see a restricted dataset without seeing its group grants.
+        return self.state == ("restricted", frozenset())
+
+    def audience(self, names: dict) -> str:
+        if self.state is None:
+            return tr("unknown")
+        audience = (
+            tr("restricted (groups unavailable)")
+            if self.groups_unavailable
+            else who_opens(*self.state, names)
+        )
+        if not self.seen:
+            return tr("last known access ({audience})").format(audience=audience)
+        return audience
 
 
 def copies_check(client, originals, sent: dict, agreed: dict, text: str):
@@ -717,18 +729,26 @@ class WiderCopiesDialog(QDialog):
     is KEEP, WIDEN or CANCEL once the dialog closes.
     """
 
-    def __init__(self, copies, parent=None):
+    def __init__(self, copies, parent=None, *, groups_unavailable=False):
         super().__init__(parent)
         self.choice = CANCEL
         self.setWindowTitle(tr("Share the copies with more people?"))
         layout = QVBoxLayout(self)
-        self.summary = QLabel(
-            tr(
+        if groups_unavailable:
+            summary = tr(
+                "The sharing on the General tab could give more people access. "
+                "When the original's groups are unavailable, only the owner and "
+                "administrators can open the new copy by default."
+            )
+            keep = tr("&Use default sharing")
+        else:
+            summary = tr(
                 "With the sharing on the General tab, more people could open "
                 "these new copies than can open the originals. By default each "
                 "copy is shared like its original."
             )
-        )
+            keep = tr("&Share like the originals")
+        self.summary = QLabel(summary)
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         self.items = QTreeWidget()
@@ -748,9 +768,7 @@ class WiderCopiesDialog(QDialog):
         self.items.setMinimumHeight(CHANGES_HEIGHT)
         layout.addWidget(self.items, 1)
         box = QDialogButtonBox()
-        self.keep_button = box.addButton(
-            tr("&Share like the originals"), QDialogButtonBox.ButtonRole.AcceptRole
-        )
+        self.keep_button = box.addButton(keep, QDialogButtonBox.ButtonRole.AcceptRole)
         self.widen_button = box.addButton(
             tr("Share with &more people"), QDialogButtonBox.ButtonRole.ActionRole
         )
@@ -889,7 +907,7 @@ class PublishDialog(QDialog):
         # Ask before a publish replaces anything, and before a copy opens to
         # more people; tests replace them.
         self.overwrite_prompt = self._ask_overwrite
-        self.wider_prompt = self._ask_wider
+        self.wider_prompt = None
         self.setWindowTitle(
             tr("Share as Web Map") if mode == "map" else tr("Share as Web Layer")
         )
@@ -2251,16 +2269,24 @@ class PublishDialog(QDialog):
             self._kept_copies |= kept_copies
         for item, original in originals.items():
             if item in kept_copies:
+                if original.groups_unavailable and not original.made:
+                    warning = tr(
+                        "The original's groups are unavailable. By default, only "
+                        "the owner and administrators can open the new copy. "
+                        "Publish asks before sharing it with more people ({level})."
+                    )
+                else:
+                    warning = tr(
+                        "The new copy is shared like the original ({now}). "
+                        "Publish asks before it shares the copy with more "
+                        "people ({level})."
+                    )
                 rows.append(
                     analyze.Message(
                         "A035",
                         analyze.WARNING,
-                        tr(
-                            "The new copy is shared like the original ({now}). "
-                            "Publish asks before it shares the copy with more "
-                            "people ({level})."
-                        ).format(
-                            now=who_opened(original.state, group_names),
+                        warning.format(
+                            now=original.audience(group_names),
                             level=who_opens(shown.level, shown.groups, group_names),
                         ),
                         layer=original.label,
@@ -2675,16 +2701,21 @@ class PublishDialog(QDialog):
             return True
         names = self._group_names()
         who = who_opens(shown.level, shown.groups, names)
-        choice = self.wider_prompt(
-            [(o.label, who_opened(o.state, names), who) for o in wider]
-        )
+        copies = [(o.label, o.audience(names), who) for o in wider]
+        if self.wider_prompt is None:
+            choice = WiderCopiesDialog(
+                copies,
+                self,
+                groups_unavailable=any(
+                    o.groups_unavailable and not o.made for o in wider
+                ),
+            ).ask()
+        else:
+            choice = self.wider_prompt(copies)
         if choice == WIDEN:
             publish["agreed"] = {o.item: o.state for o in wider}
             publish["shown"] = (shown.level, shown.groups)
         return choice in (KEEP, WIDEN)
-
-    def _ask_wider(self, copies) -> str:
-        return WiderCopiesDialog(copies, self).ask()
 
     def _group_names(self) -> dict[str, str]:
         """The names of the caller's groups by id."""

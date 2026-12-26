@@ -60,6 +60,10 @@
         <translation>Schlag&amp;wörter:</translation>
     </message>
     <message>
+        <source>&amp;Use default sharing</source>
+        <translation>&amp;Standardfreigabe verwenden</translation>
+    </message>
+    <message>
         <source>A Publish API key can't make anything public.</source>
         <translation>Ein Veröffentlichungs-API-Schlüssel kann nichts öffentlich machen.</translation>
     </message>
@@ -1536,6 +1540,10 @@
         <translation>Die neue Karte verwendet die Standard-Hintergrundkarte des Servers.</translation>
     </message>
     <message>
+        <source>The original's groups are unavailable. By default, only the owner and administrators can open the new copy. Publish asks before sharing it with more people ({level}).</source>
+        <translation>Die Gruppen des Originals sind nicht verfügbar. Standardmäßig können nur der Eigentümer und Administratoren die neue Kopie öffnen. Bei der Veröffentlichung werden Sie gefragt, bevor weitere Personen Zugriff erhalten ({level}).</translation>
+    </message>
+    <message>
         <source>The owner and GeoLens administrators can open it.</source>
         <translation>Der Eigentümer und GeoLens-Administratoren können das Element öffnen.</translation>
     </message>
@@ -1618,6 +1626,10 @@
     <message>
         <source>The server sent a response GeoLens couldn't read. It may run an incompatible version.</source>
         <translation>Der Server hat eine Antwort gesendet, die GeoLens nicht lesen kann. Möglicherweise läuft dort eine inkompatible Version.</translation>
+    </message>
+    <message>
+        <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
+        <translation>Mit der Freigabe auf der Registerkarte Allgemein könnten mehr Personen Zugriff erhalten. Sind die Gruppen des Originals nicht verfügbar, können nur der Eigentümer und Administratoren die neue Kopie standardmäßig öffnen.</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>
@@ -1984,6 +1996,10 @@
         <translation>Beschriftungen aus Ausdrücken werden nicht veröffentlicht (GeoLens verwendet ein Feld für die Beschriftung)</translation>
     </message>
     <message>
+        <source>last known access ({audience})</source>
+        <translation>zuletzt bekannte Zugriffsrechte ({audience})</translation>
+    </message>
+    <message>
         <source>layer display</source>
         <translation>Layerdarstellung</translation>
     </message>
@@ -2082,6 +2098,10 @@
     <message>
         <source>refused</source>
         <translation>abgelehnt</translation>
+    </message>
+    <message>
+        <source>restricted (groups unavailable)</source>
+        <translation>eingeschränkt (Gruppen nicht verfügbar)</translation>
     </message>
     <message>
         <source>rotation</source>
