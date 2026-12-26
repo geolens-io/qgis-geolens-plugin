@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import threading
 from io import BytesIO
 from pathlib import Path
@@ -504,14 +505,152 @@ def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(loaded)
     assert geolens_dock._saved_features(copy)[0][2][1]["name"] == "D"
 
 
-def test_a_failed_copy_keeps_both_edits_and_stops_synchronization(loaded, monkeypatch):
+@pytest.mark.parametrize("copy_first", [False, True])
+@pytest.mark.parametrize("failed", ["memory", "disk"])
+def test_failed_copy_method_still_protects_both_saves(
+    loaded, monkeypatch, copy_first, failed
+):
     from osgeo import gdal
+
+    def no_space(*args):
+        raise OSError("No space left on device")
 
     dock, layer = loaded(server := _Server())
     copy = layer.clone()
     assert copy.startEditing()
     _rename(copy, 2, "D")
     _rename(layer, 1, "B")
+    if failed == "memory":
+        monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+    else:
+        monkeypatch.setattr(shutil, "copyfile", no_space)
+    QgsProject.instance().addMapLayer(copy)
+    for writer in [copy, layer] if copy_first else [layer, copy]:
+        assert writer.commitChanges()
+    assert geolens_dock._saved_features(layer)[0][1][1]["name"] == "B"
+    assert geolens_dock._saved_features(layer)[0][2][1]["name"] == "C"
+    assert geolens_dock._saved_features(copy)[0][1][1]["name"] == "A"
+    assert geolens_dock._saved_features(copy)[0][2][1]["name"] == "D"
+    dock.sync_active_layer()
+    settle(dock)
+    assert [w[3] for w in server.writes] == [{"properties": {"name": "B"}}]
+
+
+def test_the_owner_and_its_views_stay_together_on_project_reload(loaded, tmp_path):
+    dock, layer = loaded(server := _Server())
+    project = QgsProject.instance()
+    view = project.addMapLayer(layer.clone())
+    original, peer = layer.id(), view.id()
+    project_file = str(tmp_path / "before.qgz")
+    assert project.write(project_file)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    project.addMapLayer(copy)
+    assert layer.commitChanges()
+    assert copy.commitChanges()
+    assert not view.startEditing()
+    assert view.getFeature(_fid(view, 1))["name"] == "B"
+    project.clear()
+    assert project.read(project_file)
+    layer = project.mapLayer(original)
+    view = project.mapLayer(peer)
+    assert not view.startEditing()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert _in_file(view)[2][1]["name"] == "C"
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [w[3] for w in server.writes] == [{"properties": {"name": "B"}}]
+
+
+def test_editing_duplicates_added_together_each_keep_their_edits(loaded):
+    _, layer = loaded(_Server())
+    first, second = layer.clone(), layer.clone()
+    _rename(layer, 1, "B")
+    for copy, name in [(first, "D"), (second, "E")]:
+        assert copy.startEditing()
+        _rename(copy, 2, name)
+    QgsProject.instance().addMapLayers([first, second])
+    assert len({first.source(), second.source(), layer.source()}) == 3
+    for writer in (first, second, layer):
+        assert writer.commitChanges()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert _in_file(first)[2][1]["name"] == "D"
+    assert _in_file(second)[2][1]["name"] == "E"
+
+
+def test_a_late_duplicate_saves_the_old_field_by_its_own_index(loaded):
+    dock, layer = loaded(_Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    assert copy.changeAttributeValue(_fid(copy, 2), copy.fields().indexOf("score"), 1.0)
+    assert layer.deleteAttribute(layer.fields().indexOf("name"))
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    assert layer.changeAttributeValue(
+        _fid(layer, 1), layer.fields().indexOf("score"), 3.5
+    )
+    assert layer.commitChanges()
+    QgsProject.instance().addMapLayer(copy)
+    assert copy.commitChanges()
+    assert _in_file(layer)[1][1]["score"] == 3.5
+    assert "name" not in _in_file(layer)[1][1]
+    saved = geolens_dock._saved_features(copy)[0]
+    assert set(saved) == {None, 1, 2}
+    assert saved[2][1]["score"] == 1.0
+    assert saved[2][1]["name"] == "C"
+    assert "wrong values until you save" in _shown(dock)
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    assert copy.commitChanges()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+    assert layer.startEditing()
+    assert layer.changeAttributeValue(
+        _fid(layer, 2), layer.fields().indexOf("score"), 7.0
+    )
+    assert layer.commitChanges()
+    assert _in_file(layer)[1][1]["score"] == 3.5
+    assert _in_file(layer)[2][1]["score"] == 7.0
+    assert _in_file(copy)[2][1]["name"] == "D"
+
+
+def test_repointing_the_owner_at_a_temporary_copy_cannot_sync_it(loaded):
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "OtherName")
+    QgsProject.instance().addMapLayer(copy)
+    assert copy.commitChanges()
+    assert layer.rollBack()
+    layer.setDataSource(copy.source(), layer.name(), "ogr")
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+
+
+@pytest.mark.parametrize("failure", ["no storage", "wrong identity"])
+def test_a_failed_copy_keeps_both_edits_and_stops_synchronization(
+    loaded, monkeypatch, failure
+):
+    from osgeo import gdal
+
+    def bad_copy(source, target):
+        if failure == "no storage":
+            raise OSError("No space left on device")
+        data = json.loads(Path(source).read_bytes())
+        data["features"][0]["properties"]["_geolens_gid"] = 7
+        Path(target).write_text(json.dumps(data))
+
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    monkeypatch.setattr(shutil, "copyfile", bad_copy)
     monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
     QgsProject.instance().addMapLayer(copy)
     assert "Do not save either layer" in _shown(dock)

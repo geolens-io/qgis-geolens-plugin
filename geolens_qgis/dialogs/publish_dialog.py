@@ -856,6 +856,7 @@ class PublishDialog(QDialog):
         # Keys given to layers and the map not yet published, per server URL,
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
+        self._key_owners: dict[str, str] = {}
         # The server the General fields and the ticks belong to, what they were
         # filled with there, and what the user changed since, by server.
         self._shown_server = ""
@@ -2029,6 +2030,7 @@ class PublishDialog(QDialog):
             fresh,
             unlinked=unlinked,
         )
+        self._key_owners = {key: item for item, key in keys.items()}
         shown = self.sharing()
         group_names = self._group_names()
         if self.as_new_box.isChecked():
@@ -3507,11 +3509,11 @@ class PublishDialog(QDialog):
                 and entries[item].get("manifest_key") != fresh[item]
             )
             # Both layer entries still carry the same key if the jobs stop.
-            # Remember which layer actually used it, even if the tree moves.
+            # An unticked original still owns its key when the tree moves.
             if copied:
                 original = entries[item].get("manifest_key")
-                if original in sent:
-                    items[sent[original]] = original
+                if original in self._key_owners:
+                    items[self._key_owners[original]] = original
             if copied or self._publishes_as_new(item, entries[item], saved):
                 items[item] = fresh[item]
         identity.remember_new_items(self.project, saved.url, items)

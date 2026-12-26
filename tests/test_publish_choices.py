@@ -2339,7 +2339,7 @@ def stop_publish(dialog, server, jobs, monkeypatch, end="cancelled"):
     if end == "waiting stopped":
         monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0.5)
     first = len(server.uploads) + 1
-    count = len(dialog.layers)
+    count = len(dialog._included())
     ids = [f"job-{n}" for n in range(first, first + count)]
     if end == "job failed":
         server.job_status.update({job: "failed" for job in ids[count - jobs :]})
@@ -2503,9 +2503,11 @@ def test_a_dataset_still_held_for_review_leaves_the_publish_unfinished():
     assert outcome.finished
 
 
-@pytest.mark.parametrize("reorder", [False, True])
+@pytest.mark.parametrize(
+    "reorder, include", [(False, True), (True, True), (True, False)]
+)
 def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
-    make_dialog, monkeypatch, reorder
+    make_dialog, monkeypatch, reorder, include
 ):
     dialog, server, (parks, copy) = as_new_dialog(
         make_dialog, ("private", []), "internal", names=("parks", "copy")
@@ -2514,14 +2516,19 @@ def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
     dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
     first = []
     dialog.wider_prompt = lambda copies: first.append(copies) or publish_module.KEEP
+    original, duplicate = dialog.layers
+    if not include:
+        dialog.in_map[original.id()].setChecked(False)
     run_analyze(dialog)
-    stop_publish(dialog, server, 2, monkeypatch)
+    stop_publish(dialog, server, 2 if include else 1, monkeypatch)
 
     def keys(manifest):
         return {entry["title"]: entry["key"] for entry in manifest["datasets"]}
 
-    original, duplicate = dialog.layers
     sent = keys(applies(server)[0])
+    assert (original.name() in sent) == include
+    if not include:
+        sent[original.name()] = "parks-key"
     assert sent[original.name()] == "parks-key"
     dialog.done(0)
     if reorder:
@@ -2532,6 +2539,7 @@ def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
     again, _ = make_dialog(server)
     if reorder:
         assert again.layers[0] == duplicate
+    again.in_map[original.id()].setChecked(True)
     before = len(applies(server))
     asked = go_on(again, "internal", publish_module.KEEP)
     assert keys(applies(server)[before]) == sent

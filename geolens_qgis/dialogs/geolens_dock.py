@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import tempfile
 import traceback
@@ -16,6 +17,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import zip_longest
 
 from qgis.PyQt.QtCore import (
     QDate,
@@ -272,7 +274,10 @@ class GeoLensDock(QDockWidget):
         self._feature_files: dict[str, str] = {}
         # Ids of the duplicates that are kept read-only.
         self._held: set[str] = set()
+        self._copy_dirs: list[tempfile.TemporaryDirectory] = []
         self._edit_copies: list[str] = []
+        self._moved_files: dict[tuple[str, str], str] = {}
+        self._moving = None
         self.refresh_timers: dict[str, QTimer] = {}
         self.editing_enabled = False
         # A plain-text key from an older version and its server, kept while
@@ -775,12 +780,14 @@ class GeoLensDock(QDockWidget):
             for key in self._pending
         )
 
-    def _message(self, text, level=Qgis.MessageLevel.Info):
+    def _message(self, text, level=Qgis.MessageLevel.Info, *, duration=6):
         """Show the result of an action; the status line shows the panel's state."""
         shown = plain_error(text)
         if shown != text:
             QgsMessageLog.logMessage(text, LOG_TAG, Qgis.MessageLevel.Warning)
-        self.iface.messageBar().pushMessage("GeoLens", shown, level=level, duration=6)
+        self.iface.messageBar().pushMessage(
+            "GeoLens", shown, level=level, duration=duration
+        )
 
     def _report(self, error):
         """Show why a background task failed, logging the traceback of a bug."""
@@ -1701,6 +1708,13 @@ class GeoLensDock(QDockWidget):
     def _follow_layers(self, layers):
         for layer in layers:
             if isinstance(layer, QgsVectorLayer):
+                # A project saved before a split still names the old file.
+                if self._moved_files and not layer.isEditable():
+                    key = self._managed_file(layer)
+                    while (layer.id(), key) in self._moved_files:
+                        target = self._moved_files[layer.id(), key]
+                        self._move_layer(layer, target)
+                        key = os.path.normcase(os.path.realpath(target))
                 layer.dataSourceChanged.connect(self._source_changed)
                 layer.readOnlyChanged.connect(self._check_lock)
                 layer.beforeCommitChanges.connect(self._hold_copies)
@@ -1709,7 +1723,7 @@ class GeoLensDock(QDockWidget):
 
     def _source_changed(self):
         layer = self.sender()
-        if _file_path(layer) in self._edit_copies:
+        if layer is self._moving:
             return
         key = self._managed_file(layer)
         if layer.id() in self.baselines and self._feature_files.get(key) != layer.id():
@@ -1773,8 +1787,10 @@ class GeoLensDock(QDockWidget):
                 if layer.readOnly():
                     continue
                 if layer.isEditable():
-                    if not self._isolate_edits(key, layer):
-                        conflicts.update((editable.id(), layer.id()))
+                    if self._isolate_edits(key, editable, layer, copies):
+                        # Another editing duplicate may still be on the old file.
+                        return self._hold_copies()
+                    conflicts.update((editable.id(), layer.id()))
                     continue
                 if not layer.setReadOnly(True) or layer.id() in self._held:
                     continue
@@ -1787,19 +1803,16 @@ class GeoLensDock(QDockWidget):
                 )
         return conflicts
 
-    def _isolate_edits(self, path, layer) -> bool:
-        """Keep an editing duplicate's buffer and undo history off the shared file."""
-        from osgeo import gdal
-
-        # QGIS won't lock a layer already being edited. Changing only its
-        # provider keeps the live edit buffer, including field changes.
-        target = f"/vsimem/geolens_{uuid.uuid4().hex}.geojson"
+    def _isolate_edits(self, path, owner, layer, copies) -> bool:
+        """Leave a late writer on the provider its edits refer to."""
+        # A clone may predate a field deletion or row renumbering. Its buffer
+        # addresses the old provider by column index and feature ID. Move the
+        # current owner instead, after checking its unedited rows and fields.
         try:
-            with open(path, "rb") as source:
-                gdal.FileFromMemBuffer(target, source.read())
-            if gdal.VSIStatL(target) is None:
-                raise OSError
-        except (OSError, MemoryError, RuntimeError):
+            target = self._copy_file(path)
+            if not _same_provider(owner, target):
+                raise ValueError
+        except (OSError, MemoryError, ValueError, RuntimeError):
             self._message(
                 tr(
                     "GeoLens could not separate {layer} from its original. Do not "
@@ -1807,9 +1820,11 @@ class GeoLensDock(QDockWidget):
                     "before closing QGIS."
                 ).format(layer=layer.name()),
                 Qgis.MessageLevel.Critical,
+                duration=0,
             )
             return False
-        self._edit_copies.append(target)
+        self._feature_files[os.path.normcase(os.path.realpath(target))] = owner.id()
+        self._feature_files[path] = layer.id()
         self._held.discard(layer.id())
         self.baselines.pop(layer.id(), None)
         layer.setCustomProperty("geolens/temporary_copy", True)
@@ -1817,17 +1832,45 @@ class GeoLensDock(QDockWidget):
         name = tr("{layer} (temporary copy, export before closing)").format(
             layer=layer.name()
         )
-        layer.setDataSource(target, name, "ogr")
+        layer.setName(name)
+        for peer in [owner, *copies]:
+            if peer is not owner and (peer is layer or peer.isEditable()):
+                continue
+            self._moved_files[peer.id(), path] = target
+            self._move_layer(peer, target)
         self._message(
             tr(
-                "Two layers were editing the same file. GeoLens kept your edits "
-                "in {layer}. Export this copy before closing QGIS or unloading "
-                "GeoLens, even if you save your edits. You cannot synchronize "
-                "or publish this copy."
+                "Two layers were editing the same file. Fields in {layer} may "
+                "show the wrong values until you save. Save your edits before "
+                "making more changes. Export this copy before closing QGIS or "
+                "unloading GeoLens. You cannot synchronize or publish it."
             ).format(layer=name),
             Qgis.MessageLevel.Warning,
+            duration=0,
         )
         return True
+
+    def _move_layer(self, layer, target):
+        self._moving = layer
+        try:
+            layer.setDataSource(_at_path(layer, target), layer.name(), "ogr")
+        finally:
+            self._moving = None
+
+    def _copy_file(self, path):
+        try:
+            folder = tempfile.TemporaryDirectory(prefix="geolens_")
+            self._copy_dirs.append(folder)
+            target = os.path.join(folder.name, os.path.basename(path))
+            shutil.copyfile(path, target)
+        except OSError:
+            from osgeo import gdal
+
+            target = f"/vsimem/geolens_{uuid.uuid4().hex}.geojson"
+            with open(path, "rb") as source:
+                gdal.FileFromMemBuffer(target, source.read())
+            self._edit_copies.append(target)
+        return target
 
     def _refresh_copies(self):
         """Show a saved layer's edits in the other layers on its file."""
@@ -1882,6 +1925,11 @@ class GeoLensDock(QDockWidget):
                 os.unlink(path)
         self.temp_files.clear()
         self._feature_files.clear()
+        for folder in self._copy_dirs:
+            with contextlib.suppress(OSError):
+                folder.cleanup()
+        self._copy_dirs.clear()
+        self._moved_files.clear()
         if self._edit_copies:
             from osgeo import gdal
 
@@ -2060,6 +2108,22 @@ def _file_key(layer) -> str:
     # GDAL also takes the driver's name in front of the path.
     path = re.sub(r"^geojson:", "", _file_path(layer), flags=re.IGNORECASE)
     return os.path.normcase(os.path.realpath(path))
+
+
+def _at_path(layer, target):
+    return target + layer.source()[len(_file_path(layer)) :]
+
+
+def _same_provider(layer, target):
+    candidate = QgsVectorLayer(_at_path(layer, target), layer.name(), "ogr")
+    if not candidate.isValid():
+        return False
+    old = layer.dataProvider()
+    new = candidate.dataProvider()
+    return old.fields() == new.fields() and all(
+        left == right
+        for left, right in zip_longest(old.getFeatures(), new.getFeatures())
+    )
 
 
 def _saved_features(layer):

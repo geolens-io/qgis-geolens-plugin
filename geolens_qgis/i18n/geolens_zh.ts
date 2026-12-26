@@ -1736,8 +1736,8 @@
         <translation>请重新运行分析。</translation>
     </message>
     <message>
-        <source>Two layers were editing the same file. GeoLens kept your edits in {layer}. Export this copy before closing QGIS or unloading GeoLens, even if you save your edits. You cannot synchronize or publish this copy.</source>
-        <translation>两个图层正在编辑同一文件。GeoLens 已将您的修改保留在 {layer} 中。即使保存了修改，也请在关闭 QGIS 或停用 GeoLens 前导出此副本。此副本无法同步或发布。</translation>
+        <source>Two layers were editing the same file. Fields in {layer} may show the wrong values until you save. Save your edits before making more changes. Export this copy before closing QGIS or unloading GeoLens. You cannot synchronize or publish it.</source>
+        <translation>两个图层正在编辑同一文件。保存前，{layer} 中的字段可能显示错误的值。请先保存修改，再继续编辑。关闭 QGIS 或停用 GeoLens 前，请导出此副本。此副本无法同步或发布。</translation>
     </message>
     <message>
         <source>Type</source>
