@@ -453,25 +453,34 @@ def _write_features(job, path, transform_context, is_canceled, options) -> None:
     del writer
     if not flushed:
         raise ExportError(f"Could not export {job.name}: {error}")
-    if options.driverName == "GPKG" and job.kind == VECTOR:
-        _drop_empty_geometries(path)
-    if _feature_count(path) != written:
+    is_vector_file = options.driverName == "GPKG" and job.kind == VECTOR
+    emptied = not is_vector_file or _drop_empty_geometries(path)
+    if not emptied or _feature_count(path) != written:
         raise ExportError(
             f"Could not export {job.name}: the file was not written fully."
         )
 
 
-def _drop_empty_geometries(path: Path) -> None:
-    """Store no geometry where QGIS wrote an empty one for a feature without."""
-    from osgeo import ogr
+def _drop_empty_geometries(path: Path) -> bool:
+    """Store no geometry where QGIS wrote an empty one for a feature without;
+    False when the file couldn't be changed."""
+    from osgeo import gdal, ogr
 
-    dataset = ogr.Open(str(path), 1)
-    column = dataset.GetLayer(0).GetGeometryColumn()
-    # Both names are the export's own: _TABLE_NAME, and "geom" after underscores.
-    dataset.ExecuteSQL(
-        f'UPDATE "{_TABLE_NAME}" SET "{column}" = NULL '  # nosec B608
-        f'WHERE ST_IsEmpty("{column}")'
-    )
+    # GDAL raises or only notes an error, as whoever used it last set it up.
+    gdal.ErrorReset()
+    try:
+        dataset = ogr.Open(str(path), 1)
+        if dataset is None:
+            return False
+        column = dataset.GetLayer(0).GetGeometryColumn()
+        # Both names are the export's own: _TABLE_NAME, and "geom" after underscores.
+        dataset.ExecuteSQL(
+            f'UPDATE "{_TABLE_NAME}" SET "{column}" = NULL '  # nosec B608
+            f'WHERE ST_IsEmpty("{column}")'
+        )
+    except RuntimeError:
+        return False
+    return gdal.GetLastErrorType() < gdal.CE_Failure
 
 
 def _feature_count(path: Path) -> int | None:

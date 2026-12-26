@@ -356,8 +356,8 @@ def break_writer(monkeypatch, **options):
     )
 
 
-def make_task(tmp_path):
-    plan = plan_export([memory_layer("Point", "points")], SERVER)
+def make_task(tmp_path, fields="field=name:string"):
+    plan = plan_export([memory_layer("Point", "points", fields=fields)], SERVER)
     (tmp_path / "out").mkdir()
     return ExportTask(plan, tmp_path / "out", QgsCoordinateTransformContext())
 
@@ -377,6 +377,45 @@ def test_a_file_that_closes_short_fails_the_export_and_leaves_no_file(
     task = make_task(tmp_path)
     assert task.run() is False
     assert "not written fully" in task.error
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("failure", ["opening", "changing"])
+def test_a_file_whose_missing_geometries_cannot_be_stored_fails_the_export(
+    tmp_path, monkeypatch, failure, raises
+):
+    from osgeo import ogr
+
+    # A date field makes it a GeoPackage.
+    task = make_task(tmp_path, "field=name:string&field=day:date")
+    real = ogr.Open
+    before = ogr.GetUseExceptions()
+
+    class Broken:
+        def __init__(self, dataset):
+            self.dataset = dataset
+
+        def GetLayer(self, index):
+            return self.dataset.GetLayer(index)
+
+        def ExecuteSQL(self, _statement):
+            return self.dataset.ExecuteSQL("UPDATE missing SET geom = NULL")
+
+    def broken_open(path, update=0):
+        if not update:
+            return real(path, update)
+        if failure == "opening":
+            return real(path + ".missing", update)
+        return Broken(real(path, update))
+
+    monkeypatch.setattr(ogr, "Open", broken_open)
+    (ogr.UseExceptions if raises else ogr.DontUseExceptions)()
+    try:
+        assert task.run() is False
+    finally:
+        (ogr.UseExceptions if before else ogr.DontUseExceptions)()
+    assert "Could not export points" in task.error
     assert list((tmp_path / "out").iterdir()) == []
 
 
