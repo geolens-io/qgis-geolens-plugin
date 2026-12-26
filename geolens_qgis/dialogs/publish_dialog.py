@@ -484,6 +484,7 @@ def apply_check(client, originals, sent, agreed, skipped):
         datasets = manifest.get("datasets") or ()
         if compare.changed_skips(skipped, datasets):
             raise GeoLensError(changed)
+        inherited, sources = {}, {}
         for original in originals:
             if canceled():
                 return
@@ -498,6 +499,7 @@ def apply_check(client, originals, sent, agreed, skipped):
                 if canceled():
                     return
                 if not original.seen and getattr(error, "status", None) == 404:
+                    sources[original.item] = None
                     continue
                 QgsMessageLog.logMessage(
                     f"Couldn't read who can open a copied item: {error}",
@@ -507,10 +509,25 @@ def apply_check(client, originals, sent, agreed, skipped):
                 state = UNREAD
             if state is None or state is UNREAD:
                 raise GeoLensError(text)
-            if (
-                opens_wider(state, sent[original.item])
-                and agreed.get(original.item, {}).get(original.id) != state
+            item = original.item
+            if not sent[item].changed:
+                if not original.made:
+                    sources[item] = state
+                    continue
+                # Omitting sharing publishes to the copy's live audience.
+                audience = Sharing(level=state[0], groups=list(state[1]))
+                if state == ("restricted", frozenset()) or opens_wider(
+                    original.state, audience
+                ):
+                    raise GeoLensError(text)
+                inherited[item] = audience
+            elif (
+                opens_wider(state, sent[item])
+                and agreed.get(item, {}).get(original.id) != state
             ):
+                raise GeoLensError(text)
+        for item in inherited.keys() & sources.keys():
+            if opens_wider(sources[item], inherited[item]):
                 raise GeoLensError(text)
 
     return check
@@ -887,6 +904,7 @@ class PublishDialog(QDialog):
         self._analyzed_details: tuple = ()
         self._analyzed_fields: dict[str, dict] = {}
         self._check_wider: set[str] = set()
+        self._check_kept: dict[str, Original] = {}
         # The keys the project linked to GeoLens when Analyze built its draft.
         self._analyzed_keys: tuple | None = None
         self._analyzed_selection: tuple | None = None
@@ -1494,6 +1512,7 @@ class PublishDialog(QDialog):
         self._loaded_id = None
         self._kept_copies = set()
         self._check_wider.clear()
+        self._check_kept.clear()
         self.analyzed = False
         saved = self._saved()
         if saved is not None:
@@ -1666,6 +1685,7 @@ class PublishDialog(QDialog):
     def _sharing_changed(self, *_):
         self._kept_copies.clear()
         self._check_wider.clear()
+        self._check_kept.clear()
         rank = LEVEL_RANK.get(self.sharing().level, 0)
         if self._analyzed_hidden_fields and rank and not self._analyzed_level_rank():
             # Analyze has to warn that others could now read hidden fields.
@@ -1723,6 +1743,7 @@ class PublishDialog(QDialog):
     def _layers_changed(self, *_):
         # Analyze's draft, and the Compare built from it, no longer match.
         self._layer_edits += 1
+        self._check_kept.clear()
         self.analyzed = False
         self._update_publish()
 
@@ -1965,6 +1986,12 @@ class PublishDialog(QDialog):
         }
         if mode == "map" and "" in fresh and self._publishes_as_new("", entry, saved):
             resumed["map", fresh[""]] = ""
+        if publish is None and self._check_kept:
+            if self._linked_keys(saved) != self._analyzed_keys:
+                self._check_kept.clear()
+            for key, target in self._check_kept.items():
+                if resumed.get(("dataset", key)) == target.item:
+                    layer_entries.append({"dataset_id": target.id})
         response = self._dry_run or {}
 
         def read():
@@ -2357,7 +2384,17 @@ class PublishDialog(QDialog):
                 copies_sent[item] = copy_sharing(
                     original.state, shown, frozenset(group_names)
                 )
-        targets = publish["targets"] if publish else {}
+        if publish is None:
+            self._check_kept = {
+                key: target
+                for key, target in self._check_kept.items()
+                if target.item in unlinked
+                and keys.get(target.item) == key
+                and self._dataset_states.get(target.id) == target.state
+            }
+            targets = {t.item: t for t in self._check_kept.values()}
+        else:
+            targets = publish["targets"]
         for item, target in targets.items():
             proposed = copies_sent.get(item, shown)
             # The original can be wider than a copy made before a lost reply.
@@ -2370,6 +2407,18 @@ class PublishDialog(QDialog):
             self._kept_copies |= kept_copies
         for item, original in originals.items():
             if item in kept_copies:
+                if item in targets and not copies_sent[item].changed:
+                    rows.append(
+                        kept_message(
+                            original.label,
+                            targets[item].state,
+                            shown,
+                            copies_sent[item],
+                            group_names,
+                            item,
+                        )
+                    )
+                    continue
                 if original.private_default:
                     warning = tr(
                         "The original's groups are unavailable. By default, only "
@@ -2951,9 +3000,15 @@ class PublishDialog(QDialog):
             compare.changed_skips(publish["skipped"], datasets) if publish else set()
         )
         if changed:
-            # Analyze the wider choice next time. Publish still asks for consent.
+            # Analyze must check the same sharing fields that invalidated
+            # the skip. Publish still reads the targets and asks for consent.
             self._check_wider = {
                 key for key in changed if self._key_owners[key] in publish["agreed"]
+            }
+            self._check_kept = {
+                key: publish["targets"][self._key_owners[key]]
+                for key in changed - self._check_wider
+                if self._key_owners[key] in publish["targets"]
             }
         if (
             changed
@@ -3093,6 +3148,7 @@ class PublishDialog(QDialog):
         self, saved, manifest, uploads, names, folder, record, title, checks
     ):
         self._before_as_new = None
+        self._check_kept.clear()
         # Before the first request: whether this publish ends with an error, a
         # cancel or QGIS itself, the next one goes on with the same new items.
         self._remember_as_new(saved, record.layer_ids)

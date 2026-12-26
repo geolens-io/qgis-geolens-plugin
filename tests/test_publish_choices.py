@@ -2886,7 +2886,17 @@ def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
 @pytest.mark.parametrize("mode", ["layer", "map"])
 @pytest.mark.parametrize(
     "retry",
-    ["keep", "widen", "original narrowed", "copy changed", "unreadable", "missing id"],
+    [
+        "keep",
+        "keep public",
+        "keep grant",
+        "keep original narrowed",
+        "widen",
+        "original narrowed",
+        "copy changed",
+        "unreadable",
+        "missing id",
+    ],
 )
 def test_reopening_a_private_copy_checks_both_audiences(
     make_dialog, monkeypatch, mode, retry
@@ -2920,17 +2930,21 @@ def test_reopening_a_private_copy_checks_both_audiences(
             return response
 
         server.response = missing_id
+    if retry == "keep original narrowed":
+        target.update(visibility="restricted", groups=[{"id": GROUP}])
     run_analyze(dialog)
     dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
     asked = []
 
     def wider(copies):
         asked.extend(copies)
-        if retry == "original narrowed":
+        if retry in ("original narrowed", "keep original narrowed"):
             original["visibility"] = "private"
-        elif retry == "copy changed":
+        elif retry in ("copy changed", "keep grant"):
             target.update(visibility="restricted", groups=[{"id": GROUP}])
-        return publish_module.KEEP if retry == "keep" else publish_module.WIDEN
+        elif retry == "keep public":
+            target["visibility"] = "public"
+        return publish_module.KEEP if retry.startswith("keep") else publish_module.WIDEN
 
     dialog.wider_prompt = wider
     if retry == "unreadable":
@@ -2942,8 +2956,9 @@ def test_reopening_a_private_copy_checks_both_audiences(
         return
     (question,) = asked
     assert copy_id in question[0]
-    assert question[1:] == (NOW["private"], NOW["internal"])
-    if retry in ("original narrowed", "copy changed"):
+    before = "Parks staff" if retry == "keep original narrowed" else NOW["private"]
+    assert question[1:] == (before, NOW["internal"])
+    if retry not in ("keep", "widen"):
         assert len(applies(server)) == 1
         assert "Who can open the original items changed" in dialog.messages[0].message
         return
@@ -3358,13 +3373,17 @@ def test_share_as_web_layer_uses_the_name_typed(make_dialog):
         for resumed in (False, True)
         for change in ("name", "visibility", "groups", "intent", "source")
     ]
-    + [(True, "widen")],
+    + [
+        (True, change)
+        for change in ("widen", "keep", "keep target changed", "keep choice changed")
+    ],
 )
 def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
     make_dialog, monkeypatch, resumed, change
 ):
     dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",), mode="layer")
-    level = "internal" if change == "visibility" else "private"
+    keep = change.startswith("keep")
+    level = "internal" if change == "visibility" or keep else "private"
     server.details["id-parks-key"] = {"visibility": level, "groups": []}
     choose_level(dialog, level)
     if change == "groups":
@@ -3386,6 +3405,11 @@ def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
     key = published_entry["key"]
     if resumed:
         server.live[key] = "ds-job-2"
+    if keep:
+        dialog.done(0)
+        server.details["ds-job-2"]["visibility"] = "private"
+        dialog, _ = make_dialog(server, mode="layer", layers=[parks])
+        assert dialog.sharing().level == "internal"
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
 
     # An edit in GeoLens is at risk only when the entry changes.
@@ -3408,7 +3432,8 @@ def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
     assert dialog.content_tree.topLevelItem(0).text(3) == "unchanged"
     assert dialog.publish_allowed() and "A053" not in codes(dialog)
     wider = []
-    dialog.wider_prompt = lambda copies: wider.append(copies) or publish_module.WIDEN
+    decision = publish_module.KEEP if keep else publish_module.WIDEN
+    dialog.wider_prompt = lambda copies: wider.append(copies) or decision
     if change == "name":
         dialog.name_edit.setText("Town parks")
     elif change == "visibility":
@@ -3421,7 +3446,7 @@ def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
         # A provider write need not emit the layer's editing signals.
         fid = next(parks.getFeatures()).id()
         assert parks.dataProvider().changeAttributeValues({fid: {0: "renamed"}})
-    else:
+    elif change == "intent":
         server.document["flags"]["require_metadata_for_publish"] = True
     asked = []
     dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
@@ -3433,7 +3458,20 @@ def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
     assert not dialog.publish_allowed()
     assert "Run Analyze again." in dialog.messages[0].message
 
+    if change == "keep target changed":
+        server.details["ds-job-2"]["visibility"] = "internal"
+    elif change == "keep choice changed":
+        choose_level(dialog, "private")
     run_analyze(dialog)
+    if change == "keep target changed":
+        assert dialog.content_tree.topLevelItem(0).text(3) == "unchanged"
+        assert "A053" not in codes(dialog)
+        return
+    if change == "keep":
+        assert {"A053", "A056"} <= set(codes(dialog))
+        run_analyze(dialog)
+        (checked,) = server.manifests[-1]["datasets"]
+        assert "visibility" not in checked and "groups" not in checked
     assert "A053" in codes(dialog)
     asked.clear()
     dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
@@ -3447,8 +3485,11 @@ def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
     assert sent["key"] == key
     if change == "name":
         assert sent["title"] == "Town parks"
-    elif change == "visibility":
+    elif change in ("visibility", "keep choice changed"):
         assert sent["visibility"] == "private"
+    elif change == "keep":
+        assert len(wider) == 2
+        assert "visibility" not in sent and "groups" not in sent
     elif change == "groups":
         assert sent["groups"] == []
     elif change == "widen":
