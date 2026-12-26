@@ -320,6 +320,96 @@ def test_an_unchanged_dataset_frees_its_upload(make_dialog):
     assert identity.map_entry(QgsProject.instance(), SERVER)["map_id"] == MAP_ID
 
 
+def completed_skip(key):
+    return {
+        "dataset_key": key,
+        "action": "skip",
+        "job_id": f"earlier-{key}",
+        "job_pending": False,
+        "dataset_id": f"id-{key}",
+        "errors": [],
+        "messages": [],
+    }
+
+
+def test_an_unchanged_web_layer_keeps_the_note_without_asking_to_overwrite(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server = PublishServer(dataset_action="skip")
+    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        (result,) = response["results"]
+        result.update(completed_skip("parks-key"))
+        result["messages"] = [
+            {
+                "code": "A053",
+                "severity": "info",
+                "message": "GeoLens keeps its version.",
+            }
+        ]
+        return response
+
+    server.response = answer
+    dialog, _ = make_dialog(server, mode="layer", layers=[parks])
+    dialog.sharing_combo.setCurrentIndex(0)
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
+    run_analyze(dialog)
+    assert any(m.code == "A053" and m.severity == "info" for m in dialog.messages)
+    publish(dialog)
+    assert not asked
+    (sent,) = applies(server)
+    assert sent["datasets"][0]["key"] == "parks-key"
+    assert server.cancelled == server.uploads
+
+
+def test_only_a_complete_dry_run_of_unchanged_datasets_needs_no_confirmation():
+    parks, lakes = completed_skip("parks"), completed_skip("lakes")
+    manifest = {"datasets": [{"key": "parks"}, {"key": "lakes"}]}
+
+    def warning(results, **response):
+        return compare.overwrite(
+            manifest=manifest,
+            response={
+                "accepted": True,
+                "dry_run": True,
+                "results": results,
+                "maps": [],
+                **response,
+            },
+            names={},
+            map_entry={},
+            published_keys=["parks", "lakes"],
+            styling="",
+        )
+
+    assert warning([parks, lakes]) is None
+    assert warning([parks])
+    assert warning([parks, parks])
+    assert warning([parks, lakes, None])
+    assert warning([parks, lakes], accepted=False)
+    assert warning([parks, lakes], dry_run=False)
+    assert warning([parks, lakes], maps=None)
+    assert warning([parks, lakes], maps=[{"map_key": "m", "action": "update"}])
+    assert warning([parks, dict(lakes, action="update")]).datasets == ["lakes"]
+    for change in (
+        {"job_pending": True},
+        {"job_pending": None},
+        {"job_id": None},
+        {"dataset_id": None},
+        {"messages": None},
+        {"messages": [{}]},
+        {"messages": [{"code": "A053", "severity": "warning", "message": EDITED}]},
+        {"messages": [{"code": "A051", "severity": "warning"}]},
+        {"errors": ["Failed"]},
+    ):
+        assert warning([parks, {**lakes, **change}])
+    manifest["maps"] = [{"key": "m", "name": "Town", "layers": [{"key": "parks"}]}]
+    assert warning([parks, lakes]).created_map == "Town"
+
+
 def run_alone(server, manifest, names=None):
     """A PublishRun on `server`'s transport, run on this thread."""
     from geolens_qgis.client import GeoLensClient

@@ -118,6 +118,46 @@ def updated_map_id(response: dict[str, Any], key: str | None) -> str:
     return ""
 
 
+def _all_unchanged(manifest, response, published_keys) -> bool:
+    """A dataset-only dry run confirmed a completed skip for every key."""
+    datasets = manifest.get("datasets") or []
+    results = response.get("results")
+    if (
+        not datasets
+        or manifest.get("maps")
+        or response.get("maps") != []
+        or response.get("accepted") is not True
+        or response.get("dry_run") is not True
+        or not isinstance(results, list)
+        or len(results) != len(datasets)
+    ):
+        return False
+    # A skip can also match a queued or running job.
+    completed = {
+        r["dataset_key"]
+        for r in results
+        if isinstance(r, dict)
+        and r.get("action") == "skip"
+        and r.get("job_pending") is False
+        and all(
+            isinstance(v, str) and v.strip()
+            for v in (r.get("dataset_key"), r.get("job_id"), r.get("dataset_id"))
+        )
+        and r.get("errors") == []
+        and not r.get("run_id")
+        and not r.get("review_reasons")
+        and isinstance(r.get("messages"), list)
+        and all(
+            isinstance(m, dict) and m.get("severity") == "info" for m in r["messages"]
+        )
+    }
+    return (
+        len(completed) == len(datasets)
+        and completed == {d["key"] for d in datasets}
+        and completed.issuperset(published_keys)
+    )
+
+
 def overwrite(
     *,
     manifest: dict[str, Any] | None,
@@ -154,6 +194,8 @@ def overwrite(
     replaces_map = bool(map_entry.get("map_id")) and bool(map_layers(manifest))
     updated = updated_keys(response)
     if not (replaces_map or published_keys or updated or edited):
+        return None
+    if not map_entry and _all_unchanged(manifest or {}, response, published_keys):
         return None
     found = Overwrite(edited=edited, styling=styling if replaces_map else "")
     if sent and not replaces_map:
