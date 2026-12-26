@@ -3,6 +3,7 @@
 import json
 import threading
 from io import BytesIO
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
@@ -281,11 +282,15 @@ def test_a_map_render_during_a_commit_never_reverts_the_edit(
             dock.sync_active_layer()
             settle(dock)
             assert len(server.writes) == 1, (attempt, server.writes)
+            # The render's connection can come back after the sync's own reload.
+            geolens_dock._reload(layer)
             (shown,) = [f for f in layer.getFeatures() if f["_geolens_gid"] == 2]
             assert (shown.geometry().asPoint(), shown["name"]) == (
                 QgsPointXY(5, 6),
                 "D",
             ), attempt
+            geometry, values = _in_file(layer)[2]
+            assert (geometry["coordinates"], values["name"]) == ([5, 6], "D"), attempt
             QgsProject.instance().removeMapLayer(layer.id())
     finally:
         canvas.setLayers([])
@@ -293,6 +298,109 @@ def test_a_map_render_during_a_commit_never_reverts_the_edit(
 
 
 STALE = "older copy of this layer, so nothing was sent"
+
+
+def _in_file(layer):
+    """The (geometry, properties) of each feature in the layer's file, by gid."""
+    data = json.loads(Path(layer.source().split("|")[0]).read_text())
+    return {
+        f["properties"]["_geolens_gid"]: (f["geometry"], f["properties"])
+        for f in data["features"]
+    }
+
+
+def _show_older(layer, features):
+    """Leave `layer` showing `features` while its file holds the current ones.
+
+    A connection that opened the file before a save keeps reading the file
+    that the save replaced, and QGIS hands it to later reads.
+    """
+    path = Path(layer.source().split("|")[0])
+    current = path.read_text()
+
+    def replace(text):
+        new = path.with_suffix(".new")
+        new.write_text(text)
+        new.replace(path)
+
+    layer.dataProvider().reloadData()
+    replace(json.dumps({**json.loads(current), "features": features}))
+    list(layer.getFeatures())
+    replace(current)
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+@pytest.mark.parametrize("editing_first", [False, True])
+@pytest.mark.parametrize("older, edited", [("value", 1), ("value", 2), ("missing", 1)])
+def test_an_edit_of_a_layer_showing_old_values_sends_only_that_edit(
+    loaded, monkeypatch, edited, older, editing_first, saved_first
+):
+    dock, layer = loaded(server := _Server())
+    before = json.loads(Path(layer.source().split("|")[0]).read_text())["features"]
+    layer.changeGeometry(_fid(layer, 2), QgsGeometry.fromPointXY(QgsPointXY(5, 6)))
+    _rename(layer, 2, "D")
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
+    if editing_first:
+        assert layer.startEditing()
+    _show_older(layer, before if older == "value" else before[:1])
+    shown = {f["_geolens_gid"]: f["name"] for f in layer.getFeatures()}
+    assert shown == ({1: "A", 2: "C"} if older == "value" else {1: "A"})
+
+    if not editing_first:
+        assert layer.startEditing()
+    score = layer.fields().indexOf("score")
+    assert layer.changeAttributeValue(_fid(layer, edited), score, 9.5)
+    if saved_first:
+        assert layer.commitChanges()
+    for _ in range(3):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [(w[0], w[1][-1], w[3]) for w in server.writes[1:]] == [
+        ("PATCH", str(edited), {"properties": {"score": 9.5}})
+    ]
+    geometry, values = _in_file(layer)[2]
+    assert (geometry["coordinates"], values["name"]) == ([5, 6], "D")
+
+
+@pytest.mark.parametrize("keep_editing", [False, True])
+@pytest.mark.parametrize("copy_first", [False, True])
+def test_a_duplicated_layer_never_puts_old_values_back(
+    loaded, copy_first, keep_editing
+):
+    dock, layer = loaded(server := _Server())
+    layer.rollBack()
+    copy = QgsProject.instance().addMapLayer(layer.clone())
+    first, second = (copy, layer) if copy_first else (layer, copy)
+    second.selectByIds([_fid(second, 1)])
+    if keep_editing:
+        # An edit that is still unsaved when the other layer is saved.
+        assert second.startEditing()
+        _rename(second, 1, "B")
+    assert first.startEditing()
+    _rename(first, 2, "D")
+    assert first.commitChanges(not keep_editing)
+    assert second.selectedFeatureIds() == [_fid(second, 1)]
+    if not keep_editing:
+        dock.sync_active_layer()
+        settle(dock)
+        assert second.startEditing()
+        _rename(second, 1, "B")
+    assert second.commitChanges(not keep_editing)
+    if not keep_editing:
+        assert first.startEditing()
+    score = first.fields().indexOf("score")
+    first.changeAttributeValue(_fid(first, 1), score, 9.5)
+    assert first.commitChanges(not keep_editing)
+    dock.sync_active_layer()
+    settle(dock)
+    saved = {gid: (f["name"], f["score"]) for gid, (_, f) in _in_file(layer).items()}
+    assert saved == {1: ("B", 9.5), 2: ("D", 1.5)}
+    assert sorted((w[0], w[1][-1], w[3]) for w in server.writes) == [
+        ("PATCH", "1", {"properties": {"name": "B", "score": 9.5}}),
+        ("PATCH", "2", {"properties": {"name": "D"}}),
+    ]
 
 
 def _new(dock, before, text):

@@ -419,6 +419,7 @@ class GeoLensDock(QDockWidget):
         )
         self.results.itemSelectionChanged.connect(self._update_actions)
         self.iface.currentLayerChanged.connect(self._update_actions)
+        QgsProject.instance().layersAdded.connect(self._follow_saves)
         self.results.itemDoubleClicked.connect(self._add_item)
         self.results.installEventFilter(self)
         self.results.viewport().installEventFilter(self)
@@ -1686,6 +1687,31 @@ class GeoLensDock(QDockWidget):
         self.baselines.pop(layer.id(), None)
         return refusal
 
+    def _follow_saves(self, layers):
+        for layer in layers:
+            if isinstance(layer, QgsVectorLayer):
+                layer.afterCommitChanges.connect(self._refresh_copies)
+
+    def _refresh_copies(self):
+        """Make the other layers on a saved layer's file read that file again.
+
+        Saving writes the whole file from the features the layer's provider
+        holds, so a duplicate that opened the file earlier would put the old
+        values back, and the next sync would send them.
+        """
+        saved = self.sender()
+        layers = QgsProject.instance().mapLayers()
+        path = _file_path(saved)
+        if path not in {_file_path(layers[i]) for i in self.baselines if i in layers}:
+            return
+        for layer in layers.values():
+            if (
+                layer is not saved
+                and isinstance(layer, QgsVectorLayer)
+                and _file_path(layer) == path
+            ):
+                _read_file_again(layer)
+
     def _stop_replaced_sync(self, layer_id, editing, created_one=False):
         # Feature ids may now name other features, so nothing may be written
         # from this layer again.
@@ -1719,6 +1745,7 @@ class GeoLensDock(QDockWidget):
         everything alive so a reopened dock resumes where it left off.
         """
         self.iface.currentLayerChanged.disconnect(self._update_actions)
+        QgsProject.instance().layersAdded.disconnect(self._follow_saves)
         for timer in self.refresh_timers.values():
             timer.stop()
         self.refresh_timers.clear()
@@ -1881,6 +1908,10 @@ def _clean_feature(feature):
 _SENT_DECIMALS = 12
 
 
+def _file_path(layer):
+    return layer.source().split("|")[0]
+
+
 def _saved_features(layer):
     """The features in `layer`'s file, read with OGR outside QGIS's connection
     pool, and the file's fields.
@@ -1893,7 +1924,7 @@ def _saved_features(layer):
     from osgeo import ogr
 
     try:
-        source = ogr.Open(layer.source().split("|")[0], 0)
+        source = ogr.Open(_file_path(layer), 0)
     except RuntimeError:
         source = None
     if source is None:
@@ -2093,9 +2124,13 @@ def _reload(layer):
     opening escapes the reload.
     """
     if not layer.isModified():
-        selected = layer.selectedFeatureIds()
-        layer.dataProvider().reloadData()
-        layer.selectByIds(selected)
+        _read_file_again(layer)
+
+
+def _read_file_again(layer):
+    selected = layer.selectedFeatureIds()
+    layer.dataProvider().reloadData()
+    layer.selectByIds(selected)
 
 
 def _exported_features(layer):
