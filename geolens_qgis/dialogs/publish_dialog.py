@@ -439,16 +439,42 @@ def layers_changed_text() -> str:
     )
 
 
+def existing_copies(client, response, keys):
+    """Read the copies a dry run found under keys this publish is reusing."""
+    targets = {}
+    for collection, kind in (("results", "dataset"), ("maps", "map")):
+        for result in response.get(collection) or ():
+            if not isinstance(result, dict) or result.get("action") not in (
+                "update",
+                "skip",
+            ):
+                continue
+            item = keys.get((kind, result.get(f"{kind}_key")))
+            if item is None:
+                continue
+            target = result.get(f"{kind}_id")
+            if not isinstance(target, str) or not target.strip():
+                raise SharingUnread()
+            read = client.dataset_detail if item else client.map_detail
+            state = raw_sharing(read(target))
+            if state is None or state is UNREAD:
+                raise SharingUnread()
+            label = target if item else tr("Map: {name}").format(name=target)
+            targets[item] = Original(item, target, label, state, None, made=True)
+    return targets
+
+
 def apply_check(client, originals, sent, agreed, skipped):
     """Check the refreshed entries against the dry run before applying them.
 
     Recheck who can open the originals and refuse a copy that opens to more
     people unless the user agreed to that for the original as it still is.
 
-    `sent` holds each copy's proposed audience, and `agreed` the originals' states
-    the user was shown, both by item. An original that can't be read raises too,
-    except one that GeoLens didn't show before either. The check ends without
-    an answer once `canceled` says so. The caller stops the publish then.
+    `sent` holds each copy's proposed audience by item. `agreed` records the
+    states the user saw by item and server id, since both the original and a
+    copy found by the dry run can need consent. An unreadable original raises
+    unless GeoLens didn't show it before either. On cancellation the check
+    returns and the caller stops the publish.
     """
 
     text = copies_changed_text(originals=True)
@@ -483,7 +509,7 @@ def apply_check(client, originals, sent, agreed, skipped):
                 raise GeoLensError(text)
             if (
                 opens_wider(state, sent[original.item])
-                and agreed.get(original.item) != state
+                and agreed.get(original.item, {}).get(original.id) != state
             ):
                 raise GeoLensError(text)
 
@@ -1929,14 +1955,29 @@ class PublishDialog(QDialog):
         mode = self.mode
         # Of items published as new too: a copy may open no wider unasked.
         entry = identity.map_entry(self.project, saved.url)
-        layer_entries = [
-            identity.layer_entry(layer, saved.url) for layer in self._included()
-        ]
+        included = self._included()
+        layer_entries = [identity.layer_entry(layer, saved.url) for layer in included]
+        fresh = self._fresh_keys.get(saved.url, {})
+        resumed = {
+            ("dataset", fresh[layer.id()]): layer.id()
+            for layer, stored in zip(included, layer_entries)
+            if layer.id() in fresh and self._publishes_as_new(layer.id(), stored, saved)
+        }
+        if mode == "map" and "" in fresh and self._publishes_as_new("", entry, saved):
+            resumed["map", fresh[""]] = ""
+        response = self._dry_run or {}
 
         def read():
             document = client.capabilities(strict=True)["document"]
             if not document.get("me"):
                 return document, None, {}, ""
+            if publish is not None:
+                try:
+                    publish["targets"] = existing_copies(client, response, resumed)
+                except GeoLensError as error:
+                    if error.status == 401:
+                        raise
+                    raise GeoLensError(copies_changed_text(originals=True)) from error
             try:
                 prior, states = read_sharing(client, mode, entry, layer_entries)
             except Exception as error:  # broad: unread sharing must not be guessed
@@ -2316,6 +2357,14 @@ class PublishDialog(QDialog):
                 copies_sent[item] = copy_sharing(
                     original.state, shown, frozenset(group_names)
                 )
+        targets = publish["targets"] if publish else {}
+        for item, target in targets.items():
+            proposed = copies_sent.get(item, shown)
+            # The original can be wider than a copy made before a lost reply.
+            # Omitting sharing leaves that existing copy's grants intact.
+            if item not in agreed and opens_wider(target.state, proposed):
+                proposed = Sharing()
+            copies_sent[item] = proposed
         kept_copies = {i for i, sent in copies_sent.items() if sent is not shown}
         if publish is not None:
             self._kept_copies |= kept_copies
@@ -2606,11 +2655,14 @@ class PublishDialog(QDialog):
                 analyzed_rows,
             )
             confirm = None
-            if originals or publish["skipped"]:
+            if originals or targets or publish["skipped"]:
                 confirm = apply_check(
                     self.connection.client,
-                    list(originals.values()),
-                    {item: copies_sent.get(item, shown) for item in originals},
+                    [*originals.values(), *targets.values()],
+                    {
+                        item: copies_sent.get(item, shown)
+                        for item in originals.keys() | targets.keys()
+                    },
                     agreed,
                     publish["skipped"],
                 )
@@ -2764,15 +2816,20 @@ class PublishDialog(QDialog):
             self._show_as_new()
 
     def _ask_about_copies(self, saved, publish) -> bool:
-        """Ask before a copy opens to more people than its original can be
-        opened by now, and note the answer in `publish`; False is Cancel."""
+        """Ask before widening access beyond the original or an existing copy.
+        Record consent in `publish` and return False on cancellation."""
         shown = self.sharing()
-        wider = [o for o in self._originals(saved) if opens_wider(o.state, shown)]
+        checks = [*self._originals(saved), *publish["targets"].values()]
+        wider = [o for o in checks if opens_wider(o.state, shown)]
         if not wider:
             return True
         names = self._group_names()
         who = who_opens(shown.level, shown.groups, names)
-        copies = [(o.label, o.audience(names), who) for o in wider]
+        # One question per item and audience, even if the original and copy match.
+        questions = {}
+        for o in wider:
+            questions.setdefault((o.item, o.state), (o.label, o.audience(names), who))
+        copies = list(questions.values())
         if self.wider_prompt is None:
             choice = WiderCopiesDialog(
                 copies,
@@ -2782,7 +2839,8 @@ class PublishDialog(QDialog):
         else:
             choice = self.wider_prompt(copies)
         if choice == WIDEN:
-            publish["agreed"] = {o.item: o.state for o in wider}
+            for o in wider:
+                publish["agreed"].setdefault(o.item, {})[o.id] = o.state
             publish["shown"] = (shown.level, shown.groups)
         return choice in (KEEP, WIDEN)
 

@@ -1067,7 +1067,7 @@ def as_new_dialog(
         dataset_action="update",
         prior={"id": MAP_ID, "visibility": map_level or level, "groups": []},
     )
-    known = {f"{name}-key" for name in names}
+    known = {f"{name}-key": f"id-{name}-key" for name in names}
 
     def answer(manifest):
         response = server.answer(manifest)
@@ -1075,8 +1075,10 @@ def as_new_dialog(
             key = result["dataset_key"]
             if key not in known:
                 result["action"] = "create"
+            elif manifest["dry_run"]:
+                result["dataset_id"] = known[key]
             if not manifest["dry_run"]:
-                known.add(key)
+                known.setdefault(key, f"ds-{result['job_id']}")
         return response
 
     server.response = answer
@@ -1664,6 +1666,7 @@ class CatalogServer(PublishServer):
         self.rasters = set(rasters)
         self.map_refused = False
         self.map_action = None
+        self.map_details = {}
         # Messages added to each entry's, and to the map's.
         self.entry_messages = []
         self.map_messages = []
@@ -1679,8 +1682,8 @@ class CatalogServer(PublishServer):
                 refusal = ("A054", "A publish key can't replace raster data.")
             elif key in self.live:
                 result["action"] = "update"
+                result["dataset_id"] = self.live[key]
                 if not manifest["dry_run"]:
-                    result["dataset_id"] = self.live[key]
                     self.extra[result["job_id"]] = {"dataset_id": self.live[key]}
             elif "publication" not in entry:
                 refusal = ("A021", "This entry creates a dataset.")
@@ -1727,6 +1730,8 @@ class CatalogServer(PublishServer):
                     names += [name] if name and name not in names else []
             rows = [{"id": f"c{i}", "name": n} for i, n in enumerate(names, 1)]
             return BytesIO(json.dumps({"collections": rows}).encode())
+        if path.startswith("/api/maps/") and path.split("/")[3] in self.map_details:
+            return BytesIO(json.dumps(self.map_details[path.split("/")[3]]).encode())
         if path.startswith("/api/datasets/"):
             dataset_id = path.split("/")[3]
             if dataset_id in self.details:
@@ -2735,14 +2740,9 @@ def test_a_pending_layer_copy_points_to_jobs_before_retrying(
     assert top.child(0).text(1) == "queued"
 
 
-@pytest.mark.parametrize(
-    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
-)
-def test_a_copy_finished_after_cancellation_warns_before_overwrite(
-    make_dialog, monkeypatch, choice
-):
+def stopped_layer_copy(make_dialog, monkeypatch, level):
     dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",), mode="layer")
-    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+    server.details["id-parks-key"] = {"visibility": level, "groups": []}
     choose_level(dialog, "private")
     dialog.as_new_box.setChecked(True)
     run_analyze(dialog)
@@ -2754,6 +2754,16 @@ def test_a_copy_finished_after_cancellation_warns_before_overwrite(
 
     # GeoLens finished writing the copy after QGIS stopped waiting.
     server.live[key] = "ds-job-2"
+    return dialog, server, parks, key
+
+
+@pytest.mark.parametrize(
+    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
+)
+def test_a_copy_finished_after_cancellation_warns_before_overwrite(
+    make_dialog, monkeypatch, choice
+):
+    dialog, server, parks, key = stopped_layer_copy(make_dialog, monkeypatch, "private")
     assert parks.startEditing()
     change_value(parks)
     assert parks.commitChanges()
@@ -2779,18 +2789,12 @@ def test_a_copy_finished_after_cancellation_warns_before_overwrite(
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == again["key"]
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize(
-    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
-)
-def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
-    make_dialog, mixed, choice
-):
+def lost_map_copy(make_dialog, level):
     roads = point_layer("roads")
     roads.setCustomProperty("geolens/dataset_id", "roads-id")
     roads.setCustomProperty("geolens/server", SERVER)
     dialog, server, _ = catalog_dialog(make_dialog, ())
-    server.prior.update(name="Original", visibility="private", groups=[])
+    server.prior.update(name="Original", visibility=level, groups=[])
     copy_id = "3c6227ea-b31d-48db-97f3-d5c12525b384"
     fresh_id = "7f0b3607-95b1-41f9-9f64-83c487b2b369"
     maps = {"map-key": MAP_ID}
@@ -2808,6 +2812,7 @@ def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
         if not manifest["dry_run"]:
             if len(maps) == 1:
                 maps[key] = copy_id
+                server.map_details[copy_id] = {"visibility": "private", "groups": []}
                 raise URLError("connection reset")
             result["map_id"] = maps.setdefault(key, fresh_id)
         return response
@@ -2831,7 +2836,20 @@ def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
     assert identity.map_entry(project, SERVER)["map_id"] == MAP_ID
     assert identity.new_items(project, SERVER)[""] == key
     dialog.done(0)
+    return server, maps, key
 
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize(
+    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
+)
+def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
+    make_dialog, mixed, choice
+):
+    server, maps, key = lost_map_copy(make_dialog, "private")
+    copy_id = maps[key]
+    project = QgsProject.instance()
+    (first,) = applies(server)
     if mixed:
         published(point_layer("parks"), "parks-key")
         server.live["parks-key"] = "id-parks-key"
@@ -2863,6 +2881,79 @@ def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
     else:
         assert sent["key"] not in {"map-key", key}
     assert identity.map_entry(project, SERVER)["map_id"] == maps[sent["key"]]
+
+
+@pytest.mark.parametrize("mode", ["layer", "map"])
+@pytest.mark.parametrize(
+    "retry",
+    ["keep", "widen", "original narrowed", "copy changed", "unreadable", "missing id"],
+)
+def test_reopening_a_private_copy_checks_both_audiences(
+    make_dialog, monkeypatch, mode, retry
+):
+    if mode == "layer":
+        first, server, parks, key = stopped_layer_copy(
+            make_dialog, monkeypatch, "internal"
+        )
+        first.done(0)
+        copy_id = server.live[key]
+        original = server.details["id-parks-key"]
+        target = server.details[copy_id]
+        dialog, _ = make_dialog(server, mode=mode, layers=[parks])
+    else:
+        server, maps, key = lost_map_copy(make_dialog, "internal")
+        copy_id = maps[key]
+        original = server.prior
+        target = server.map_details[copy_id]
+        dialog, _ = make_dialog(server)
+
+    assert dialog.sharing().level == "internal" and target["visibility"] == "private"
+    if retry == "missing id":
+        answer = server.response
+
+        def missing_id(manifest):
+            response = answer(manifest)
+            if mode == "layer":
+                response["results"][0].pop("dataset_id")
+            else:
+                response["maps"][0].pop("map_id")
+            return response
+
+        server.response = missing_id
+    run_analyze(dialog)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    asked = []
+
+    def wider(copies):
+        asked.extend(copies)
+        if retry == "original narrowed":
+            original["visibility"] = "private"
+        elif retry == "copy changed":
+            target.update(visibility="restricted", groups=[{"id": GROUP}])
+        return publish_module.KEEP if retry == "keep" else publish_module.WIDEN
+
+    dialog.wider_prompt = wider
+    if retry == "unreadable":
+        target["visibility"] = None
+    publish(dialog)
+    if retry in ("unreadable", "missing id"):
+        assert not asked and len(applies(server)) == 1
+        assert "Who can open the original items changed" in dialog.messages[0].message
+        return
+    (question,) = asked
+    assert copy_id in question[0]
+    assert question[1:] == (NOW["private"], NOW["internal"])
+    if retry in ("original narrowed", "copy changed"):
+        assert len(applies(server)) == 1
+        assert "Who can open the original items changed" in dialog.messages[0].message
+        return
+    _, again = applies(server)
+    (entry,) = again["datasets" if mode == "layer" else "maps"]
+    assert entry["key"] == key
+    if retry == "keep":
+        assert "visibility" not in entry and "groups" not in entry
+    else:
+        assert entry["visibility"] == "internal"
 
 
 def go_on(dialog, level, answer):
