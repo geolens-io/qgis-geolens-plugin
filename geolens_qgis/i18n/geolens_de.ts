@@ -1112,6 +1112,10 @@
         <translation>QGIS konnte die GeoLens-Vektorkachelebene nicht erstellen</translation>
     </message>
     <message>
+        <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
+        <translation>QGIS wartet nicht mehr. GeoLens schreibt möglicherweise noch Daten. Prüfen Sie die GeoLens-Aufträge, bevor Sie erneut veröffentlichen.</translation>
+    </message>
+    <message>
         <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
         <translation>QGIS hat noch eine ältere Kopie dieser Ebene gelesen, daher wurde nichts gesendet. Synchronisieren Sie erneut.</translation>
     </message>
@@ -1248,6 +1252,10 @@
         <translation>Speichern oder verwerfen Sie zuerst die Bearbeitungen oder akzeptieren Sie es</translation>
     </message>
     <message>
+        <source>Save the project to keep track of this publish.</source>
+        <translation>Speichern Sie das Projekt, um diese Veröffentlichung nachverfolgen zu können.</translation>
+    </message>
+    <message>
         <source>Save the project, so the next publish updates these items.</source>
         <translation>Speichern Sie das Projekt, damit die nächste Veröffentlichung diese Elemente aktualisiert.</translation>
     </message>
@@ -1278,6 +1286,10 @@
     <message>
         <source>Searching…</source>
         <translation>Suche läuft…</translation>
+    </message>
+    <message>
+        <source>See Messages.</source>
+        <translation>Siehe Meldungen.</translation>
     </message>
     <message>
         <source>Select an editable feature layer loaded from GeoLens.</source>
@@ -1342,10 +1354,6 @@
     <message>
         <source>Share with &amp;more people</source>
         <translation>Für &amp;mehr Personen freigeben</translation>
-    </message>
-    <message>
-        <source>Shared to GeoLens</source>
-        <translation>In GeoLens freigegeben</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>

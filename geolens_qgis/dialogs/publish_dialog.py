@@ -3052,6 +3052,12 @@ class PublishDialog(QDialog):
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
         unanswered = outcome.apply_sent and not publish_run.apply_refused(outcome.error)
+        pending = any(d.state == publish_run.PENDING for d in outcome.datasets)
+        problems = (
+            outcome.error is not None
+            or any(d.state == publish_run.FAILED for d in outcome.datasets)
+            or (outcome.map is not None and not outcome.map_written)
+        )
         if not outcome.applied and unanswered:
             text = tr(
                 "GeoLens didn't confirm the publish, so it may have taken some of "
@@ -3063,16 +3069,24 @@ class PublishDialog(QDialog):
             text = tr("Nothing was published. See Messages.")
         elif outcome.map_waiting:
             text = outcome.map_waiting
-        elif any(d.state == publish_run.FAILED for d in outcome.datasets) or (
-            outcome.map is not None and not outcome.map_written
-        ):
+        elif pending:
+            text = tr(
+                "QGIS stopped waiting, but GeoLens may still be writing data. "
+                "Check GeoLens Jobs before publishing again."
+            )
+            if problems or any(row.severity == analyze.WARNING for row in rows):
+                text += " " + tr("See Messages.")
+        elif problems:
             text = tr("Published with problems. See Messages.")
         else:
             text = tr("Published to {server}.").format(server=run.server)
-        if outcome.took_something and self.project.isDirty():
-            text += " " + tr(
-                "Save the project, so the next publish updates these items."
-            )
+        if outcome.took_something and self.project.isDirty() and not run.record.moved:
+            if pending:
+                text += " " + tr("Save the project to keep track of this publish.")
+            else:
+                text += " " + tr(
+                    "Save the project, so the next publish updates these items."
+                )
         self.status.setText(text)
         self._update_publish()
 

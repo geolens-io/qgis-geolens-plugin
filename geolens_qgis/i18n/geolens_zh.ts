@@ -1112,6 +1112,10 @@
         <translation>QGIS 无法创建 GeoLens 矢量瓦片图层</translation>
     </message>
     <message>
+        <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
+        <translation>QGIS 已停止等待，但 GeoLens 可能仍在写入数据。请先查看 GeoLens 作业，再重新发布。</translation>
+    </message>
+    <message>
         <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
         <translation>QGIS 仍在读取此图层的旧副本，因此未发送任何内容。请重新同步。</translation>
     </message>
@@ -1248,6 +1252,10 @@
         <translation>请先保存或放弃编辑，或接受</translation>
     </message>
     <message>
+        <source>Save the project to keep track of this publish.</source>
+        <translation>请保存项目以跟踪此次发布。</translation>
+    </message>
+    <message>
         <source>Save the project, so the next publish updates these items.</source>
         <translation>请保存项目，这样下次发布时会更新这些项目。</translation>
     </message>
@@ -1278,6 +1286,10 @@
     <message>
         <source>Searching…</source>
         <translation>正在搜索…</translation>
+    </message>
+    <message>
+        <source>See Messages.</source>
+        <translation>请查看消息。</translation>
     </message>
     <message>
         <source>Select an editable feature layer loaded from GeoLens.</source>
@@ -1342,10 +1354,6 @@
     <message>
         <source>Share with &amp;more people</source>
         <translation>与更多人共享(&amp;M)</translation>
-    </message>
-    <message>
-        <source>Shared to GeoLens</source>
-        <translation>已共享到 GeoLens</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>

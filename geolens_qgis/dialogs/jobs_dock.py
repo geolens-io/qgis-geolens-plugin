@@ -223,11 +223,23 @@ class JobsDock(QDockWidget):
         selected = self._selection()
         self.tree.clear()
         for run in self.runs:
+            status = status_text(run.status)
+            if (
+                run.status == FINISHED
+                and run.outcome
+                and any(
+                    d.job_id in run.jobs and not run.jobs[d.job_id].ended
+                    for d in run.outcome.datasets
+                )
+            ):
+                status = tr("still being written")
+            # QGIS reports 100 before it signals the task's final status.
+            show_progress = run.status == RUNNING and run.progress < 100
             top = QTreeWidgetItem(
                 [
                     tr("{title} ({server})").format(title=run.title, server=run.server),
-                    status_text(run.status),
-                    f"{int(run.progress)} %" if run.status == RUNNING else "",
+                    status,
+                    f"{int(run.progress)} %" if show_progress else "",
                 ]
             )
             top.setData(0, Qt.ItemDataRole.UserRole, (id(run), ""))
@@ -483,7 +495,7 @@ class JobsDock(QDockWidget):
         if run is None or run.card is None:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle(tr("Shared to GeoLens"))
+        dialog.setWindowTitle(tr("Publish result"))
         layout = QVBoxLayout(dialog)
         layout.addWidget(ResultCard(run.card))
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

@@ -1112,6 +1112,10 @@
         <translation>QGIS no pudo crear la capa de teselas vectoriales de GeoLens</translation>
     </message>
     <message>
+        <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
+        <translation>QGIS ha dejado de esperar, pero es posible que GeoLens siga escribiendo datos. Consulte los Trabajos de GeoLens antes de volver a publicar.</translation>
+    </message>
+    <message>
         <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
         <translation>QGIS aún leía una copia anterior de esta capa, así que no se envió nada. Vuelva a sincronizar.</translation>
     </message>
@@ -1248,6 +1252,10 @@
         <translation>Guarde o descarte antes las ediciones, o acéptelo</translation>
     </message>
     <message>
+        <source>Save the project to keep track of this publish.</source>
+        <translation>Guarde el proyecto para hacer un seguimiento de esta publicación.</translation>
+    </message>
+    <message>
         <source>Save the project, so the next publish updates these items.</source>
         <translation>Guarde el proyecto para que la próxima publicación actualice estos elementos.</translation>
     </message>
@@ -1278,6 +1286,10 @@
     <message>
         <source>Searching…</source>
         <translation>Buscando…</translation>
+    </message>
+    <message>
+        <source>See Messages.</source>
+        <translation>Consulte Mensajes.</translation>
     </message>
     <message>
         <source>Select an editable feature layer loaded from GeoLens.</source>
@@ -1342,10 +1354,6 @@
     <message>
         <source>Share with &amp;more people</source>
         <translation>Compartir con &amp;más personas</translation>
-    </message>
-    <message>
-        <source>Shared to GeoLens</source>
-        <translation>Compartido en GeoLens</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>

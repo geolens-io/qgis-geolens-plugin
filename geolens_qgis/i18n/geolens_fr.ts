@@ -1112,6 +1112,10 @@
         <translation>QGIS n'a pas pu créer la couche de tuiles vectorielles GeoLens</translation>
     </message>
     <message>
+        <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
+        <translation>QGIS a cessé d’attendre, mais GeoLens est peut-être encore en train d’écrire des données. Consultez les tâches GeoLens avant de publier à nouveau.</translation>
+    </message>
+    <message>
         <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
         <translation>QGIS lisait encore une ancienne copie de cette couche, donc rien n'a été envoyé. Synchronisez à nouveau.</translation>
     </message>
@@ -1248,6 +1252,10 @@
         <translation>Enregistrez ou annulez d'abord les modifications, ou acceptez</translation>
     </message>
     <message>
+        <source>Save the project to keep track of this publish.</source>
+        <translation>Enregistrez le projet pour garder une trace de cette publication.</translation>
+    </message>
+    <message>
         <source>Save the project, so the next publish updates these items.</source>
         <translation>Enregistrez le projet pour que la prochaine publication mette à jour ces éléments.</translation>
     </message>
@@ -1278,6 +1286,10 @@
     <message>
         <source>Searching…</source>
         <translation>Recherche en cours…</translation>
+    </message>
+    <message>
+        <source>See Messages.</source>
+        <translation>Consultez les messages.</translation>
     </message>
     <message>
         <source>Select an editable feature layer loaded from GeoLens.</source>
@@ -1342,10 +1354,6 @@
     <message>
         <source>Share with &amp;more people</source>
         <translation>Partager avec p&amp;lus de personnes</translation>
-    </message>
-    <message>
-        <source>Shared to GeoLens</source>
-        <translation>Partagé sur GeoLens</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>

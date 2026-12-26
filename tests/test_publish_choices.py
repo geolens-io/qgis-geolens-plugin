@@ -2422,6 +2422,40 @@ def stop_publish(dialog, server, jobs, monkeypatch, end="cancelled"):
     server.job_status.clear()
 
 
+@pytest.mark.parametrize("cancel", [True, False])
+def test_a_pending_layer_copy_points_to_jobs_before_retrying(
+    make_dialog, monkeypatch, cancel
+):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",), mode="layer")
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    if cancel:
+        answer = server.response
+
+        def cancel_during_apply(manifest):
+            if not manifest["dry_run"]:
+                dialog._publish_task.cancel()
+            return answer(manifest)
+
+        server.response = cancel_during_apply
+    else:
+        monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    publish(dialog)
+    (run,) = dialog.jobs.runs
+    assert run.outcome.cancelled == cancel
+    assert run.outcome.datasets[0].state == publish_run.PENDING
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
+    (sent,) = applies(server)[0]["datasets"]
+    assert identity.new_items(QgsProject.instance(), SERVER)[parks.id()] == sent["key"]
+    text = dialog.status.text()
+    assert "Published to" not in text and "Nothing was published" not in text
+    assert "Check GeoLens Jobs before publishing again" in text
+    assert "Save the project" in text and "updates these items" not in text
+    top = dialog.jobs.tree.topLevelItem(0)
+    assert top.text(1) == ("cancelled" if cancel else "still being written")
+    assert top.child(0).text(1) == "queued"
+
+
 def go_on(dialog, level, answer):
     """Publish again at `level` and return what the dialog asked about copies."""
     asked = []

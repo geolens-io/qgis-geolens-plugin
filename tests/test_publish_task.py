@@ -1237,6 +1237,22 @@ def failed_job_dock(qgis_iface, server):
     return dock, run
 
 
+def test_the_dock_never_shows_a_running_publish_at_100_percent(real_qgis, qgis_iface):
+    dock, run = failed_job_dock(qgis_iface, PublishServer())
+    run.status = "running"
+    run.jobs["job-9"].status = "pending"
+    run.progress = 55
+    dock._refresh()
+    assert dock.tree.topLevelItem(0).text(2) == "55 %"
+    run.progress = 100
+    dock._refresh()
+    top = dock.tree.topLevelItem(0)
+    assert top.text(1) == "running" and top.text(2) == ""
+    assert top.child(0).text(1) == "queued"
+    dock.cleanup()
+    dock.deleteLater()
+
+
 def test_cancel_is_sent_once_while_its_request_is_in_flight(real_qgis, qgis_iface):
     server = PublishServer()
     release = threading.Event()
@@ -1990,10 +2006,13 @@ def test_a_read_that_is_partly_malformed_still_keeps_what_it_read(make_dialog):
     assert kept == ["parks"]
 
 
-def test_a_cancel_while_waiting_keeps_the_statuses_already_seen(make_dialog):
-    point_layer("parks"), point_layer("lakes")
+@pytest.mark.parametrize("mode", ["map", "layer"])
+def test_a_cancel_while_waiting_keeps_the_statuses_already_seen(make_dialog, mode):
+    layers = [point_layer("parks"), point_layer("lakes")]
     server = PublishServer()
-    dialog, _ = make_dialog(server)
+    dialog, _ = make_dialog(
+        server, mode=mode, layers=layers if mode == "layer" else None
+    )
     dialog.sharing_combo.setCurrentIndex(1)
     run_analyze(dialog)
     server.job_status["job-3"] = "failed"
@@ -2008,6 +2027,12 @@ def test_a_cancel_while_waiting_keeps_the_statuses_already_seen(make_dialog):
     settle(dialog)
     states = {d.job_id: d.state for d in dialog.jobs.runs[0].outcome.datasets}
     assert states == {"job-3": publish_run.FAILED, "job-4": publish_run.PENDING}
+    if mode == "map":
+        assert "the map wasn't updated" in dialog.status.text()
+    else:
+        assert "Check GeoLens Jobs" in dialog.status.text()
+        assert "See Messages." in dialog.status.text()
+        assert any(row.severity == analyze.ERROR for row in dialog.messages)
 
 
 def waiting_map_publish(make_dialog):
