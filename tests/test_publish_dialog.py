@@ -1198,7 +1198,8 @@ def test_live_choices_during_preparation_need_new_analyze(
     parks, second = selected_parks()
     dialog, server = make_dialog()
     dialog.sharing_combo.setCurrentIndex(0)
-    dialog.selected_only[parks.id()].setChecked(True)
+    # Only a whole layer can be rendered into the map thumbnail.
+    dialog.selected_only[parks.id()].setChecked(phase != "thumbnail")
     if phase != "analyze":
         run_analyze(dialog)
         assert dialog.publish_allowed()

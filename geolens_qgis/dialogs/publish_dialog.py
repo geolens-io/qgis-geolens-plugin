@@ -367,6 +367,21 @@ def copy_sharing(state, shown: Sharing, own_groups) -> Sharing:
     )
 
 
+def keep_target(state, proposed: Sharing) -> Sharing:
+    """Keep the target's grants only where the source also allows them."""
+    level, groups = state
+    if level == "restricted" and not groups:
+        # Omission would inherit grants the publisher cannot see.
+        return Sharing(level="private", groups=[], changed=True)
+    if proposed.level == "private":
+        common = groups.intersection(proposed.groups or ())
+        if LEVEL_RANK[level] == 0 and common != groups:
+            return replace(proposed, groups=sorted(common))
+        if groups and proposed.groups is None:
+            return replace(proposed, groups=[])
+    return Sharing() if opens_wider(state, proposed) else proposed
+
+
 def who_opens(level, groups, names: dict) -> str:
     """Who can open an item at `level`, naming its `groups` by `names`."""
     rank = LEVEL_RANK.get(level, 0)
@@ -413,9 +428,7 @@ class Original:
     @property
     def private_default(self) -> bool:
         # A reader can see a restricted dataset without seeing its group grants.
-        return not self.seen or (
-            not self.made and self.state == ("restricted", frozenset())
-        )
+        return not self.seen or self.state == ("restricted", frozenset())
 
     def audience(self, names: dict) -> str:
         state = self.state or self.remembered
@@ -2012,6 +2025,16 @@ class PublishDialog(QDialog):
             for layer, stored in zip(included, layer_entries)
             if layer.id() in fresh and self._publishes_as_new(layer.id(), stored, saved)
         }
+        # A whole-layer reference records the source id over a previous
+        # selection's id. The same key can still update that subset.
+        for layer, stored in zip(included, layer_entries):
+            key = stored.get("manifest_key")
+            if (
+                stored.get("reference")
+                and self._key_owners.get(key) == layer.id()
+                and not self._publishes_as_new(layer.id(), stored, saved)
+            ):
+                resumed["dataset", key] = layer.id()
         if mode == "map" and "" in fresh and self._publishes_as_new("", entry, saved):
             resumed["map", fresh[""]] = ""
         if publish is None and self._check_kept:
@@ -2409,7 +2432,12 @@ class PublishDialog(QDialog):
         copies_sent = {}
         for original in originals:
             item = original.item
-            if original.made and not opens_wider(original.state, shown):
+            if (
+                original.made
+                and item not in copies_sent
+                and not original.private_default
+                and not opens_wider(original.state, shown)
+            ):
                 # Keep the normal update, but check the chosen audience again
                 # before Apply in case someone narrows access during upload.
                 continue
@@ -2418,10 +2446,9 @@ class PublishDialog(QDialog):
             ):
                 copies_sent[item] = shown
             elif original.made and original.seen:
-                # Preserve a narrower target, but still narrow a wider one
-                # when the selection comes from a more private source.
-                if opens_wider(original.state, copies_sent.get(item, shown)):
-                    copies_sent[item] = Sharing()
+                copies_sent[item] = keep_target(
+                    original.state, copies_sent.get(item, shown)
+                )
             else:
                 # A new copy of an earlier selection must respect both the
                 # source dataset and the subset already published.
@@ -2434,8 +2461,7 @@ class PublishDialog(QDialog):
             self._check_kept = {
                 key: target
                 for key, target in self._check_kept.items()
-                if target.item in unlinked
-                and keys.get(target.item) == key
+                if keys.get(target.item) == key
                 and self._dataset_states.get(target.id) == target.state
             }
             targets = {t.item: t for t in self._check_kept.values()}
@@ -2443,10 +2469,8 @@ class PublishDialog(QDialog):
             targets = publish["targets"]
         for item, target in targets.items():
             proposed = copies_sent.get(item, shown)
-            # The original can be wider than a copy made before a lost reply.
-            # Omitting sharing leaves that existing copy's grants intact.
-            if item not in agreed and opens_wider(target.state, proposed):
-                proposed = Sharing()
+            if item not in agreed:
+                proposed = keep_target(target.state, proposed)
             copies_sent[item] = proposed
         kept_copies = {i for i, sent in copies_sent.items() if sent is not shown}
         if publish is not None:
@@ -2492,7 +2516,10 @@ class PublishDialog(QDialog):
                         layer_id=item,
                     )
                 )
-        rows += self._count_checks(choices, document)
+        rows += self._count_checks(choices)
+        rows += self._quota_check(
+            choices, document, saved, self._dry_run if publish is not None else None
+        )
         if self.mode == "map" and self.project.layoutManager().layouts():
             rows.append(
                 analyze.Message(
@@ -2822,6 +2849,7 @@ class PublishDialog(QDialog):
             self._dry_names = dict(result_draft.names)
             if task.response is not None:
                 response = task.response
+                rows.extend(self._quota_check(choices, document, saved, response))
                 # A running task marks its creates provisionally. Check its
                 # outcome once the Jobs dock has recorded the answer.
                 if not self.publish_running():
@@ -3230,14 +3258,18 @@ class PublishDialog(QDialog):
             )
 
         generation = self._generation
-        if has_map and self.mode == "map":
+        # The renderer draws every feature of a layer, including unselected
+        # ones. A reference or a kept copy can also be private on a wider map.
+        visible = [c for c in choices if c.in_map and c.kind != TABLE and c.visible]
+        if has_map and not any(
+            c.dataset_id
+            or self.selected_only[c.layer.id()].isChecked()
+            or c.layer.id() in self._kept_copies
+            for c in visible
+        ):
             rank = draw_rank(self.project)
             layers = sorted(
-                (
-                    c.layer
-                    for c in choices
-                    if c.in_map and c.kind != TABLE and c.visible
-                ),
+                (c.layer for c in visible),
                 key=lambda layer: rank.get(layer.id(), len(rank)),
             )
             self._set_busy(True, tr("Drawing the map thumbnail…"))
@@ -3582,7 +3614,7 @@ class PublishDialog(QDialog):
             if node.layer()
         }
 
-    def _count_checks(self, choices, document):
+    def _count_checks(self, choices):
         rows = []
         if not choices:
             ticked = bool(self._included()) or not self.layers
@@ -3605,7 +3637,6 @@ class PublishDialog(QDialog):
                     ),
                 )
             )
-        new = [c for c in choices if c.dataset_id is None and not c.published]
         uploads = [c for c in choices if c.dataset_id is None]
         in_map = [c for c in choices if c.in_map and c.kind != TABLE]
         if len(uploads) > analyze.MAX_DATASETS or len(in_map) > analyze.MAX_MAP_LAYERS:
@@ -3620,8 +3651,28 @@ class PublishDialog(QDialog):
                     fix=tr("Publish fewer layers, or split into several maps"),
                 )
             )
+        return rows
+
+    def _quota_check(self, choices, document, saved, response=None):
         quota = (document.get("me") or {}).get("remaining_dataset_quota")
-        if isinstance(quota, int) and len(new) > quota:
+        if not isinstance(quota, int):
+            return []
+        new = {c.key for c in choices if c.dataset_id is None and not c.published}
+        if response is None:
+            # Only the dry run can tell whether these keys already have data.
+            new.difference_update(identity.new_items(self.project, saved.url).values())
+            for choice in choices:
+                stored = self._linked_layer(choice.layer, saved)
+                if stored.get("reference"):
+                    new.discard(stored.get("manifest_key"))
+        else:
+            new.difference_update(
+                r.get("dataset_key")
+                for r in response.get("results") or ()
+                if isinstance(r, dict) and r.get("action") in ("update", "skip")
+            )
+        rows = []
+        if len(new) > quota:
             rows.append(
                 analyze.Message(
                     "A012",

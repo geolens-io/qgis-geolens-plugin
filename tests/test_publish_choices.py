@@ -1181,6 +1181,98 @@ def test_a_selection_needs_consent_to_open_wider_than_its_source(
     expected = "internal" if answer == publish_module.WIDEN else "private"
     assert sent["visibility"] == expected
     assert sent["key"] != "link"
+    first, retry = applies(server)
+    assert "datasets" not in retry
+    assert all("thumbnail" not in m["maps"][0] for m in (first, retry))
+
+
+@pytest.mark.parametrize("change", ["cancel", "narrow", "skip"])
+def test_a_selection_rechecks_its_target_after_a_reference(make_dialog, change):
+    parks, second = selected_parks()
+    parks.setCustomProperty("geolens/server", SERVER)
+    parks.setCustomProperty("geolens/dataset_id", "source-id")
+    published(parks, "subset")
+    first, server, _ = catalog_dialog(make_dialog, ())
+    server.live["subset"] = "id-subset"
+    server.details["source-id"] = {"visibility": "internal"}
+    first.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(first)
+    publish(first)
+    first.done(0)
+    assert identity.layer_entry(parks, SERVER) == {
+        "manifest_key": "subset",
+        "dataset_id": "source-id",
+        "reference": True,
+    }
+    server.manifests.clear()
+
+    parks.selectByIds([second])
+    target = {"visibility": "internal" if change == "narrow" else "private"}
+    server.details["id-subset"] = target
+    dialog, _ = make_dialog(server)
+    dialog.selected_only[parks.id()].setChecked(True)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    asked = []
+    dialog.wider_prompt = lambda copies: asked.extend(copies) or publish_module.CANCEL
+    if change == "skip":
+
+        def answer(manifest):
+            result = server.answer(manifest)
+            if manifest["dry_run"] and "visibility" in manifest["datasets"][0]:
+                result["results"][0]["action"] = "skip"
+            return result
+
+        server.response = answer
+    run_analyze(dialog)
+    if change == "narrow":
+        server.on_upload = lambda: target.update(visibility="private")
+        publish(dialog)
+        assert not asked and not applies(server)
+        assert "Who can open the original items changed" in dialog.messages[0].message
+        return
+
+    if change == "cancel":
+        publish(dialog)
+        assert not applies(server)
+        assert [q[1:] for q in asked] == [(NOW["private"], NOW["internal"])]
+    dialog.wider_prompt = lambda copies: publish_module.KEEP
+    publish(dialog)
+    if change == "skip":
+        assert not applies(server) and not dialog.publish_allowed()
+        run_analyze(dialog)
+        assert "visibility" not in server.manifests[-1]["datasets"][0]
+        publish(dialog)
+    first, retry = applies(server)
+    (sent,) = first["datasets"]
+    assert sent["key"] == "subset"
+    assert "visibility" not in sent and "groups" not in sent
+    assert all("thumbnail" not in m["maps"][0] for m in (first, retry))
+
+
+@pytest.mark.parametrize(
+    "source, target, shared",
+    [
+        ([GROUP], [OTHER_GROUP], []),
+        ([GROUP, OTHER_GROUP], [OTHER_GROUP, "third"], [OTHER_GROUP]),
+        ([], [GROUP], []),
+        ([GROUP], [], []),
+    ],
+)
+def test_keep_intersects_source_and_subset_groups(make_dialog, source, target, shared):
+    dialog, server, parks = selection_dialog(make_dialog)
+    published(parks, "subset")
+    server.document["me"]["groups"].append({"id": OTHER_GROUP, "name": "Rangers"})
+    for key, groups in (("source-id", source), ("id-subset", target)):
+        server.details[key] = {
+            "visibility": "restricted",
+            "groups": [{"id": g} for g in groups] or None,
+        }
+    server.dataset_action = "update"
+    assert go_on(dialog, "internal", publish_module.KEEP)
+    first, retry = applies(server)
+    (sent,) = first["datasets"]
+    assert sent["visibility"] == "private" and sent["groups"] == shared
+    assert all("thumbnail" not in m["maps"][0] for m in (first, retry))
 
 
 @pytest.mark.parametrize("private", ["source-id", "subset-id"])
@@ -1228,6 +1320,7 @@ def test_a_whole_layer_stays_a_reference_without_a_copy_question(make_dialog):
     dialog.selected_only[parks.id()].setChecked(False)
     assert publish_as_new(dialog, how="box") == []
     assert not server.uploads and not server.received("/api/datasets/source-id")
+    assert "thumbnail" not in applies(server)[0]["maps"][0]
     (layer,) = applies(server)[0]["maps"][0]["layers"]
     assert layer["dataset_id"] == "source-id"
 
@@ -1265,6 +1358,8 @@ def test_a_copy_opens_to_more_people_only_when_the_user_says_so(
     if who and answer == publish_module.KEEP:
         kept = "private" if now[0] == "restricted" else now[0]
         assert (sent["visibility"], sent.get("groups", [])) == (kept, now[1])
+        if not hidden:
+            assert all("thumbnail" not in m["maps"][0] for m in applies(server))
     else:
         assert (sent["visibility"], sent.get("groups", [])) == (level, groups)
     # The map is shared at the level chosen, but in none of its groups.
@@ -2854,6 +2949,36 @@ def stopped_layer_copy(make_dialog, monkeypatch, level):
     # GeoLens finished writing the copy after QGIS stopped waiting.
     server.live[key] = "ds-job-2"
     return dialog, server, parks, key
+
+
+@pytest.mark.parametrize("action", ["create", "update", "skip"])
+def test_quota_counts_only_creates_under_reserved_keys(
+    make_dialog, monkeypatch, action
+):
+    dialog, server, _, key = stopped_layer_copy(make_dialog, monkeypatch, "private")
+    server.document["me"]["remaining_dataset_quota"] = 0
+    if action == "create":
+        del server.live[key]
+    elif action == "skip":
+
+        def answer(manifest):
+            result = server.answer(manifest)
+            result["results"][0]["action"] = "skip"
+            return result
+
+        server.response = answer
+    run_analyze(dialog)
+    assert server.manifests[-1]["dry_run"]
+    assert ("A012" in codes(dialog)) == (action == "create")
+    assert dialog.publish_allowed() == (action != "create")
+    if action == "update":
+        dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+        publish(dialog)
+        assert "A012" in codes(dialog) and len(applies(server)) == 1
+    elif action == "skip":
+        dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+        publish(dialog)
+        assert applies(server)[1]["datasets"][0]["key"] == key
 
 
 @pytest.mark.parametrize(
