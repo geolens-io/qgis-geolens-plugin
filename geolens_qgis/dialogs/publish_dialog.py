@@ -464,71 +464,88 @@ def existing_copies(client, response, keys):
     return targets
 
 
-def apply_check(client, originals, sent, agreed, skipped):
-    """Check the refreshed entries against the dry run before applying them.
+def copy_audience(entry, current):
+    """The audience a manifest entry writes or inherits from its target."""
+    level, groups = current or NARROWEST
+    if "groups" not in entry and level == "restricted" and not groups:
+        raise GeoLensError(copies_changed_text(originals=True))
+    return Sharing(
+        level=entry.get("visibility", level),
+        groups=list(entry.get("groups", groups)),
+    )
 
-    Recheck who can open the originals and refuse a copy that opens to more
-    people unless the user agreed to that for the original as it still is.
 
-    `sent` holds each copy's proposed audience by item. `agreed` records the
-    states the user saw by item and server id, since both the original and a
-    copy found by the dry run can need consent. An unreadable original raises
-    unless GeoLens didn't show it before either. On cancellation the check
-    returns and the caller stops the publish.
+def apply_check(client, originals, owners, first_datasets, shown, agreed, skipped):
+    """Check the outgoing entries against the dry run and copy consent.
+
+    `owners` maps dataset keys to layer ids. A map-only retry still checks
+    the sources of new copies against the dataset entries already sent.
+    `agreed` records the states the user saw by item and server id, since
+    both the original and a copy found by the dry run can need consent.
     """
 
     text = copies_changed_text(originals=True)
     changed = layers_changed_text()
+    selected = (shown.level, frozenset(shown.groups or ()))
+    keeping = {
+        o.item
+        for o in originals
+        if o.item not in agreed and opens_wider(o.state, shown)
+    }
 
     def check(canceled, manifest):
         datasets = manifest.get("datasets") or ()
         if compare.changed_skips(skipped, datasets):
             raise GeoLensError(changed)
-        inherited, sources = {}, {}
+        entries = {owners[d["key"]]: d for d in datasets or first_datasets}
+        if manifest.get("maps"):
+            entries[""] = manifest["maps"][0]
+        checks, targets = [], {}
         for original in originals:
             if canceled():
                 return
-            # A map retry cannot widen an already made dataset. A new
-            # copy still needs consent for its original until the map is sent.
-            if not datasets and original.item and original.made:
+            item = original.item
+            if item not in entries or (not datasets and item and original.made):
                 continue
-            read = client.dataset_detail if original.item else client.map_detail
+            read = client.dataset_detail if item else client.map_detail
             try:
                 state = raw_sharing(read(original.id))
             except Exception as error:  # broad: any failure leaves it unread
                 if canceled():
                     return
                 if not original.seen and getattr(error, "status", None) == 404:
-                    sources[original.item] = None
-                    continue
-                QgsMessageLog.logMessage(
-                    f"Couldn't read who can open a copied item: {error}",
-                    LOG_TAG,
-                    Qgis.MessageLevel.Info,
-                )
-                state = UNREAD
-            if state is None or state is UNREAD:
-                raise GeoLensError(text)
+                    state = None
+                else:
+                    QgsMessageLog.logMessage(
+                        f"Couldn't read who can open a copied item: {error}",
+                        LOG_TAG,
+                        Qgis.MessageLevel.Info,
+                    )
+                    raise GeoLensError(text) from error
+            else:
+                if state is None or state is UNREAD:
+                    raise GeoLensError(text)
+            if original.made:
+                targets[item] = state
+            checks.append((original, state))
+
+        for original, state in checks:
             item = original.item
-            if not sent[item].changed:
-                if not original.made:
-                    sources[item] = state
-                    continue
-                # Omitting sharing publishes to the copy's live audience.
-                audience = Sharing(level=state[0], groups=list(state[1]))
-                if state == ("restricted", frozenset()) or opens_wider(
-                    original.state, audience
+            audience = copy_audience(entries[item], targets.get(item))
+            approvals = agreed.get(item, {})
+            approved = original.id in approvals and approvals[original.id] == state
+            if not approved and opens_wider(state, audience):
+                raise GeoLensError(text)
+            if item in keeping:
+                if opens_wider(original.state, audience):
+                    raise GeoLensError(text)
+            elif original.made:
+                # Refresh can omit sharing after the copy was narrowed.
+                # The level the user chose still needs consent in that case.
+                if opens_wider(selected, audience) or (
+                    not approved and opens_wider(state, shown)
                 ):
                     raise GeoLensError(text)
-                inherited[item] = audience
-            elif (
-                opens_wider(state, sent[item])
-                and agreed.get(item, {}).get(original.id) != state
-            ):
-                raise GeoLensError(text)
-        for item in inherited.keys() & sources.keys():
-            if opens_wider(sources[item], inherited[item]):
-                raise GeoLensError(text)
 
     return check
 
@@ -2708,10 +2725,9 @@ class PublishDialog(QDialog):
                 confirm = apply_check(
                     self.connection.client,
                     [*originals.values(), *targets.values()],
-                    {
-                        item: copies_sent.get(item, shown)
-                        for item in originals.keys() | targets.keys()
-                    },
+                    self._key_owners,
+                    datasets,
+                    shown,
                     agreed,
                     publish["skipped"],
                 )

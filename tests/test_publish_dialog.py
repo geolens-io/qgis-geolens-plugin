@@ -445,6 +445,80 @@ def test_unfinished_copy_rechecks_consent_after_upload(make_dialog, mode, narrow
         assert "visibility" not in sent and "groups" not in sent
 
 
+@pytest.mark.parametrize(
+    "mode, change",
+    [
+        (mode, change)
+        for mode in ("layer", "map")
+        for change in ("level", "grant", "reopened", "explicit")
+    ]
+    + [("layer", "groups only"), ("layer", "visibility only")],
+)
+def test_unfinished_copy_checks_the_refreshed_entry(
+    make_dialog, monkeypatch, mode, change
+):
+    parks = point_layer("parks")
+    entry = {"manifest_key": "copy-key", "visibility": "private", "unfinished": True}
+    target = {"id": MAP_ID, "visibility": "private", "groups": []}
+    server = FakeServer()
+    if mode == "map":
+        parks.setCustomProperty("geolens/dataset_id", "parks-id")
+        parks.setCustomProperty("geolens/server", SERVER)
+        identity.record_map(QgsProject.instance(), SERVER, {**entry, "map_id": MAP_ID})
+        server.prior = target
+    else:
+        if change == "groups only":
+            entry["sent"] = {"groups": []}
+        elif change == "visibility only":
+            entry["sent"] = {"visibility": "private"}
+        identity.record_layer(parks, SERVER, {**entry, "dataset_id": MAP_ID})
+        server.details[MAP_ID] = target
+    dialog, _ = make_dialog(server, mode=mode, layers=[parks])
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    assert dialog.sharing().level == "private"
+    dialog.summary_edit.setPlainText("New description")
+    if change == "reopened":
+        target["visibility"] = "internal"
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+    refresh = publish_module.sharing_refresh
+    refreshed = []
+
+    def change_during_publish(*args, **kwargs):
+        decide = refresh(*args, **kwargs)
+
+        def update(manifest, **options):
+            target["visibility"] = "internal" if change == "explicit" else "private"
+            rows = decide(manifest, **options)
+            (outgoing,) = manifest["maps" if mode == "map" else "datasets"]
+            refreshed.append(
+                {k: outgoing[k] for k in ("visibility", "groups") if k in outgoing}
+            )
+            if change in ("grant", "visibility only"):
+                target.update(visibility="restricted", groups=[{"id": GROUP}])
+            else:
+                target["visibility"] = "internal"
+            return rows
+
+        return update
+
+    monkeypatch.setattr(publish_module, "sharing_refresh", change_during_publish)
+    dialog.publish()
+    settle(dialog)
+    if change.endswith(" only"):
+        assert refreshed == [entry["sent"]]
+    else:
+        assert refreshed
+    applied = [m for m in server.manifests if not m["dry_run"]]
+    if change == "explicit":
+        (sent,) = applied[0]["maps" if mode == "map" else "datasets"]
+        assert sent["visibility"] == "private" and sent["groups"] == []
+    else:
+        assert not applied
+        assert "Who can open the original items changed" in dialog.messages[0].message
+
+
 def test_everyone_is_disabled_for_a_publish_key(make_dialog):
     point_layer("parks")
     dialog, _ = make_dialog()
