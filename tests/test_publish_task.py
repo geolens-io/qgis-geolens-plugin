@@ -1312,23 +1312,52 @@ def test_a_cancel_between_uploads_cancels_those_already_sent(make_dialog):
     assert identity.layer_entry(lakes, SERVER) == {}
 
 
+@pytest.mark.parametrize("visibility", ["internal", "public"])
 def test_publish_as_new_without_a_map_yet_still_makes_a_new_map_next_time(
-    make_dialog, monkeypatch
+    make_dialog, monkeypatch, visibility
 ):
     # Otherwise the next publish would replace the old map with the new data.
-    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0.3)
-    parks, server, _ = overwrite_setup(make_dialog, publish_module.AS_NEW, ["job-2"])
-    (dataset,) = applies(server)[0]["datasets"]
+    with monkeypatch.context() as patch:
+        patch.setattr(publish_run, "DEADLINE_SECONDS", 0.3)
+        parks, server, _ = overwrite_setup(
+            make_dialog, publish_module.AS_NEW, ["job-2"]
+        )
+    (first,) = applies(server)
+    (dataset,) = first["datasets"]
     assert dataset["key"] != "parks-key"
+    map_key = first["maps"][0]["key"]
+    assert map_key != "map-key"
     # The new dataset isn't known to be there, so the project names the old one.
+    project = QgsProject.instance()
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
-    before = len(applies(server))
+    assert identity.map_entry(project, SERVER)["manifest_key"] == "map-key"
+
+    # The job finished after QGIS stopped waiting. Analyze and Apply both
+    # identify the existing copy, whose sharing may have changed in GeoLens.
+    server.stuck.clear()
+    copy_id = dataset_id("job-2")
+    server.details[copy_id]["visibility"] = visibility
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        for result in response["results"]:
+            if result["dataset_key"] == dataset["key"]:
+                result["dataset_id"] = copy_id
+                if not manifest["dry_run"]:
+                    server.extra[result["job_id"]] = {"dataset_id": copy_id}
+        return response
+
+    server.response = answer
     again, _ = make_dialog(server)
     again.overwrite_prompt = lambda info: publish_module.CONTINUE
     run_analyze(again)
     publish(again)
-    assert applies(server)[before]["maps"][0]["key"] != "map-key"
-    assert applies(server)[before]["datasets"][0]["key"] == dataset["key"]
+    _, retry, resend = applies(server)
+    assert retry["maps"][0]["key"] == resend["maps"][0]["key"] == map_key
+    assert retry["datasets"][0]["key"] == dataset["key"]
+    assert retry["datasets"][0]["visibility"] == "internal"
+    assert identity.layer_entry(parks, SERVER)["dataset_id"] == copy_id
+    assert identity.map_entry(project, SERVER)["manifest_key"] == map_key
 
 
 def test_the_result_card_shows_server_text_as_plain_text(qgis_app):
