@@ -71,6 +71,7 @@ class _Server:
         self.created_in = created_in
         self.writes = []
         self.gate = None
+        self.writing = threading.Event()
         self.answers = {}
 
     def __call__(self, request, timeout=0):
@@ -78,6 +79,7 @@ class _Server:
         method = request.get_method()
         if method != "GET":
             if self.gate is not None:
+                self.writing.set()
                 self.gate.wait(10)
             body = json.loads(request.data) if request.data else None
             self.writes.append((method, url.path, parse_qs(url.query), body))
@@ -512,9 +514,6 @@ def test_failed_copy_method_still_protects_both_saves(
 ):
     from osgeo import gdal
 
-    def no_space(*args):
-        raise OSError("No space left on device")
-
     dock, layer = loaded(server := _Server())
     copy = layer.clone()
     assert copy.startEditing()
@@ -523,7 +522,7 @@ def test_failed_copy_method_still_protects_both_saves(
     if failed == "memory":
         monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
     else:
-        monkeypatch.setattr(shutil, "copyfile", no_space)
+        monkeypatch.setattr(shutil, "copyfile", _no_space)
     QgsProject.instance().addMapLayer(copy)
     for writer in [copy, layer] if copy_first else [layer, copy]:
         assert writer.commitChanges()
@@ -660,6 +659,150 @@ def test_a_failed_copy_keeps_both_edits_and_stops_synchronization(
     assert copy.isModified() and layer.isModified()
     assert copy.getFeature(_fid(copy, 2))["name"] == "D"
     assert layer.getFeature(_fid(layer, 1))["name"] == "B"
+
+
+def test_an_empty_field_conflict_cannot_undo_a_saved_rename(loaded):
+    dock, layer = loaded(server := _Server())
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.commitChanges()
+    assert "extra" in layer.dataProvider().fields().names()
+    copy = QgsProject.instance().addMapLayer(layer.clone())
+    copy.blockSignals(True)
+    assert copy.setReadOnly(False)
+    assert copy.startEditing()
+    copy.blockSignals(False)
+    _rename(copy, 2, "D")
+    assert copy.commitChanges()
+    assert _in_file(layer)[2][1]["name"] == "D"
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+        assert _in_file(layer)[2][1]["name"] == "D"
+        assert not server.writes
+    assert "Do not save either layer" in _shown(dock)
+    assert not dock.sync_button.isEnabled()
+    assert dock.has_unsynced_edits(layer)
+    assert _in_file(layer)[2][1]["name"] == "D"
+
+
+def _no_space(*args, **kwargs):
+    raise OSError("No space left on device")
+
+
+def _no_storage(monkeypatch):
+    from osgeo import gdal
+
+    monkeypatch.setattr(shutil, "copyfile", _no_space)
+    monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+
+
+@pytest.mark.parametrize("copy_first", [False, True])
+def test_a_failed_split_stays_blocked_after_both_writers_close(
+    loaded, monkeypatch, copy_first
+):
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    with monkeypatch.context() as patch:
+        _no_storage(patch)
+        QgsProject.instance().addMapLayer(copy)
+        for writer in [copy, layer] if copy_first else [layer, copy]:
+            assert writer.commitChanges()
+    saved = _in_file(layer)
+    QgsProject.instance().removeMapLayer(copy.id())
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert _in_file(layer) == saved
+    assert not layer.startEditing()
+
+
+def test_a_conflict_at_delete_confirmation_stops_the_send(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    assert layer.deleteFeature(_fid(layer, 1))
+    _no_storage(monkeypatch)
+
+    def confirm(*args):
+        QgsProject.instance().addMapLayer(copy)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    dock.sync_active_layer()
+    settle(dock)
+    assert "Do not save either layer" in _shown(dock)
+    assert not server.writes
+
+
+def test_a_reply_cannot_store_new_ids_after_a_split_fails(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _add(layer)
+    _add(layer, "another")
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: hold the first POST in flight
+        saved = _in_file(layer)
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+    finally:
+        server.gate.set()
+    settle(dock)
+    assert _in_file(layer) == saved
+    assert not layer.startEditing()
+    assert [method for method, *_ in server.writes] == ["POST"]
+
+
+def test_a_named_view_follows_the_owner_into_memory(loaded, monkeypatch):
+    _, layer = loaded(_Server())
+    view = QgsVectorLayer(_spelled(layer.source(), "sublayer"), "View", "ogr")
+    assert QgsProject.instance().addMapLayer(view).isValid()
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    monkeypatch.setattr(shutil, "copyfile", _no_space)
+    QgsProject.instance().addMapLayer(copy)
+    assert layer.source().startswith("/vsimem/")
+    assert view.isValid() and view.readOnly()
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    assert view.getFeature(_fid(view, 1))["name"] == "B"
+
+
+@pytest.mark.parametrize("disk_back", [False, True])
+def test_a_second_duplicate_can_split_from_a_memory_owner(
+    loaded, monkeypatch, disk_back
+):
+    _, layer = loaded(_Server())
+    first = layer.clone()
+    assert first.startEditing()
+    _rename(first, 2, "D")
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", _no_space)
+        QgsProject.instance().addMapLayer(first)
+    assert layer.source().startswith("/vsimem/")
+    second = layer.clone()
+    assert second.startEditing()
+    _rename(second, 2, "E")
+    with monkeypatch.context() as patch:
+        if not disk_back:
+            patch.setattr(geolens_dock.tempfile, "TemporaryDirectory", _no_space)
+        QgsProject.instance().addMapLayer(second)
+    assert layer.source().startswith("/vsimem/") != disk_back
+    assert len({layer.source(), first.source(), second.source()}) == 3
+    _rename(layer, 1, "B")
+    for writer in (first, second, layer):
+        assert writer.commitChanges()
+    assert geolens_dock._saved_features(layer)[0][1][1]["name"] == "B"
+    assert geolens_dock._saved_features(first)[0][2][1]["name"] == "D"
+    assert geolens_dock._saved_features(second)[0][2][1]["name"] == "E"
 
 
 def test_a_copy_already_read_only_stays_that_way(loaded):

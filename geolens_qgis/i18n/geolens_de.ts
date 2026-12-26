@@ -604,8 +604,8 @@
         <translation>GeoLens-Verbindung</translation>
     </message>
     <message>
-        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Export your edits to separate files before closing QGIS.</source>
-        <translation>GeoLens konnte {layer} nicht vom Original trennen. Speichern Sie keinen der beiden Layer. Exportieren Sie Ihre Änderungen vor dem Schließen von QGIS in separate Dateien.</translation>
+        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Synchronization is disabled. Export your edits to separate files and verify the field values and feature IDs in each export before closing QGIS.</source>
+        <translation>GeoLens konnte {layer} nicht vom Original trennen. Speichern Sie keinen der beiden Layer. Die Synchronisierung ist deaktiviert. Exportieren Sie Ihre Änderungen in separate Dateien und prüfen Sie vor dem Schließen von QGIS in jeder Datei die Feldwerte und Objekt-IDs.</translation>
     </message>
     <message>
         <source>GeoLens couldn't confirm that the dataset is still the one this layer was loaded from, so new features weren't sent. Try again, or load the dataset again with Add features.</source>

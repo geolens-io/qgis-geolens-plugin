@@ -604,8 +604,8 @@
         <translation>GeoLens 连接</translation>
     </message>
     <message>
-        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Export your edits to separate files before closing QGIS.</source>
-        <translation>GeoLens 无法将 {layer} 与原图层分离。请勿保存这两个图层。关闭 QGIS 前，请将修改分别导出到不同的文件。</translation>
+        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Synchronization is disabled. Export your edits to separate files and verify the field values and feature IDs in each export before closing QGIS.</source>
+        <translation>GeoLens 无法将 {layer} 与原图层分离。请勿保存这两个图层。同步已停用。请将修改分别导出到不同的文件，并在关闭 QGIS 前核对每个文件中的字段值和要素 ID。</translation>
     </message>
     <message>
         <source>GeoLens couldn't confirm that the dataset is still the one this layer was loaded from, so new features weren't sent. Try again, or load the dataset again with Add features.</source>
