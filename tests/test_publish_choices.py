@@ -56,6 +56,7 @@ from geolens_qgis.connections import (  # noqa: E402
 )
 from geolens_qgis.dialogs import publish_dialog as publish_module  # noqa: E402
 from geolens_qgis.publish import analyze, identity  # noqa: E402
+from geolens_qgis.publish import run as publish_run  # noqa: E402
 
 UNSHARED = "confidential"
 
@@ -1041,10 +1042,18 @@ def test_a_default_tick_is_not_the_users_choice(make_dialog):
 OTHER_GROUP = "9b2f6a10-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
 
 
-def as_new_dialog(make_dialog, now, level, groups=(), names=("parks",), map_level=None):
+def as_new_dialog(
+    make_dialog,
+    now,
+    level,
+    groups=(),
+    names=("parks",),
+    map_level=None,
+    make_layer=point_layer,
+):
     """A dialog, analyzed at `level`, whose published layers are open to `now`
     (visibility, group ids)."""
-    layers = [point_layer(name) for name in names]
+    layers = [make_layer(name) for name in names]
     document = capabilities(scope="full")
     document["me"]["groups"].append({"id": OTHER_GROUP, "name": "Rangers"})
     server = RecordingServer(
@@ -1823,6 +1832,8 @@ def test_a_refused_layer_is_published_as_a_new_dataset_by_its_fix(
         server.rasters.add("parks-key")
     else:
         server.hidden.add("parks-key")
+        entry = identity.layer_entry(parks, SERVER)
+        identity.record_layer(parks, SERVER, {**entry, "visibility": "internal"})
     dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
     run_analyze(dialog)
     assert not dialog.publish_allowed()
@@ -2319,6 +2330,198 @@ def test_an_unfinished_publish_as_new_goes_on_with_the_same_new_items(
     assert not last.as_new_box.isChecked()
     run_analyze(last)
     assert server.manifests[-1]["maps"][0]["key"] == done
+
+
+def stop_publish(dialog, server, jobs, monkeypatch, end="cancelled"):
+    """Publish and end it by `end` while GeoLens still writes `jobs`, how many
+    of the last layers' data."""
+    done = len(dialog.jobs.runs)
+    if end == "waiting stopped":
+        monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0.5)
+    first = len(server.uploads) + 1
+    count = len(dialog.layers)
+    ids = [f"job-{n}" for n in range(first, first + count)]
+    if end == "job failed":
+        server.job_status.update({job: "failed" for job in ids[count - jobs :]})
+    else:
+        server.stuck.update(ids[count - jobs :])
+    assert dialog.publish_allowed(), codes(dialog)
+    dialog.publish()
+    if end == "cancelled":
+        wait_for(
+            lambda: len(dialog.jobs.runs) > done
+            and len([j for j in dialog.jobs.runs[0].jobs.values() if j.ended])
+            == count - jobs
+            and dialog.jobs.runs[0].jobs
+        )
+        dialog.cancel_running()
+    settle(dialog)
+    monkeypatch.undo()
+    server.stuck.clear()
+    server.job_status.clear()
+
+
+def go_on(dialog, level, answer):
+    """Publish again at `level` and return what the dialog asked about copies."""
+    asked = []
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.wider_prompt = lambda copies: asked.append(copies) or answer
+    if dialog.sharing().level != level:
+        choose_level(dialog, level)
+    run_analyze(dialog)
+    publish(dialog)
+    return asked
+
+
+@pytest.mark.parametrize("level", ["internal", "public"])
+@pytest.mark.parametrize("how", ["question", "box"])
+@pytest.mark.parametrize(
+    "end, then",
+    [
+        ("cancelled", "same dialog"),
+        ("cancelled", "opened again"),
+        ("cancelled", "QGIS restarted"),
+        ("waiting stopped", "same dialog"),
+        ("waiting stopped", "opened again"),
+    ],
+)
+def test_an_unfinished_copy_is_never_opened_to_more_people_unasked(
+    make_dialog, monkeypatch, tmp_path, end, then, how, level
+):
+    dialog, server, (parks,) = as_new_dialog(
+        make_dialog,
+        ("private", []),
+        level,
+        make_layer=lambda name: QgsProject.instance().addMapLayer(
+            geojson_layer(tmp_path, name)
+        ),
+    )
+    dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+    dialog.wider_prompt = lambda copies: publish_module.KEEP
+    if how == "box":
+        dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    stop_publish(dialog, server, 1, monkeypatch, end)
+    (sent,) = applies(server)[0]["datasets"]
+    assert sent["key"] != "parks-key" and sent["visibility"] == "private"
+    layer_id = parks.id()
+    project = QgsProject.instance()
+    if then != "same dialog":
+        dialog.done(0)
+    if then == "QGIS restarted":
+        path = str(tmp_path / "town.qgz")
+        assert project.write(path)
+        project.clear()
+        assert project.read(path)
+    if then != "same dialog":
+        dialog, _ = make_dialog(server)
+    before = len(applies(server))
+    asked = go_on(dialog, level, publish_module.KEEP)
+    assert asked == [[("parks", NOW["private"], NOW[level])]]
+    (again,) = applies(server)[before]["datasets"]
+    assert again["key"] == sent["key"] and again["visibility"] == "private"
+    # Done: the project names the copy, which is an item like any other now.
+    entry = identity.layer_entry(project.mapLayer(layer_id), SERVER)
+    assert entry["manifest_key"] == sent["key"] and "unfinished" not in entry
+
+
+@pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
+@pytest.mark.parametrize("then", ["same dialog", "opened again"])
+@pytest.mark.parametrize("end", ["cancelled", "job failed"])
+def test_copies_made_before_a_publish_stopped_are_asked_about_too(
+    make_dialog, monkeypatch, end, then, answer
+):
+    """Of two copies one was made; with a failed job the map was as well."""
+    dialog, server, layers = as_new_dialog(
+        make_dialog,
+        ("private", []),
+        "public",
+        names=("parks", "lakes"),
+        map_level="internal",
+    )
+    dialog.wider_prompt = lambda copies: publish_module.KEEP
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    stop_publish(dialog, server, 1, monkeypatch, end)
+    entries = [identity.layer_entry(layer, SERVER) for layer in layers]
+    made = [not entry["manifest_key"].endswith("s-key") for entry in entries]
+    assert sorted(made) == [False, True]
+    map_entry = identity.map_entry(QgsProject.instance(), SERVER)
+    assert (map_entry["manifest_key"] != "map-key") == (end == "job failed")
+    if then == "opened again":
+        dialog.done(0)
+        dialog, _ = make_dialog(server)
+    before = len(applies(server))
+    (asked,) = go_on(dialog, "public", answer)
+    assert sorted(asked) == [
+        ("Map: Town", NOW["internal"], NOW["public"]),
+        ("lakes", NOW["private"], NOW["public"]),
+        ("parks", NOW["private"], NOW["public"]),
+    ]
+    wide = answer == publish_module.WIDEN
+    for entry in applies(server)[before]["datasets"]:
+        assert entry.get("visibility", "private") == ("public" if wide else "private")
+    for manifest in applies(server)[before:]:
+        for entry in manifest.get("maps") or ():
+            level = entry.get("visibility", "internal")
+            assert level == ("public" if wide else "internal")
+    # Finished: a wider level chosen from here on is an ordinary update.
+    dialog.done(0)
+    last, _ = make_dialog(server)
+    assert go_on(last, "public", publish_module.CANCEL) == []
+
+
+def test_an_unfinished_copy_deleted_in_geolens_is_asked_about_before_it_is_made_again(
+    make_dialog, monkeypatch
+):
+    dialog, server, layers = as_new_dialog(
+        make_dialog, ("private", []), "public", names=("parks", "lakes")
+    )
+    dialog.wider_prompt = lambda copies: publish_module.KEEP
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    stop_publish(dialog, server, 1, monkeypatch)
+    entries = [identity.layer_entry(layer, SERVER) for layer in layers]
+    (made,) = [entry for entry in entries if entry.get("unfinished")]
+    del server.details[made["dataset_id"]]
+    dialog.done(0)
+    again, _ = make_dialog(server)
+    before = len(applies(server))
+    (asked,) = go_on(again, "public", publish_module.KEEP)
+    assert {"parks", "lakes"} <= {item[0] for item in asked}
+    sent = applies(server)[before]["datasets"]
+    assert [entry["visibility"] for entry in sent] == ["private", "private"]
+
+
+def test_a_dataset_still_held_for_review_leaves_the_publish_unfinished():
+    outcome = publish_run.Outcome(applied=True)
+    outcome.datasets = [
+        publish_run.DatasetOutcome("a", "A", "create", publish_run.HELD)
+    ]
+    assert not outcome.finished
+    outcome.datasets[0].dataset_id = "id-a"
+    assert outcome.finished
+
+
+def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
+    make_dialog, monkeypatch
+):
+    dialog, server, (parks, copy) = as_new_dialog(
+        make_dialog, ("private", []), "internal", names=("parks", "copy")
+    )
+    identity.record_layer(copy, SERVER, identity.layer_entry(parks, SERVER))
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    first = []
+    dialog.wider_prompt = lambda copies: first.append(copies) or publish_module.KEEP
+    run_analyze(dialog)
+    stop_publish(dialog, server, 2, monkeypatch)
+    keys = {entry["key"] for entry in applies(server)[0]["datasets"]}
+    dialog.done(0)
+    again, _ = make_dialog(server)
+    before = len(applies(server))
+    asked = go_on(again, "internal", publish_module.KEEP)
+    assert len(first[0]) == 1 and asked == first
+    assert {entry["key"] for entry in applies(server)[before]["datasets"]} == keys
 
 
 def test_cancelling_analyze_keeps_publish_as_new(make_dialog):

@@ -1134,13 +1134,16 @@ def test_publish_as_new_without_a_map_yet_still_makes_a_new_map_next_time(
     monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0.3)
     parks, server, _ = overwrite_setup(make_dialog, publish_module.AS_NEW, ["job-2"])
     (dataset,) = applies(server)[0]["datasets"]
-    assert identity.layer_entry(parks, SERVER)["manifest_key"] == dataset["key"]
+    assert dataset["key"] != "parks-key"
+    # The new dataset isn't known to be there, so the project names the old one.
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
     before = len(applies(server))
     again, _ = make_dialog(server)
     again.overwrite_prompt = lambda info: publish_module.CONTINUE
     run_analyze(again)
     publish(again)
     assert applies(server)[before]["maps"][0]["key"] != "map-key"
+    assert applies(server)[before]["datasets"][0]["key"] == dataset["key"]
 
 
 def test_the_result_card_shows_server_text_as_plain_text(qgis_app):

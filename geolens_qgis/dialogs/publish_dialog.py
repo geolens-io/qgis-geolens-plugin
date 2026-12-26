@@ -400,7 +400,8 @@ def copies_changed_text(originals: bool) -> str:
 
 @dataclass(frozen=True)
 class Original:
-    """An item this project published that the next publish makes a copy of."""
+    """An item this project published that the next publish makes a copy of,
+    or with `made` such a copy itself, from a publish that didn't finish."""
 
     # The layer it came from, "" for the map.
     item: str
@@ -410,6 +411,7 @@ class Original:
     state: tuple | None
     # Whether GeoLens showed the item; else `state` is what the project last knew.
     seen: bool
+    made: bool = False
 
 
 def copies_check(client, originals, sent: dict, agreed: dict, text: str):
@@ -2229,14 +2231,17 @@ class PublishDialog(QDialog):
             self._analyzed_hidden_fields = hidden_found
         originals = {original.item: original for original in self._originals(saved)}
         agreed = publish["agreed"] if publish else {}
-        copies_sent = {
-            item: (
-                shown
-                if item in agreed
-                else copy_sharing(original.state, shown, frozenset(group_names))
-            )
-            for item, original in originals.items()
-        }
+        copies_sent = {}
+        for item, original in originals.items():
+            if item in agreed:
+                copies_sent[item] = shown
+            elif original.made and original.seen:
+                # Sent without sharing, a copy that is there keeps what it has.
+                copies_sent[item] = Sharing()
+            else:
+                copies_sent[item] = copy_sharing(
+                    original.state, shown, frozenset(group_names)
+                )
         kept_copies = {i for i, sent in copies_sent.items() if sent is not shown}
         if publish is not None:
             self._kept_copies |= kept_copies
@@ -2717,7 +2722,13 @@ class PublishDialog(QDialog):
     def _originals(self, saved) -> list[Original]:
         """The published items this publish makes new copies of, hidden layers
         first and the map last. One that GeoLens creates again after it was
-        deleted has no original."""
+        deleted has no original. A copy made by a publish that didn't finish
+        is listed itself while this one would open it to more people."""
+        shown_sharing = self.sharing()
+
+        def wider_copy(entry, state) -> bool:
+            return bool(entry.get("unfinished") and opens_wider(state, shown_sharing))
+
         visible = self._tree_visibility()
         hidden, items = [], []
         for layer in self._included():
@@ -2725,10 +2736,16 @@ class PublishDialog(QDialog):
             dataset_id = self._analyzed_copies.get(layer.id())
             if self._publishes_as_new(layer.id(), entry, saved):
                 dataset_id = dataset_id or self._analyzed_updates.get(layer.id())
+            groups = (entry.get("sent") or {}).get("groups")
+            known = last_known(entry.get("visibility"), groups)
+            made = not dataset_id and wider_copy(
+                entry, self._dataset_states.get(entry.get("dataset_id")) or known
+            )
+            if made:
+                dataset_id = entry["dataset_id"]
             if not dataset_id:
                 continue
             state = self._dataset_states.get(dataset_id)
-            groups = (entry.get("sent") or {}).get("groups")
             shown = visible.get(layer.id(), True)
             (items if shown else hidden).append(
                 Original(
@@ -2739,21 +2756,30 @@ class PublishDialog(QDialog):
                         if shown
                         else tr("{layer} (hidden)").format(layer=layer.name())
                     ),
-                    state=state or last_known(entry.get("visibility"), groups),
+                    state=state or known,
                     seen=state is not None,
+                    made=made,
                 )
             )
         entry = identity.map_entry(self.project, saved.url)
-        if self.mode == "map" and entry.get("map_id") and not self._linked_map(saved):
+        state = self._map_state or last_known(
+            entry.get("visibility"), entry.get("groups")
+        )
+        made = bool(self._linked_map(saved)) and wider_copy(entry, state)
+        if (
+            self.mode == "map"
+            and entry.get("map_id")
+            and (made or not self._linked_map(saved))
+        ):
             name = self._map_name or self._analyzed_name or tr("Map")
             items.append(
                 Original(
                     item="",
                     id=entry["map_id"],
                     label=tr("Map: {name}").format(name=name),
-                    state=self._map_state
-                    or last_known(entry.get("visibility"), entry.get("groups")),
+                    state=state,
                     seen=self._map_state is not None,
+                    made=made,
                 )
             )
         return hidden + items
@@ -2899,7 +2925,7 @@ class PublishDialog(QDialog):
         self._before_as_new = None
         # Before the first request: whether this publish ends with an error, a
         # cancel or QGIS itself, the next one goes on with the same new items.
-        self._remember_as_new(saved)
+        self._remember_as_new(saved, record.layer_ids)
         connection = self.connection
         task = publish_run.PublishTask(
             publish_run.PublishRun(
@@ -3457,8 +3483,9 @@ class PublishDialog(QDialog):
         items = {layer.id() for layer in self.layers}
         return items | {""} if self.mode == "map" else items
 
-    def _remember_as_new(self, saved):
-        """Note in the project which items this publish makes new ones of."""
+    def _remember_as_new(self, saved, sent):
+        """Note in the project which items this publish makes new ones of.
+        `sent` holds the ids of the layers whose data it sends by key."""
         mine = self._items()
         items = {
             item: key
@@ -3470,8 +3497,14 @@ class PublishDialog(QDialog):
             layer.id(): identity.layer_entry(layer, saved.url) for layer in self.layers
         }
         entries[""] = identity.map_entry(self.project, saved.url)
-        for item in mine:
-            if item in fresh and self._publishes_as_new(item, entries[item], saved):
+        for item in mine & fresh.keys():
+            # A layer copied in QGIS names its original's dataset and gets its own.
+            copied = (
+                sent.get(fresh[item]) == item
+                and entries[item].get("dataset_id")
+                and entries[item].get("manifest_key") != fresh[item]
+            )
+            if copied or self._publishes_as_new(item, entries[item], saved):
                 items[item] = fresh[item]
         identity.remember_new_items(self.project, saved.url, items)
 

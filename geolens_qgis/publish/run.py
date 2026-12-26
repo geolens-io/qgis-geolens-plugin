@@ -169,6 +169,19 @@ class Outcome:
         )
 
     @property
+    def finished(self) -> bool:
+        """Whether all of it is in GeoLens, so nothing is left to publish again."""
+        return (
+            self.applied
+            and not self.cancelled
+            and (self.map is None or self.map_written)
+            and all(
+                d.dataset_id if d.state == HELD else d.state not in (FAILED, PENDING)
+                for d in self.datasets
+            )
+        )
+
+    @property
     def took_something(self) -> bool:
         """Whether GeoLens took the map or a dataset instead of refusing all."""
         return self.applied and (
@@ -182,7 +195,10 @@ class Record:
 
     It holds no dialog, so it can write after the dialog has closed. Keys are
     written only for what an accepted apply took: a dataset entry the server
-    didn't refuse, and the map once it was written.
+    didn't refuse, and the map once it was written. A new copy of a published
+    dataset has to be there too: until then the project names the original,
+    which says who may open the copy. Copies of a publish that didn't finish
+    are marked `unfinished`, so the next one asks before it opens them wider.
     """
 
     project: Any
@@ -220,6 +236,12 @@ class Record:
     def _layer(self, layer_id):
         return self.project.mapLayer(layer_id) if layer_id else None
 
+    @staticmethod
+    def _unfinished(outcome, before, copied) -> dict[str, bool]:
+        if not outcome.finished and (copied or before.get("unfinished")):
+            return {"unfinished": True}
+        return {}
+
     def write(self, outcome: "Outcome") -> None:
         try:
             self.project.cleared.disconnect(self._cleared)
@@ -250,10 +272,16 @@ class Record:
                 continue
             before = identity.layer_entry(layer, url)
             same = before.get("manifest_key") == dataset.key
+            copied = bool(
+                before.get("dataset_id") and not same and not before.get("reference")
+            )
+            if copied and (dataset.state == PENDING or not dataset.dataset_id):
+                continue
             identity.record_layer(
                 layer,
                 url,
                 {
+                    **self._unfinished(outcome, before, copied),
                     "manifest_key": dataset.key,
                     "dataset_id": dataset.dataset_id
                     or (before.get("dataset_id") if same else None),
@@ -285,11 +313,13 @@ class Record:
         links = result.get("links") if isinstance(result.get("links"), dict) else {}
         before = identity.map_entry(self.project, url)
         same = before.get("manifest_key") == self.map_key
+        copied = bool(before.get("map_id") and not same)
         # Share and embed links come back once, from the publish that made them.
         identity.record_map(
             self.project,
             url,
             {
+                **self._unfinished(outcome, before, copied),
                 "manifest_key": self.map_key,
                 "map_id": str(result.get("map_id")),
                 "name": self.map_name,
