@@ -97,6 +97,8 @@ class FakeServer:
         self.prior = prior
         self.apply_status = apply_status
         self.on_upload = None
+        # Dataset details by id; any other dataset answers 404.
+        self.details = {}
         self.cancel_error = None
         self.on_cancel = None
         self.aborted = False
@@ -120,6 +122,9 @@ class FakeServer:
             return BytesIO(json.dumps(body).encode())
         if path == f"/api/maps/{MAP_ID}" and self.prior is not None:
             return BytesIO(json.dumps(self.prior).encode())
+        if path.startswith("/api/datasets/") and path.split("/")[3] in self.details:
+            body = self.details[path.split("/")[3]]
+            return BytesIO(json.dumps(body).encode())
         if path == "/api/ingest/upload":
             # The body is sent from disk, never as bytes in memory.
             assert not isinstance(request.data, (bytes, bytearray))
@@ -188,6 +193,8 @@ def make_dialog(real_qgis, qgis_iface, qgis_app):
     def make(server=None, mode="map", layers=None, jobs=None):
         server = server or FakeServer()
         dialog = PublishDialog(qgis_iface, mode, layers, opener=server, jobs=jobs)
+        # The real question would wait for an answer; a test gives its own.
+        dialog.wider_prompt = lambda copies: publish_module.CANCEL
         dialogs.append(dialog)
         dialog.show()
         settle(dialog)
@@ -344,6 +351,19 @@ def test_a_duplicated_layer_gets_a_fresh_key(make_dialog):
     assert "parks-key" in keys
 
 
+def test_a_copy_moved_first_cannot_reclaim_a_key_after_an_interrupted_fix(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    copy = parks.clone()
+    fresh = {parks.id(): "retry-key"}
+    keys, copies = identity.assign_keys(
+        [copy, parks], SERVER, fresh, unlinked={parks.id()}
+    )
+    assert keys[parks.id()] == "retry-key"
+    assert keys[copy.id()] not in {"parks-key", "retry-key"}
+    assert copies == {copy.id()}
+
+
 def test_first_publish_has_no_sharing_level_and_publish_waits_for_one(make_dialog):
     parks = point_layer("parks")
     published(parks, "parks-key")
@@ -385,6 +405,118 @@ def test_republish_sends_sharing_only_when_changed(make_dialog):
     sent = server.manifests[-1]["maps"][0]
     assert sent["visibility"] == "private"
     assert sent["groups"] == []
+
+
+@pytest.mark.parametrize("mode", ["layer", "map"])
+@pytest.mark.parametrize("narrowed", [True, False])
+def test_unfinished_copy_rechecks_consent_after_upload(make_dialog, mode, narrowed):
+    parks = point_layer("parks")
+    entry = {"manifest_key": "copy-key", "visibility": "private", "unfinished": True}
+    target = {"id": MAP_ID, "visibility": "private", "groups": []}
+    server = FakeServer()
+    if mode == "map":
+        identity.record_map(QgsProject.instance(), SERVER, {**entry, "map_id": MAP_ID})
+        server.prior = target
+    else:
+        identity.record_layer(parks, SERVER, {**entry, "dataset_id": MAP_ID})
+        server.details[MAP_ID] = target
+    dialog, _ = make_dialog(server, mode=mode, layers=[parks])
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("internal"))
+    target["visibility"] = "internal"
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+    def narrow():
+        target["visibility"] = "private"
+
+    if narrowed:
+        server.on_upload = narrow
+    dialog.publish()
+    settle(dialog)
+    applied = [m for m in server.manifests if not m["dry_run"]]
+    if narrowed:
+        assert target["visibility"] == "private"
+        assert not applied
+        assert "Who can open the original items changed" in dialog.messages[0].message
+    else:
+        (sent,) = applied[0]["maps" if mode == "map" else "datasets"]
+        assert sent["key"] == "copy-key"
+        assert "visibility" not in sent and "groups" not in sent
+
+
+@pytest.mark.parametrize(
+    "mode, change",
+    [
+        (mode, change)
+        for mode in ("layer", "map")
+        for change in ("level", "grant", "reopened", "explicit")
+    ]
+    + [("layer", "groups only"), ("layer", "visibility only")],
+)
+def test_unfinished_copy_checks_the_refreshed_entry(
+    make_dialog, monkeypatch, mode, change
+):
+    parks = point_layer("parks")
+    entry = {"manifest_key": "copy-key", "visibility": "private", "unfinished": True}
+    target = {"id": MAP_ID, "visibility": "private", "groups": []}
+    server = FakeServer()
+    if mode == "map":
+        parks.setCustomProperty("geolens/dataset_id", "parks-id")
+        parks.setCustomProperty("geolens/server", SERVER)
+        identity.record_map(QgsProject.instance(), SERVER, {**entry, "map_id": MAP_ID})
+        server.prior = target
+    else:
+        if change == "groups only":
+            entry["sent"] = {"groups": []}
+        elif change == "visibility only":
+            entry["sent"] = {"visibility": "private"}
+        identity.record_layer(parks, SERVER, {**entry, "dataset_id": MAP_ID})
+        server.details[MAP_ID] = target
+    dialog, _ = make_dialog(server, mode=mode, layers=[parks])
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    assert dialog.sharing().level == "private"
+    dialog.summary_edit.setPlainText("New description")
+    if change == "reopened":
+        target["visibility"] = "internal"
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+    refresh = publish_module.sharing_refresh
+    refreshed = []
+
+    def change_during_publish(*args, **kwargs):
+        decide = refresh(*args, **kwargs)
+
+        def update(manifest, **options):
+            target["visibility"] = "internal" if change == "explicit" else "private"
+            rows = decide(manifest, **options)
+            (outgoing,) = manifest["maps" if mode == "map" else "datasets"]
+            refreshed.append(
+                {k: outgoing[k] for k in ("visibility", "groups") if k in outgoing}
+            )
+            if change in ("grant", "visibility only"):
+                target.update(visibility="restricted", groups=[{"id": GROUP}])
+            else:
+                target["visibility"] = "internal"
+            return rows
+
+        return update
+
+    monkeypatch.setattr(publish_module, "sharing_refresh", change_during_publish)
+    dialog.publish()
+    settle(dialog)
+    if change.endswith(" only"):
+        assert refreshed == [entry["sent"]]
+    else:
+        assert refreshed
+    applied = [m for m in server.manifests if not m["dry_run"]]
+    if change == "explicit":
+        (sent,) = applied[0]["maps" if mode == "map" else "datasets"]
+        assert sent["visibility"] == "private" and sent["groups"] == []
+    else:
+        assert not applied
+        assert "Who can open the original items changed" in dialog.messages[0].message
 
 
 def test_everyone_is_disabled_for_a_publish_key(make_dialog):
@@ -1188,7 +1320,8 @@ def test_cancelling_a_dry_run_that_never_started_removes_its_export(
 def test_a_published_layer_is_listed_as_an_update(make_dialog):
     parks = point_layer("parks")
     published(parks, "parks-key")
-    dialog, _ = make_dialog()
+    dialog, server = make_dialog()
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
     run_analyze(dialog)
     rows = {
         dialog.content_tree.topLevelItem(i)

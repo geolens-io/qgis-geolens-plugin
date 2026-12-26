@@ -44,10 +44,6 @@
         <translation>&amp;Publicar</translation>
     </message>
     <message>
-        <source>&amp;Retry</source>
-        <translation>&amp;Reintentar</translation>
-    </message>
-    <message>
         <source>&amp;Run fix</source>
         <translation>&amp;Aplicar corrección</translation>
     </message>
@@ -56,8 +52,16 @@
         <translation>&amp;Servidor:</translation>
     </message>
     <message>
+        <source>&amp;Share like the originals</source>
+        <translation>&amp;Compartir como los originales</translation>
+    </message>
+    <message>
         <source>&amp;Tags:</source>
         <translation>&amp;Etiquetas:</translation>
+    </message>
+    <message>
+        <source>&amp;Use default sharing</source>
+        <translation>&amp;Usar los permisos predeterminados</translation>
     </message>
     <message>
         <source>A Publish API key can't make anything public.</source>
@@ -208,6 +212,10 @@
         <translation>Una clave de API guardada por una versión anterior de GeoLens no registra a qué servidor pertenece, así que no se rellena. Vuelva a pegarla para su servidor.</translation>
     </message>
     <message>
+        <source>Analyze found nothing to report.</source>
+        <translation>El análisis no encontró nada que comunicar.</translation>
+    </message>
+    <message>
         <source>Analyze messages</source>
         <translation>Mensajes del análisis</translation>
     </message>
@@ -292,6 +300,14 @@
         <translation>Comprobar una publicación con GeoLens</translation>
     </message>
     <message>
+        <source>Check the connection</source>
+        <translation>Compruebe la conexión</translation>
+    </message>
+    <message>
+        <source>Check the layer in QGIS, then run Analyze and publish again.</source>
+        <translation>Revise la capa en QGIS, ejecute Analizar y publique de nuevo.</translation>
+    </message>
+    <message>
         <source>Check what would be published. The files uploaded for the check are removed afterwards.</source>
         <translation>Compruebe qué se publicaría. Los archivos subidos para la comprobación se eliminan después.</translation>
     </message>
@@ -314,6 +330,10 @@
     <message>
         <source>Click OK again to save the connection without it.</source>
         <translation>Haga clic en Aceptar de nuevo para guardar la conexión sin ella.</translation>
+    </message>
+    <message>
+        <source>Clip, compress or resample the raster, or ask an admin to raise the limit</source>
+        <translation>Recorte, comprima o remuestree el ráster, o pida a un administrador que aumente el límite</translation>
     </message>
     <message>
         <source>Close</source>
@@ -404,12 +424,12 @@
         <translation>No se pudo llegar al servidor. Compruebe la dirección y su conexión.</translation>
     </message>
     <message>
-        <source>Couldn't retry the job for {job}: {error}</source>
-        <translation>No se pudo reintentar el trabajo de {job}: {error}</translation>
-    </message>
-    <message>
         <source>Create a key with the Publish scope in Settings &gt; API keys</source>
         <translation>Cree una clave con el ámbito Publicar en Configuración &gt; Claves de API</translation>
+    </message>
+    <message>
+        <source>Created (QGIS ID → server ID) {ids}.</source>
+        <translation>Creados (ID de QGIS → ID de servidor) {ids}.</translation>
     </message>
     <message>
         <source>Data replaced or sharing updated</source>
@@ -436,6 +456,10 @@
         <translation>Eliminar objetos espaciales de GeoLens</translation>
     </message>
     <message>
+        <source>Deleted (server ID) {ids}.</source>
+        <translation>Eliminados (ID de servidor) {ids}.</translation>
+    </message>
+    <message>
         <source>Documentation</source>
         <translation>Documentación</translation>
     </message>
@@ -454,6 +478,14 @@
     <message>
         <source>Drawing the map thumbnail…</source>
         <translation>Dibujando la miniatura del mapa…</translation>
+    </message>
+    <message>
+        <source>Each layer is published under its own name.</source>
+        <translation>Cada capa se publica con su propio nombre.</translation>
+    </message>
+    <message>
+        <source>Each layer keeps its own</source>
+        <translation>Cada capa conserva el suyo</translation>
     </message>
     <message>
         <source>Edit</source>
@@ -532,12 +564,16 @@
         <translation>El objeto espacial {gid} perdió su geometría, que GeoLens no puede almacenar. Deshaga esa edición o elimine el objeto.</translation>
     </message>
     <message>
+        <source>Fields hidden in QGIS are published with the data, and whoever can open the dataset can read them: {fields}.</source>
+        <translation>Los campos ocultos en QGIS se publican con los datos, y quien pueda abrir el conjunto de datos podrá leerlos: {fields}.</translation>
+    </message>
+    <message>
         <source>Filter by type</source>
         <translation>Filtrar por tipo</translation>
     </message>
     <message>
-        <source>Filter features, simplify, or ask the admin</source>
-        <translation>Filtre entidades, simplifique o pregunte al administrador</translation>
+        <source>Filter or simplify the features, or ask an admin to raise the limit</source>
+        <translation>Filtre o simplifique los objetos, o pida a un administrador que aumente el límite</translation>
     </message>
     <message>
         <source>Filter the layer in GeoLens, or accept</source>
@@ -580,12 +616,36 @@
         <translation>Conexión de GeoLens</translation>
     </message>
     <message>
+        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Synchronization is disabled. Export your edits to separate files and verify the field values and feature IDs in each export before closing QGIS.</source>
+        <translation>GeoLens no pudo separar {layer} del original. No guarde ninguna de las dos capas. La sincronización está desactivada. Exporte sus cambios a archivos separados y compruebe los valores de los campos y los identificadores de las entidades en cada archivo antes de cerrar QGIS.</translation>
+    </message>
+    <message>
         <source>GeoLens couldn't confirm that the dataset is still the one this layer was loaded from, so new features weren't sent. Try again, or load the dataset again with Add features.</source>
         <translation>GeoLens no pudo confirmar que el conjunto de datos siga siendo aquel del que se cargó esta capa, por lo que no se enviaron los objetos nuevos. Inténtelo de nuevo o vuelva a cargar el conjunto de datos con Añadir objetos espaciales.</translation>
     </message>
     <message>
         <source>GeoLens couldn't confirm which version of the dataset was loaded, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>GeoLens no pudo confirmar qué versión del conjunto de datos se cargó, por lo que la sincronización queda desactivada para esta capa. Vuelva a añadirla para editarla.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't finish saving the layer's data.</source>
+        <translation>GeoLens no pudo terminar de guardar los datos de la capa.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't load the layer's features.</source>
+        <translation>GeoLens no pudo cargar los objetos de la capa.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't publish the layer's data.</source>
+        <translation>GeoLens no pudo publicar los datos de la capa.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't read or convert the raster file.</source>
+        <translation>GeoLens no pudo leer o convertir el archivo ráster.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't read the uploaded file.</source>
+        <translation>GeoLens no pudo leer el archivo subido.</translation>
     </message>
     <message>
         <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
@@ -614,6 +674,10 @@
     <message>
         <source>GeoLens didn't say who can open the published items, so Analyze stopped.</source>
         <translation>GeoLens no indicó quién puede abrir los elementos publicados, así que el análisis se detuvo.</translation>
+    </message>
+    <message>
+        <source>GeoLens doesn't list this layer's job any more.</source>
+        <translation>GeoLens ya no muestra el trabajo de esta capa.</translation>
     </message>
     <message>
         <source>GeoLens for QGIS</source>
@@ -684,6 +748,10 @@
         <translation>Información</translation>
     </message>
     <message>
+        <source>It creates a new map: {name}</source>
+        <translation>Crea un mapa nuevo: {name}</translation>
+    </message>
+    <message>
         <source>Item</source>
         <translation>Elemento</translation>
     </message>
@@ -728,6 +796,10 @@
         <translation>Capas para compartir</translation>
     </message>
     <message>
+        <source>Leave what this project published to this server before as it is, and publish new items instead.</source>
+        <translation>Dejar como está lo que este proyecto publicó antes en este servidor y publicar elementos nuevos.</translation>
+    </message>
+    <message>
         <source>Line layer</source>
         <translation>Capa de líneas</translation>
     </message>
@@ -750,6 +822,10 @@
     <message>
         <source>Map: {name}</source>
         <translation>Mapa: {name}</translation>
+    </message>
+    <message>
+        <source>Map: {name}, which will be called "{new_name}"</source>
+        <translation>Mapa: {name}, que se llamará "{new_name}"</translation>
     </message>
     <message>
         <source>Message</source>
@@ -792,6 +868,10 @@
         <translation>Nueva conexión</translation>
     </message>
     <message>
+        <source>New copy</source>
+        <translation>Copia nueva</translation>
+    </message>
+    <message>
         <source>New data</source>
         <translation>Datos nuevos</translation>
     </message>
@@ -810,6 +890,10 @@
     <message>
         <source>No datasets match this filter.</source>
         <translation>Ningún conjunto de datos coincide con este filtro.</translation>
+    </message>
+    <message>
+        <source>No layer comparison available.</source>
+        <translation>No hay una comparación de capas disponible.</translation>
     </message>
     <message>
         <source>No local changes to synchronize.</source>
@@ -872,6 +956,10 @@
         <translation>Solo se publican los objetos espaciales que cumplen el filtro de esta capa.</translation>
     </message>
     <message>
+        <source>Only the last new feature went into the replacement dataset. Earlier server IDs may now refer to different features.</source>
+        <translation>Solo se añadió el último objeto espacial nuevo al conjunto de datos de reemplazo. Los ID de servidor anteriores ahora pueden corresponder a otros objetos espaciales.</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>Abrir</translation>
     </message>
@@ -916,8 +1004,8 @@
         <translation>Organización</translation>
     </message>
     <message>
-        <source>Other items: {count}</source>
-        <translation>Otros elementos: {count}</translation>
+        <source>Original</source>
+        <translation>Original</translation>
     </message>
     <message>
         <source>Overwrite on GeoLens?</source>
@@ -964,12 +1052,24 @@
         <translation>Publicar como &amp;nuevo</translation>
     </message>
     <message>
+        <source>Publish as a new map</source>
+        <translation>Publicar como mapa nuevo</translation>
+    </message>
+    <message>
+        <source>Publish as new</source>
+        <translation>Publicar como nuevo</translation>
+    </message>
+    <message>
         <source>Publish as new keeps those items as they are and publishes new ones instead.</source>
         <translation>Publicar como nuevo deja esos elementos como están y publica otros nuevos en su lugar.</translation>
     </message>
     <message>
         <source>Publish fewer layers, or split into several maps</source>
         <translation>Publique menos capas o divídalas en varios mapas</translation>
+    </message>
+    <message>
+        <source>Publish less data, or ask an admin to raise the limit</source>
+        <translation>Publique menos datos o pida a un administrador que aumente el límite</translation>
     </message>
     <message>
         <source>Publish progress</source>
@@ -982,6 +1082,10 @@
     <message>
         <source>Publish the selected layers to GeoLens</source>
         <translation>Publicar las capas seleccionadas en GeoLens</translation>
+    </message>
+    <message>
+        <source>Publish this layer as a new dataset</source>
+        <translation>Publicar esta capa como conjunto de datos nuevo</translation>
     </message>
     <message>
         <source>Publish this project's layers and a map to GeoLens</source>
@@ -1022,6 +1126,10 @@
     <message>
         <source>QGIS could not create the GeoLens vector tile layer</source>
         <translation>QGIS no pudo crear la capa de teselas vectoriales de GeoLens</translation>
+    </message>
+    <message>
+        <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
+        <translation>QGIS ha dejado de esperar, pero es posible que GeoLens siga escribiendo datos. Consulte los Trabajos de GeoLens antes de volver a publicar.</translation>
     </message>
     <message>
         <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
@@ -1072,6 +1180,10 @@
         <translation>¿Quitar la conexión {name}? La clave de API que use seguirá en la base de datos de autenticación de QGIS.</translation>
     </message>
     <message>
+        <source>Remove the fields from the layer, or accept</source>
+        <translation>Quite los campos de la capa o acéptelo</translation>
+    </message>
+    <message>
         <source>Remove the join, or accept</source>
         <translation>Elimine la unión o acéptelo</translation>
     </message>
@@ -1112,12 +1224,16 @@
         <translation>La retención de filas se puso en pausa para {name} porque los datos nuevos tienen filas más antiguas de lo que conserva la regla sobre {column}. No se eliminó ninguna fila. Para volver a activar la retención, revísela en Estructura → Retención en la página del conjunto de datos y guárdela.</translation>
     </message>
     <message>
-        <source>Run Analyze first.</source>
-        <translation>Primero ejecute Analizar.</translation>
+        <source>Run Analyze again to publish it as a new dataset.</source>
+        <translation>Vuelva a ejecutar el análisis para publicarla como conjunto de datos nuevo.</translation>
     </message>
     <message>
-        <source>Run Analyze to compare.</source>
-        <translation>Ejecute Analizar para comparar.</translation>
+        <source>Run Analyze and publish again.</source>
+        <translation>Ejecute Analizar y publique de nuevo.</translation>
+    </message>
+    <message>
+        <source>Run Analyze first.</source>
+        <translation>Primero ejecute Analizar.</translation>
     </message>
     <message>
         <source>Run Analyze to list what would be published.</source>
@@ -1148,6 +1264,14 @@
         <translation>Guarde o descarte antes las ediciones, o acéptelo</translation>
     </message>
     <message>
+        <source>Save the project to keep track of this publish.</source>
+        <translation>Guarde el proyecto para hacer un seguimiento de esta publicación.</translation>
+    </message>
+    <message>
+        <source>Save the project, so the next publish updates these items.</source>
+        <translation>Guarde el proyecto para que la próxima publicación actualice estos elementos.</translation>
+    </message>
+    <message>
         <source>Saved GeoLens connections</source>
         <translation>Conexiones de GeoLens guardadas</translation>
     </message>
@@ -1174,6 +1298,10 @@
     <message>
         <source>Searching…</source>
         <translation>Buscando…</translation>
+    </message>
+    <message>
+        <source>See Messages.</source>
+        <translation>Consulte Mensajes.</translation>
     </message>
     <message>
         <source>Select an editable feature layer loaded from GeoLens.</source>
@@ -1228,12 +1356,16 @@
         <translation>Opciones de uso compartido</translation>
     </message>
     <message>
+        <source>Share the copies with more people?</source>
+        <translation>¿Compartir las copias con más personas?</translation>
+    </message>
+    <message>
         <source>Share to GeoLens…</source>
         <translation>Compartir en GeoLens…</translation>
     </message>
     <message>
-        <source>Shared to GeoLens</source>
-        <translation>Compartido en GeoLens</translation>
+        <source>Share with &amp;more people</source>
+        <translation>Compartir con &amp;más personas</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>
@@ -1288,6 +1420,10 @@
         <translation>Primero sincronice sus ediciones con GeoLens</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Do not save either layer. Export your edits separately and use Add features to check the server before reapplying any edits.</source>
+        <translation>Se detuvo la sincronización. {changes} No guarde ninguna de las dos capas. Exporte sus cambios por separado y use «Añadir objetos espaciales» para comprobar los datos del servidor antes de volver a aplicar cualquier cambio.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>Se sincronizó {count} cambio con GeoLens.</translation>
     </message>
@@ -1340,8 +1476,16 @@
         <translation>La clave de API del panel no se introdujo para {name}, por lo que GeoLens no la enviará a {target}. Vuelva a pegarla.</translation>
     </message>
     <message>
+        <source>The Sharing level or groups changed after you were asked about the new copies, so nothing was published. Run Analyze again.</source>
+        <translation>El nivel de uso compartido o los grupos cambiaron después de la pregunta sobre las copias nuevas, así que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
+    </message>
+    <message>
         <source>The address of the GeoLens server</source>
         <translation>La dirección del servidor GeoLens</translation>
+    </message>
+    <message>
+        <source>The answer from this address isn't GeoLens's. Check the server URL.</source>
+        <translation>La respuesta de esta dirección no es de GeoLens. Compruebe la URL del servidor.</translation>
     </message>
     <message>
         <source>The authentication configuration saved for {server} is selected again.</source>
@@ -1356,12 +1500,16 @@
         <translation>La configuración ya no está seleccionada.</translation>
     </message>
     <message>
-        <source>The copies would be open to: {who}.</source>
-        <translation>Podrían abrir las copias: {who}.</translation>
+        <source>The dataset this layer was published to no longer exists in GeoLens, so the layer is published as a new dataset.</source>
+        <translation>El conjunto de datos en el que se publicó esta capa ya no existe en GeoLens, así que la capa se publica como conjunto de datos nuevo.</translation>
     </message>
     <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>El conjunto de datos se reemplazó en el servidor mientras se cargaba, por lo que la sincronización queda desactivada para esta capa. Vuelva a añadirlo para editarlo.</translation>
+    </message>
+    <message>
+        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>Se reemplazó el conjunto de datos. Todos los cambios indicados aquí se hicieron antes del reemplazo. Los ID de servidor ahora pueden corresponder a otros objetos espaciales.</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>
@@ -1376,6 +1524,14 @@
         <translation>Los campos unidos desde "{table}" y sus valores se publicarán con esta capa. Si elimina la unión, no se incluirán.</translation>
     </message>
     <message>
+        <source>The file to upload is {size}. The server accepts {limit} at most.</source>
+        <translation>El archivo que se va a subir ocupa {size}. El servidor acepta {limit} como máximo.</translation>
+    </message>
+    <message>
+        <source>The job was cancelled, so this layer's data wasn't published.</source>
+        <translation>El trabajo se canceló, así que no se publicaron los datos de esta capa.</translation>
+    </message>
+    <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>La clave se cifra con la contraseña maestra de QGIS y se guarda con la conexión seleccionada. Sin marcar, se mantiene en memoria solo durante esta sesión.</translation>
     </message>
@@ -1388,6 +1544,14 @@
         <translation>El mapa está en {link}.</translation>
     </message>
     <message>
+        <source>The map or a dataset this publish updates was deleted in GeoLens after Analyze, or who can open it changed, so nothing was published. Run Analyze again.</source>
+        <translation>El mapa o un conjunto de datos que actualiza esta publicación se eliminó en GeoLens después del análisis, o cambió quién puede abrirlo, así que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
+    </message>
+    <message>
+        <source>The map this project was published to no longer exists in GeoLens, so this publish makes a new one.</source>
+        <translation>El mapa en el que se publicó este proyecto ya no existe en GeoLens, así que esta publicación crea uno nuevo.</translation>
+    </message>
+    <message>
         <source>The map's styling is replaced with this project's, including edits made in GeoLens.</source>
         <translation>El estilo del mapa se reemplaza por el de este proyecto, incluidas las ediciones hechas en GeoLens.</translation>
     </message>
@@ -1396,8 +1560,16 @@
         <translation>El máximo de objetos espaciales que descarga Añadir objetos espaciales. Las teselas no están limitadas por esto.</translation>
     </message>
     <message>
+        <source>The new copy is shared like the original ({now}). Publish asks before it shares the copy with more people ({level}).</source>
+        <translation>La copia nueva se comparte como el original ({now}). Publicar pregunta antes de compartirla con más personas ({level}).</translation>
+    </message>
+    <message>
         <source>The new map uses the server default.</source>
         <translation>El mapa nuevo usa el mapa base predeterminado del servidor.</translation>
+    </message>
+    <message>
+        <source>The original's groups are unavailable. By default, only the owner and administrators can open the new copy. Publish asks before sharing it with more people ({level}).</source>
+        <translation>No se conocen los grupos del original. De forma predeterminada, solo el propietario y los administradores pueden abrir la nueva copia. Al publicar, se te preguntará antes de compartirla con más personas ({level}).</translation>
     </message>
     <message>
         <source>The owner and GeoLens administrators can open it.</source>
@@ -1410,6 +1582,10 @@
     <message>
         <source>The project's basemap is hidden. GeoLens always shows a basemap.</source>
         <translation>El mapa base del proyecto está oculto. GeoLens siempre muestra un mapa base.</translation>
+    </message>
+    <message>
+        <source>The publish to {server} ended. See GeoLens Jobs.</source>
+        <translation>La publicación en {server} terminó. Consulte Trabajos de GeoLens.</translation>
     </message>
     <message>
         <source>The publish was cancelled while GeoLens wrote the data, so the map wasn't updated. Publish again once the jobs finish.</source>
@@ -1480,6 +1656,10 @@
         <translation>El servidor envió una respuesta que GeoLens no pudo leer. Puede que ejecute una versión incompatible.</translation>
     </message>
     <message>
+        <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
+        <translation>Las opciones de la pestaña General podrían dar acceso a más personas. Si no se conocen los grupos del original, de forma predeterminada solo el propietario y los administradores pueden abrir la nueva copia.</translation>
+    </message>
+    <message>
         <source>These groups won't see it: {groups}.</source>
         <translation>Estos grupos no lo verán: {groups}.</translation>
     </message>
@@ -1498,6 +1678,10 @@
     <message>
         <source>This GeoTIFF will be skipped because it has sidecar files.</source>
         <translation>Se omitirá este GeoTIFF porque tiene archivos auxiliares.</translation>
+    </message>
+    <message>
+        <source>This dataset was replaced on the GeoLens server after some edits were accepted. Server IDs may now refer to different features. Load the dataset again with Add features and check the changes before reapplying any edits.</source>
+        <translation>Este conjunto de datos se reemplazó en el servidor de GeoLens después de que se aceptaran algunos cambios. Los ID de servidor ahora pueden corresponder a otros objetos espaciales. Vuelva a cargar el conjunto de datos con «Añadir objetos espaciales» y revise los cambios antes de volver a aplicar cualquier edición.</translation>
     </message>
     <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
@@ -1536,8 +1720,20 @@
         <translation>Esta capa está vacía y se omitirá.</translation>
     </message>
     <message>
+        <source>This layer is published as a new dataset. The dataset published before stays in GeoLens.</source>
+        <translation>Esta capa se publica como conjunto de datos nuevo. El conjunto de datos publicado antes permanece en GeoLens.</translation>
+    </message>
+    <message>
         <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
         <translation>Esta capa no está marcada en Incluir en el mapa, así que deja de estar en el mapa. Su conjunto de datos y su uso compartido en GeoLens no cambian.</translation>
+    </message>
+    <message>
+        <source>This layer's dataset is still in GeoLens, but it belongs to someone else now, so nothing replaces it and no copy is made.</source>
+        <translation>El conjunto de datos de esta capa sigue en GeoLens, pero ahora pertenece a otra persona, así que nada lo reemplaza y no se crea ninguna copia.</translation>
+    </message>
+    <message>
+        <source>This layer's dataset was deleted in GeoLens after Analyze.</source>
+        <translation>El conjunto de datos de esta capa se eliminó en GeoLens después del análisis.</translation>
     </message>
     <message>
         <source>This layer's filter isn't published. It was loaded from this GeoLens, so the map shows its whole dataset.</source>
@@ -1552,8 +1748,16 @@
         <translation>Esta publicación crea {count} conjuntos de datos y su cuota permite {quota} más.</translation>
     </message>
     <message>
+        <source>This publish makes a new map. The map published before stays in GeoLens.</source>
+        <translation>Esta publicación crea un mapa nuevo. El mapa publicado antes permanece en GeoLens.</translation>
+    </message>
+    <message>
         <source>This publish replaces or updates items on {server}:</source>
         <translation>Esta publicación reemplaza o actualiza elementos en {server}:</translation>
+    </message>
+    <message>
+        <source>This publishes new items. The ones published before stay in GeoLens.</source>
+        <translation>Se publican elementos nuevos. Los publicados antes permanecen en GeoLens.</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1576,6 +1780,10 @@
         <translation>Vuelva a ejecutar el análisis.</translation>
     </message>
     <message>
+        <source>Two layers were editing the same file. Fields in {layer} may show the wrong values until you save. Save your edits before making more changes. Export this copy before closing QGIS or unloading GeoLens. You cannot synchronize or publish it.</source>
+        <translation>Se estaba editando el mismo archivo en dos capas. Los campos de {layer} pueden mostrar valores incorrectos hasta que guarde los cambios. Guárdelos antes de seguir editando. Exporte esta copia antes de cerrar QGIS o de desactivar GeoLens. No puede sincronizarla ni publicarla.</translation>
+    </message>
+    <message>
         <source>Type</source>
         <translation>Tipo</translation>
     </message>
@@ -1594,6 +1802,10 @@
     <message>
         <source>Update a GeoLens job</source>
         <translation>Actualizar un trabajo de GeoLens</translation>
+    </message>
+    <message>
+        <source>Updated (server ID) {ids}.</source>
+        <translation>Actualizados (ID de servidor) {ids}.</translation>
     </message>
     <message>
         <source>Upgrade GeoLens</source>
@@ -1636,12 +1848,12 @@
         <translation>Qué cambia</translation>
     </message>
     <message>
-        <source>What will be published</source>
-        <translation>Lo que se publicará</translation>
+        <source>What this publish replaces</source>
+        <translation>Lo que reemplaza esta publicación</translation>
     </message>
     <message>
-        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
-        <translation>Quién puede abrir las copias nuevas cambió después de que eligiera Publicar como nuevo, por lo que no se publicó nada. Vuelva a ejecutar el análisis.</translation>
+        <source>What will be published</source>
+        <translation>Lo que se publicará</translation>
     </message>
     <message>
         <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
@@ -1652,8 +1864,12 @@
         <translation>Quién puede abrir los elementos originales cambió o no se pudo leer, por lo que no se creó el mapa nuevo. Los datos copiados permanecen en GeoLens. Vuelva a ejecutar el análisis.</translation>
     </message>
     <message>
-        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
-        <translation>Con Publicar como nuevo, las copias de estos elementos las podrían abrir más personas de las que ahora pueden abrir los elementos:</translation>
+        <source>Who could open the new copies</source>
+        <translation>Quién podría abrir las copias nuevas</translation>
+    </message>
+    <message>
+        <source>With the sharing on the General tab, more people could open these new copies than can open the originals. By default each copy is shared like its original.</source>
+        <translation>Con el uso compartido de la pestaña General, más personas podrían abrir estas copias nuevas que los originales. De forma predeterminada, cada copia se comparte como su original.</translation>
     </message>
     <message>
         <source>You aren't a member of any sharing group on this server.</source>
@@ -1690,6 +1906,10 @@
     <message>
         <source>basemap</source>
         <translation>mapa base</translation>
+    </message>
+    <message>
+        <source>blend mode</source>
+        <translation>modo de fusión</translation>
     </message>
     <message>
         <source>bold</source>
@@ -1812,6 +2032,10 @@
         <translation>no se publicarán las etiquetas basadas en expresiones (GeoLens usa un campo para las etiquetas)</translation>
     </message>
     <message>
+        <source>last known access ({audience})</source>
+        <translation>últimos permisos conocidos ({audience})</translation>
+    </message>
+    <message>
         <source>layer display</source>
         <translation>visualización de la capa</translation>
     </message>
@@ -1856,6 +2080,10 @@
         <translation>no encontrado</translation>
     </message>
     <message>
+        <source>not published</source>
+        <translation>no publicada</translation>
+    </message>
+    <message>
         <source>number format</source>
         <translation>formato numérico</translation>
     </message>
@@ -1866,6 +2094,10 @@
     <message>
         <source>overlap only where needed</source>
         <translation>superposición solo cuando sea necesario</translation>
+    </message>
+    <message>
+        <source>owner and administrators</source>
+        <translation>propietario y administradores</translation>
     </message>
     <message>
         <source>palette</source>
@@ -1902,6 +2134,10 @@
     <message>
         <source>refused</source>
         <translation>rechazado</translation>
+    </message>
+    <message>
+        <source>restricted (groups unavailable)</source>
+        <translation>restringido (grupos no disponibles)</translation>
     </message>
     <message>
         <source>rotation</source>
@@ -1944,6 +2180,10 @@
         <translation>símbolos</translation>
     </message>
     <message>
+        <source>table, not shown on the map</source>
+        <translation>tabla, no se muestra en el mapa</translation>
+    </message>
+    <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>el intervalo de escalas está vacío, por lo que QGIS no muestra etiquetas y no se publicará ninguna</translation>
     </message>
@@ -1958,6 +2198,10 @@
     <message>
         <source>unchanged</source>
         <translation>sin cambios</translation>
+    </message>
+    <message>
+        <source>unknown</source>
+        <translation>desconocido</translation>
     </message>
     <message>
         <source>update</source>
@@ -1982,6 +2226,10 @@
     <message>
         <source>your organization</source>
         <translation>su organización</translation>
+    </message>
+    <message>
+        <source>{copy} uses the same file as {layer}, so it is read-only. Make your edits in {layer}.</source>
+        <translation>{copy} usa el mismo archivo que {layer}, por lo que es de solo lectura. Haga sus cambios en {layer}.</translation>
     </message>
     <message>
         <source>{count} band</source>
@@ -2036,16 +2284,16 @@
         <translation>{datasets} en {server}.</translation>
     </message>
     <message>
-        <source>{job} is queued again. Publish again once it finishes to update the map.</source>
-        <translation>{job} está de nuevo en cola. Vuelva a publicar cuando termine para actualizar el mapa.</translation>
-    </message>
-    <message>
         <source>{kind} labels are not published</source>
         <translation>no se publicarán las etiquetas de tipo {kind}</translation>
     </message>
     <message>
         <source>{layer} (hidden)</source>
         <translation>{layer} (oculta)</translation>
+    </message>
+    <message>
+        <source>{layer} (temporary copy, export before closing)</source>
+        <translation>{layer} (copia temporal, exportar antes de cerrar)</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

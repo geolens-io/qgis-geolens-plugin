@@ -53,8 +53,8 @@ class JobState:
     status: str = "pending"
     progress: float | None = None
     step: str = ""
+    # Why it failed, in the server's words, or "".
     error: str = ""
-    can_retry: bool = False
     held: bool = False
     review_reasons: list[str] = field(default_factory=list)
     # The date column of the row retention rule this job paused, or "".
@@ -75,10 +75,56 @@ class DatasetOutcome:
     page: str | None = None
     job_id: str | None = None
     reason: str = ""
+    # Its job ended without publishing it, and whether a cancel ended it.
+    job_failed: bool = False
+    cancelled: bool = False
     visibility: str | None = None
     groups: list[str] = field(default_factory=list)
     # The date column of the row retention rule its new data paused, or "".
     retention_paused: str = ""
+
+
+def job_reason(job: JobState) -> str:
+    """Why an ended `job` published nothing, as a sentence."""
+    if job.status == "cancelled":
+        return tr("The job was cancelled, so this layer's data wasn't published.")
+    if job.status == "not_found":
+        return tr("GeoLens doesn't list this layer's job any more.")
+    if job.status != "failed":
+        return ""
+    if job.step in ("downloading", "validating"):
+        text = tr("GeoLens couldn't read the uploaded file.")
+    elif job.step == "ogr2ogr":
+        text = tr("GeoLens couldn't load the layer's features.")
+    elif job.step == "cog_convert":
+        text = tr("GeoLens couldn't read or convert the raster file.")
+    elif job.step in ("finalize", "quicklook", "registering", "complete"):
+        text = tr("GeoLens couldn't finish saving the layer's data.")
+    else:
+        text = tr("GeoLens couldn't publish the layer's data.")
+    return f"{text} {job.error}" if job.error else text
+
+
+def failure_fix(cancelled: bool) -> str:
+    """The way on from a job that failed or was cancelled. GeoLens runs no
+    publish job again by itself."""
+    if cancelled:
+        return tr("Run Analyze and publish again.")
+    return tr("Check the layer in QGIS, then run Analyze and publish again.")
+
+
+def read_error(client, entry: dict[str, Any]) -> str:
+    """Why the job of a status `entry` failed, "" for one that didn't or gives
+    no reason."""
+    if entry.get("status") != "failed":
+        return ""
+    try:
+        return client.job_error(str(entry.get("id") or ""))
+    except Exception as error:  # broad: the step alone still says something
+        QgsMessageLog.logMessage(
+            f"Couldn't read why a job failed: {error}", LOG_TAG, Qgis.MessageLevel.Info
+        )
+        return ""
 
 
 def paused_column(entry: dict[str, Any]) -> str:
@@ -122,6 +168,26 @@ class Outcome:
             self.map and self.map.get("action") != "error" and self.map.get("map_id")
         )
 
+    @property
+    def finished(self) -> bool:
+        """Whether all of it is in GeoLens, so nothing is left to publish again."""
+        return (
+            self.applied
+            and not self.cancelled
+            and (self.map is None or self.map_written)
+            and all(
+                d.dataset_id if d.state == HELD else d.state not in (FAILED, PENDING)
+                for d in self.datasets
+            )
+        )
+
+    @property
+    def took_something(self) -> bool:
+        """Whether GeoLens took the map or a dataset instead of refusing all."""
+        return self.applied and (
+            self.map_written or any(d.state != FAILED for d in self.datasets)
+        )
+
 
 @dataclass
 class Record:
@@ -129,7 +195,10 @@ class Record:
 
     It holds no dialog, so it can write after the dialog has closed. Keys are
     written only for what an accepted apply took: a dataset entry the server
-    didn't refuse, and the map once it was written.
+    didn't refuse, and the map once it was written. A new copy of a published
+    dataset has to be there too: until then the project names the original,
+    which says who may open the copy. Copies of a publish that didn't finish
+    are marked `unfinished`, so the next one asks before it opens them wider.
     """
 
     project: Any
@@ -146,9 +215,10 @@ class Record:
     manifest: dict[str, Any] = field(default_factory=dict)
     sharing_level: str | None = None
     sharing_groups: list[str] = field(default_factory=list)
-    # A publish as new: the project stops naming the earlier map even when the
-    # new one isn't written yet, so the next publish can't replace the old map.
-    as_new: bool = False
+    # What the dialog held, to show again the next time: a map's, or {} for a
+    # publish of layers, and each layer's by manifest key.
+    details: dict[str, Any] = field(default_factory=dict)
+    layer_details: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The server basemap the project's basemap matched, "" for none; None
     # keeps what the last publish recorded, as does a publish whose basemap
     # GeoLens kept.
@@ -165,6 +235,12 @@ class Record:
 
     def _layer(self, layer_id):
         return self.project.mapLayer(layer_id) if layer_id else None
+
+    @staticmethod
+    def _unfinished(outcome, before, copied) -> dict[str, bool]:
+        if not outcome.finished and (copied or before.get("unfinished")):
+            return {"unfinished": True}
+        return {}
 
     def write(self, outcome: "Outcome") -> None:
         try:
@@ -196,10 +272,16 @@ class Record:
                 continue
             before = identity.layer_entry(layer, url)
             same = before.get("manifest_key") == dataset.key
+            copied = bool(
+                before.get("dataset_id") and not same and not before.get("reference")
+            )
+            if copied and (dataset.state == PENDING or not dataset.dataset_id):
+                continue
             identity.record_layer(
                 layer,
                 url,
                 {
+                    **self._unfinished(outcome, before, copied),
                     "manifest_key": dataset.key,
                     "dataset_id": dataset.dataset_id
                     or (before.get("dataset_id") if same else None),
@@ -208,14 +290,25 @@ class Record:
                     # repeats an unchanged entry exactly, so GeoLens skips it.
                     "sent": sent.get(dataset.key, {}),
                     "visibility": dataset.visibility,
+                    "details": self.layer_details.get(dataset.key, {}),
                 },
             )
-        if self.sharing_level:
+        before = identity.map_entry(self.project, url) if self.map_key else {}
+        same = before.get("manifest_key") == self.map_key
+        if self.details and outcome.took_something:
+            details = self.details
+            if self.map_key and same and not outcome.map_written:
+                # An unwritten update leaves the linked map's details alone.
+                # A new copy needs its proposed name and description to resume.
+                details = dict(details)
+                details.pop("name", None)
+                details.pop("description", None)
+                details = {**identity.remembered_details(self.project, url), **details}
+            identity.remember_details(self.project, url, details)
+        if self.sharing_level and outcome.took_something:
             identity.remember_sharing(
                 self.project, url, self.sharing_level, self.sharing_groups
             )
-        if self.as_new and self.map_key and not outcome.map_written:
-            identity.record_map(self.project, url, {})
         if not (outcome.map_written and self.map_key):
             return
         for key, (layer_id, dataset_id) in self.references.items():
@@ -228,13 +321,13 @@ class Record:
                 )
         result = outcome.map or {}
         links = result.get("links") if isinstance(result.get("links"), dict) else {}
-        before = identity.map_entry(self.project, url)
-        same = before.get("manifest_key") == self.map_key
+        copied = bool(before.get("map_id") and not same)
         # Share and embed links come back once, from the publish that made them.
         identity.record_map(
             self.project,
             url,
             {
+                **self._unfinished(outcome, before, copied),
                 "manifest_key": self.map_key,
                 "map_id": str(result.get("map_id")),
                 "name": self.map_name,
@@ -310,12 +403,15 @@ class PublishRun:
         poll_seconds: float | None = None,
         deadline_seconds: float | None = None,
         refresh: Callable[..., list] | None = None,
-        confirm: Callable[[Callable[[], bool]], None] | None = None,
+        confirm: Callable[[Callable[[], bool], dict[str, Any]], None] | None = None,
+        layer_ids: dict[str, str] | None = None,
     ):
         self.client = client
         self.manifest = manifest
         self.uploads = uploads
         self.names = names
+        # Project layer ids by manifest key, so a message's fix finds its layer.
+        self.layer_ids = layer_ids or {}
         self.poll_seconds = POLL_SECONDS if poll_seconds is None else poll_seconds
         self.deadline_seconds = (
             DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
@@ -323,8 +419,8 @@ class PublishRun:
         # Decides the manifest's sharing again from a new read, just before
         # the apply; the decision made at Analyze stands if the read fails.
         self.refresh = refresh
-        # Called with the cancel check right before an apply; raises a
-        # GeoLensError to stop the publish.
+        # Called with the cancel check and the manifest about to be sent.
+        # Raises a GeoLensError to stop the publish.
         self.confirm = confirm
         self.upload_jobs: dict[str, str] = {}
         self.jobs: dict[str, JobState] = {}
@@ -366,7 +462,7 @@ class PublishRun:
         # The map's own A056 rows, which a map sent again replaces.
         self.map_kept = [row for row in kept if not row.layer_id]
         if self.confirm is not None:
-            self.confirm(canceled)
+            self.confirm(canceled, self.manifest)
         self._check(canceled)
         try:
             response = self._apply(self.manifest, canceled)
@@ -380,7 +476,9 @@ class PublishRun:
         progress(55)
         outcome.messages = [
             *analyze.server_messages(
-                {"results": response.get("results") or ()}, self.names
+                {"results": response.get("results") or ()},
+                self.names,
+                self.layer_ids,
             ),
             *kept,
         ]
@@ -399,9 +497,16 @@ class PublishRun:
                     "the map wasn't updated. Publish again once the jobs finish."
                 )
         if outcome.map is not None:
-            outcome.messages += analyze.server_messages(
-                {"maps": [outcome.map]}, self.names
+            rows = analyze.server_messages(
+                {"maps": [outcome.map]}, self.names, self.layer_ids
             )
+            if outcome.map_waiting:
+                # Said once for the map, not again for each of its layers.
+                rows = [row for row in rows if row.code != NOT_READY]
+                rows.append(
+                    analyze.Message(NOT_READY, analyze.ERROR, outcome.map_waiting)
+                )
+            outcome.messages += rows
         progress(100)
         return outcome
 
@@ -525,6 +630,7 @@ class PublishRun:
             else:
                 failures = 0
             for entry in entries:
+                self._check(canceled)
                 self._update_job(entry)
             done = sum(1 for job in self.jobs.values() if job.ended)
             progress(55 + 40 * done / max(1, len(self.jobs)))
@@ -549,7 +655,9 @@ class PublishRun:
                     dataset.page = self.client.metadata_url(dataset.dataset_id)
             elif job.status in ENDED:
                 dataset.state = FAILED
-                dataset.reason = job.error or job.status
+                dataset.reason = job_reason(job)
+                dataset.job_failed = True
+                dataset.cancelled = job.status == "cancelled"
             # Anything else is still running on the server: PENDING.
 
     def _sleep(self, canceled):
@@ -577,8 +685,7 @@ class PublishRun:
         job.status = str(entry.get("status") or job.status)
         job.progress = entry.get("progress")
         job.step = str(entry.get("current_step") or "")
-        job.error = str(entry.get("error_code") or "")
-        job.can_retry = entry.get("can_retry") is True
+        job.error = read_error(self.client, entry)
         job.retention_paused = paused_column(entry)
         run = entry.get("refresh_run")
         if isinstance(run, dict) and run.get("status") == "blocked":
@@ -645,7 +752,7 @@ class PublishRun:
                 return
         if self.confirm is not None:
             try:
-                self.confirm(canceled)
+                self.confirm(canceled, manifest)
             except GeoLensError:
                 self._check(canceled)
                 outcome.map_waiting = tr(

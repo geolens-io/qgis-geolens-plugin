@@ -86,25 +86,25 @@ class GeoLensPlugin:
             toolbar=True,
         )
         self._add_action(
-            "toolbar",
+            "/mActionAddMap.svg",
             tr("Share as Web Map…"),
             self.share_map,
             tr("Publish this project's layers and a map to GeoLens"),
         )
         self._add_action(
-            "toolbar",
+            "/mActionAddLayer.svg",
             tr("Share as Web Layer…"),
             self.share_layers,
             tr("Publish the selected layers to GeoLens"),
         )
         self._add_action(
-            "toolbar",
+            "/mActionHistory.svg",
             tr("GeoLens Jobs"),
             self.show_jobs,
             tr("Show what is being published to GeoLens"),
         )
         self._add_action(
-            "toolbar",
+            "/mActionHelpAbout.svg",
             tr("About GeoLens"),
             self.show_about,
             tr("About the GeoLens QGIS plugin"),
@@ -125,7 +125,13 @@ class GeoLensPlugin:
             )
 
     def _add_action(self, icon_name, text, callback, status_tip, toolbar=False):
-        action = QAction(self._icon(icon_name), text, self.iface.mainWindow())
+        # A name with a slash is one of the QGIS theme's icons.
+        icon = (
+            QgsApplication.getThemeIcon(icon_name)
+            if icon_name.startswith("/")
+            else self._icon(icon_name)
+        )
+        action = QAction(icon, text, self.iface.mainWindow())
         action.setStatusTip(status_tip)
         action.setToolTip(status_tip)
         action.triggered.connect(callback)

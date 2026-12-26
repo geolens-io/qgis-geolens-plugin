@@ -1,8 +1,11 @@
 """Syncing layer edits: partial writes, and refusal after a table replacement."""
 
 import json
+import os
+import shutil
 import threading
 from io import BytesIO
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
@@ -12,14 +15,17 @@ pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
     QgsFeature,
+    QgsField,
     QgsGeometry,
     QgsPointXY,
     QgsProject,
+    QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import (  # noqa: E402
     QCoreApplication,
     QDate,
     QDateTime,
+    QMetaType,
     QSettings,
     QTime,
 )
@@ -65,6 +71,7 @@ class _Server:
         self.created_in = created_in
         self.writes = []
         self.gate = None
+        self.writing = threading.Event()
         self.answers = {}
 
     def __call__(self, request, timeout=0):
@@ -72,6 +79,7 @@ class _Server:
         method = request.get_method()
         if method != "GET":
             if self.gate is not None:
+                self.writing.set()
                 self.gate.wait(10)
             body = json.loads(request.data) if request.data else None
             self.writes.append((method, url.path, parse_qs(url.query), body))
@@ -281,11 +289,15 @@ def test_a_map_render_during_a_commit_never_reverts_the_edit(
             dock.sync_active_layer()
             settle(dock)
             assert len(server.writes) == 1, (attempt, server.writes)
+            # The render's connection can come back after the sync's own reload.
+            geolens_dock._reload(layer)
             (shown,) = [f for f in layer.getFeatures() if f["_geolens_gid"] == 2]
             assert (shown.geometry().asPoint(), shown["name"]) == (
                 QgsPointXY(5, 6),
                 "D",
             ), attempt
+            geometry, values = _in_file(layer)[2]
+            assert (geometry["coordinates"], values["name"]) == ([5, 6], "D"), attempt
             QgsProject.instance().removeMapLayer(layer.id())
     finally:
         canvas.setLayers([])
@@ -293,6 +305,1002 @@ def test_a_map_render_during_a_commit_never_reverts_the_edit(
 
 
 STALE = "older copy of this layer, so nothing was sent"
+
+
+def _in_file(layer):
+    """The (geometry, properties) of each feature in the layer's file, by gid."""
+    data = json.loads(Path(layer.source().split("|")[0]).read_text())
+    return {
+        f["properties"]["_geolens_gid"]: (f["geometry"], f["properties"])
+        for f in data["features"]
+    }
+
+
+def _show_older(layer, features):
+    """Leave `layer` showing `features` while its file holds the current ones.
+
+    A connection that opened the file before a save keeps reading the file
+    that the save replaced, and QGIS hands it to later reads.
+    """
+    path = Path(layer.source().split("|")[0])
+    current = path.read_text()
+
+    def replace(text):
+        new = path.with_suffix(".new")
+        new.write_text(text)
+        new.replace(path)
+
+    layer.dataProvider().reloadData()
+    replace(json.dumps({**json.loads(current), "features": features}))
+    list(layer.getFeatures())
+    replace(current)
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+@pytest.mark.parametrize("editing_first", [False, True])
+@pytest.mark.parametrize("older, edited", [("value", 1), ("value", 2), ("missing", 1)])
+def test_an_edit_of_a_layer_showing_old_values_sends_only_that_edit(
+    loaded, monkeypatch, edited, older, editing_first, saved_first
+):
+    dock, layer = loaded(server := _Server())
+    before = json.loads(Path(layer.source().split("|")[0]).read_text())["features"]
+    layer.changeGeometry(_fid(layer, 2), QgsGeometry.fromPointXY(QgsPointXY(5, 6)))
+    _rename(layer, 2, "D")
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
+    if editing_first:
+        assert layer.startEditing()
+    _show_older(layer, before if older == "value" else before[:1])
+    shown = {f["_geolens_gid"]: f["name"] for f in layer.getFeatures()}
+    assert shown == ({1: "A", 2: "C"} if older == "value" else {1: "A"})
+
+    if not editing_first:
+        assert layer.startEditing()
+    score = layer.fields().indexOf("score")
+    assert layer.changeAttributeValue(_fid(layer, edited), score, 9.5)
+    if saved_first:
+        assert layer.commitChanges()
+    for _ in range(3):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [(w[0], w[1][-1], w[3]) for w in server.writes[1:]] == [
+        ("PATCH", str(edited), {"properties": {"score": 9.5}})
+    ]
+    geometry, values = _in_file(layer)[2]
+    assert (geometry["coordinates"], values["name"]) == ([5, 6], "D")
+
+
+def _spelled(path, spelling):
+    """Another way to write `path`."""
+    path = Path(path)
+    if spelling == "dot":
+        return f"{path.parent}/./{path.name}"
+    if spelling == "relative":
+        return os.path.relpath(path)
+    if spelling == "link":
+        link = path.with_name(f"link_{path.name}")
+        link.symlink_to(path)
+        return str(link)
+    return {"driver": f"GeoJSON:{path}", "sublayer": f"{path}|layername={path.stem}"}[
+        spelling
+    ]
+
+
+@pytest.mark.parametrize(
+    "spelling", ["duplicate", "dot", "relative", "link", "driver", "sublayer"]
+)
+def test_only_one_layer_on_a_file_can_be_edited(loaded, spelling):
+    dock, layer = loaded(server := _Server())
+    layer.rollBack()
+    if spelling == "duplicate":
+        copy = layer.clone()
+    else:
+        copy = QgsVectorLayer(_spelled(layer.source(), spelling), "Roads", "ogr")
+    copy.setName("Roads copy")
+    before = _shown(dock)
+    assert QgsProject.instance().addMapLayer(copy).isValid()
+    assert not copy.startEditing()
+    assert _new(dock, before, "Roads copy uses the same file as Roads, so it is read")
+    assert layer.startEditing()
+    copy.selectByIds([_fid(copy, 1)])
+    _rename(layer, 2, "D")
+    assert layer.commitChanges()
+    assert copy.selectedFeatureIds() == [_fid(copy, 1)]
+    assert {f["_geolens_gid"]: f["name"] for f in copy.getFeatures()} == {
+        1: "A",
+        2: "D",
+    }
+    dock.sync_active_layer()
+    settle(dock)
+    assert [(w[0], w[1][-1], w[3]) for w in server.writes] == [
+        ("PATCH", "2", {"properties": {"name": "D"}})
+    ]
+    assert not copy.startEditing() and layer.startEditing()
+
+
+def test_a_layer_repointed_to_a_download_cannot_overwrite_it(loaded, tmp_path):
+    other = tmp_path / "other.geojson"
+    other.write_text(json.dumps({"type": "FeatureCollection", "features": FEATURES}))
+    copy = QgsVectorLayer(str(other), "Other", "ogr")
+    QgsProject.instance().addMapLayer(copy)
+    _, layer = loaded(_Server())
+    copy.setDataSource(layer.source(), "Other", "ogr")
+    assert not copy.startEditing()
+    copy.setReadOnly(False)
+    assert not copy.startEditing()
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert copy.getFeature(_fid(copy, 1))["name"] == "B"
+    copy.setDataSource(str(other), "Other", "ogr")
+    assert copy.startEditing()
+
+
+def test_an_editing_duplicate_keeps_its_own_edits_without_reverting_saves(
+    loaded, tmp_path
+):
+    from osgeo import gdal
+    from geolens_qgis.publish.export import plan_export
+
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    copy.setName("Other")
+    assert copy.startEditing()
+    score = copy.fields().indexOf("score")
+    assert copy.changeAttributeValue(_fid(copy, 2), score, 1.0)
+    assert layer.deleteAttribute(layer.fields().indexOf("name"))
+    QgsProject.instance().addMapLayer(copy)
+    assert copy.isModified() and layer.isModified()
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    score = layer.fields().indexOf("score")
+    assert layer.changeAttributeValue(_fid(layer, 1), score, 3.5)
+    assert layer.commitChanges()
+    copy.undoStack().undo()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.5
+    copy.undoStack().redo()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    assert copy.commitChanges()
+    assert _in_file(layer)[1][1]["score"] == 3.5
+    assert "name" not in _in_file(layer)[1][1]
+    assert geolens_dock._saved_features(copy)[0][2][1]["score"] == 1.0
+    assert "Other" in _shown(dock) and "Export this copy" in _shown(dock)
+    assert "temporary copy" in copy.name()
+    dock.iface.setActiveLayer(copy)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+
+    project = QgsProject.instance()
+    copy_id = copy.id()
+    path = str(tmp_path / "roads.qgz")
+    assert project.write(path)
+    project.clear()
+    assert project.read(path)
+    copy = project.mapLayer(copy_id)
+    assert "temporary copy" in copy.name()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    for server_url in ("https://gis.example.org", "https://other.example.org"):
+        plan = plan_export([copy], server_url)
+        assert not plan.references and not plan.to_export
+        assert [issue.code for issue in plan.issues] == ["A030"]
+    target = copy.source().split("|")[0]
+    assert gdal.VSIStatL(target) is not None
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert gdal.VSIStatL(target) is None
+
+
+def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(
+    loaded, tmp_path
+):
+    from geolens_qgis.publish.export import plan_export
+
+    dock, layer = loaded(server := _Server())
+    project = QgsProject.instance()
+    copy = project.addMapLayer(layer.clone())
+    original, duplicate = layer.id(), copy.id()
+    before = str(tmp_path / "before.qgz")
+    after = str(tmp_path / "after.qgz")
+    assert project.write(before)
+    copy.blockSignals(True)
+    assert copy.setReadOnly(False)
+    assert copy.startEditing()
+    copy.blockSignals(False)
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    assert copy.commitChanges()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert geolens_dock._saved_features(copy)[0][2][1]["name"] == "D"
+    assert project.write(after)
+    for path in (after, before):
+        project.clear()
+        assert project.read(path)
+        layer, copy = project.mapLayer(original), project.mapLayer(duplicate)
+        assert layer.getFeature(_fid(layer, 1))["name"] == "B"
+        assert layer.getFeature(_fid(layer, 2))["name"] == "C"
+        assert copy.getFeature(_fid(copy, 1))["name"] == "A"
+        assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+        assert layer.customProperty("geolens/dataset_id") == "roads"
+        assert copy.customProperty("geolens/temporary_copy") is True
+        assert not copy.customProperty("geolens/dataset_id")
+        assert copy.name().count("temporary copy") == 1
+        for target in ("https://gis.example.org", "https://other.example.org"):
+            plan = plan_export([copy], target)
+            assert not plan.references and not plan.to_export
+            assert [issue.code for issue in plan.issues] == ["A030"]
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [w[3] for w in server.writes] == [{"properties": {"name": "B"}}]
+
+
+@pytest.mark.parametrize("copy_first", [False, True])
+@pytest.mark.parametrize("failed", ["memory", "disk"])
+def test_failed_copy_method_still_protects_both_saves(
+    loaded, monkeypatch, copy_first, failed
+):
+    from osgeo import gdal
+
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    if failed == "memory":
+        monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+    else:
+        monkeypatch.setattr(shutil, "copyfile", _no_space)
+    QgsProject.instance().addMapLayer(copy)
+    for writer in [copy, layer] if copy_first else [layer, copy]:
+        assert writer.commitChanges()
+    assert geolens_dock._saved_features(layer)[0][1][1]["name"] == "B"
+    assert geolens_dock._saved_features(layer)[0][2][1]["name"] == "C"
+    assert geolens_dock._saved_features(copy)[0][1][1]["name"] == "A"
+    assert geolens_dock._saved_features(copy)[0][2][1]["name"] == "D"
+    dock.sync_active_layer()
+    settle(dock)
+    assert [w[3] for w in server.writes] == [{"properties": {"name": "B"}}]
+
+
+def test_the_owner_and_its_views_stay_together_on_project_reload(loaded, tmp_path):
+    dock, layer = loaded(server := _Server())
+    project = QgsProject.instance()
+    view = project.addMapLayer(layer.clone())
+    original, peer = layer.id(), view.id()
+    project_file = str(tmp_path / "before.qgz")
+    assert project.write(project_file)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    project.addMapLayer(copy)
+    assert layer.commitChanges()
+    assert copy.commitChanges()
+    assert not view.startEditing()
+    assert view.getFeature(_fid(view, 1))["name"] == "B"
+    project.clear()
+    assert project.read(project_file)
+    layer = project.mapLayer(original)
+    view = project.mapLayer(peer)
+    assert not view.startEditing()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert _in_file(view)[2][1]["name"] == "C"
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [w[3] for w in server.writes] == [{"properties": {"name": "B"}}]
+
+
+def test_editing_duplicates_added_together_each_keep_their_edits(loaded):
+    _, layer = loaded(_Server())
+    first, second = layer.clone(), layer.clone()
+    _rename(layer, 1, "B")
+    for copy, name in [(first, "D"), (second, "E")]:
+        assert copy.startEditing()
+        _rename(copy, 2, name)
+    QgsProject.instance().addMapLayers([first, second])
+    assert len({first.source(), second.source(), layer.source()}) == 3
+    for writer in (first, second, layer):
+        assert writer.commitChanges()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert _in_file(first)[2][1]["name"] == "D"
+    assert _in_file(second)[2][1]["name"] == "E"
+
+
+def test_a_late_duplicate_saves_the_old_field_by_its_own_index(loaded):
+    dock, layer = loaded(_Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    assert copy.changeAttributeValue(_fid(copy, 2), copy.fields().indexOf("score"), 1.0)
+    assert layer.deleteAttribute(layer.fields().indexOf("name"))
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    assert layer.changeAttributeValue(
+        _fid(layer, 1), layer.fields().indexOf("score"), 3.5
+    )
+    assert layer.commitChanges()
+    QgsProject.instance().addMapLayer(copy)
+    assert copy.commitChanges()
+    assert _in_file(layer)[1][1]["score"] == 3.5
+    assert "name" not in _in_file(layer)[1][1]
+    saved = geolens_dock._saved_features(copy)[0]
+    assert set(saved) == {None, 1, 2}
+    assert saved[2][1]["score"] == 1.0
+    assert saved[2][1]["name"] == "C"
+    assert "wrong values until you save" in _shown(dock)
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    assert copy.commitChanges()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+    assert layer.startEditing()
+    assert layer.changeAttributeValue(
+        _fid(layer, 2), layer.fields().indexOf("score"), 7.0
+    )
+    assert layer.commitChanges()
+    assert _in_file(layer)[1][1]["score"] == 3.5
+    assert _in_file(layer)[2][1]["score"] == 7.0
+    assert _in_file(copy)[2][1]["name"] == "D"
+
+
+def test_repointing_the_owner_at_a_temporary_copy_cannot_sync_it(loaded):
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "OtherName")
+    QgsProject.instance().addMapLayer(copy)
+    assert copy.commitChanges()
+    assert layer.rollBack()
+    layer.setDataSource(copy.source(), layer.name(), "ogr")
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+
+
+@pytest.mark.parametrize("failure", ["no storage", "wrong identity"])
+def test_a_failed_copy_keeps_both_edits_and_stops_synchronization(
+    loaded, monkeypatch, failure
+):
+    from osgeo import gdal
+
+    def bad_copy(source, target):
+        if failure == "no storage":
+            raise OSError("No space left on device")
+        data = json.loads(Path(source).read_bytes())
+        data["features"][0]["properties"]["_geolens_gid"] = 7
+        Path(target).write_text(json.dumps(data))
+
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    monkeypatch.setattr(shutil, "copyfile", bad_copy)
+    monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+    QgsProject.instance().addMapLayer(copy)
+    assert "Do not save either layer" in _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert copy.isModified() and layer.isModified()
+    assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+    assert layer.getFeature(_fid(layer, 1))["name"] == "B"
+
+
+def test_an_empty_field_conflict_cannot_undo_a_saved_rename(loaded):
+    dock, layer = loaded(server := _Server())
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.commitChanges()
+    assert "extra" in layer.dataProvider().fields().names()
+    copy = QgsProject.instance().addMapLayer(layer.clone())
+    copy.blockSignals(True)
+    assert copy.setReadOnly(False)
+    assert copy.startEditing()
+    copy.blockSignals(False)
+    _rename(copy, 2, "D")
+    assert copy.commitChanges()
+    assert _in_file(layer)[2][1]["name"] == "D"
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+        assert _in_file(layer)[2][1]["name"] == "D"
+        assert not server.writes
+    assert "Do not save either layer" in _shown(dock)
+    assert not dock.sync_button.isEnabled()
+    assert dock.has_unsynced_edits(layer)
+    assert _in_file(layer)[2][1]["name"] == "D"
+
+
+def _no_space(*args, **kwargs):
+    raise OSError("No space left on device")
+
+
+def _no_storage(monkeypatch):
+    from osgeo import gdal
+
+    monkeypatch.setattr(shutil, "copyfile", _no_space)
+    monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+
+
+@pytest.mark.parametrize("copy_first", [False, True])
+def test_a_failed_split_stays_blocked_after_both_writers_close(
+    loaded, monkeypatch, copy_first
+):
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    with monkeypatch.context() as patch:
+        _no_storage(patch)
+        QgsProject.instance().addMapLayer(copy)
+        for writer in [copy, layer] if copy_first else [layer, copy]:
+            assert writer.commitChanges()
+    saved = _in_file(layer)
+    QgsProject.instance().removeMapLayer(copy.id())
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert _in_file(layer) == saved
+    assert not layer.startEditing()
+
+
+def test_a_conflict_at_delete_confirmation_stops_the_send(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    assert layer.deleteFeature(_fid(layer, 1))
+    _no_storage(monkeypatch)
+
+    def confirm(*args):
+        QgsProject.instance().addMapLayer(copy)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    dock.sync_active_layer()
+    settle(dock)
+    assert "Do not save either layer" in _shown(dock)
+    assert not server.writes
+
+
+@pytest.mark.parametrize(
+    "reply, expected_id",
+    [(b'{"id":99}', "99"), (b"{}", "?"), (b'{"id":88,"table_id":"777"}', "88")],
+)
+def test_a_reply_cannot_store_new_ids_after_a_split_fails(
+    loaded, monkeypatch, reply, expected_id
+):
+    dock, layer = loaded(server := _Server())
+    server.answers["POST"] = (200, reply)
+    before = _shown(dock)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _add(layer)
+    _add(layer, "another")
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: hold the first POST in flight
+        path = Path(layer.source().split("|")[0])
+        saved = path.read_bytes()
+        local_ids = {f["name"]: f.id() for f in layer.getFeatures()}
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+    finally:
+        server.gate.set()
+    settle(dock)
+    assert not layer.startEditing()
+    assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert path.read_bytes() == saved
+    assert [method for method, *_ in server.writes] == ["POST"]
+    name = server.writes[0][3]["properties"]["name"]
+    assert _new(dock, before, f"{local_ids[name]} → {expected_id}.")
+    assert _new(dock, before, "check the server before reapplying")
+    if expected_id == "88":
+        assert _new(dock, before, "replacement dataset")
+
+
+@pytest.mark.parametrize("updated", [False, True])
+def test_a_failed_split_reports_a_refused_create(loaded, monkeypatch, updated):
+    server = _Server()
+    detail = "Too many feature writes. Retry after 30 seconds."
+    server.answers["POST"] = (429, {"detail": detail})
+    gate = threading.Event()
+
+    def serve(request, timeout):
+        if request.get_method() == "POST":
+            server.gate = gate
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    if updated:
+        _rename(layer, 1, "B")
+    _add(layer)
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: split while the POST is in flight
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+        before = _shown(dock)
+    finally:
+        gate.set()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == (
+        ["PATCH", "POST"] if updated else ["POST"]
+    )
+    assert _new(dock, before, "The server is busy. Try again in a moment.")
+    assert _new(
+        dock,
+        before,
+        "Do not save either layer. Export your edits separately and use Add "
+        "features to check the server before reapplying any edits.",
+    )
+    assert not _new(dock, before, detail)
+    assert _new(dock, before, "Updated (server ID) 1.") == updated
+    assert not _new(dock, before, "Created (QGIS ID")
+    assert not layer.startEditing()
+
+
+def test_a_failed_split_reports_the_writes_before_the_last_create(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    gate = threading.Event()
+
+    def serve(request, timeout):
+        if request.get_method() == "POST":
+            server.gate = gate
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    before = _shown(dock)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    assert layer.deleteFeature(_fid(layer, 2))
+    _add(layer)
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: PATCH and DELETE have succeeded
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+        dock.iface.setActiveLayer(copy)
+        QgsProject.instance().removeMapLayer(layer.id())
+    finally:
+        gate.set()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["PATCH", "DELETE", "POST"]
+    assert _new(dock, before, "Updated (server ID) 1.")
+    assert _new(dock, before, "Deleted (server ID) 2.")
+    assert _new(dock, before, "→ 99.")
+
+
+@pytest.mark.parametrize("target", ["unchanged", "moved", "old file"])
+def test_a_failed_split_stops_creates_after_the_owner_leaves(
+    loaded, monkeypatch, target
+):
+    dock, layer = loaded(server := _Server())
+    _add(layer)
+    _add(layer, "another")
+    assert layer.commitChanges()
+    before = _shown(dock)
+    project = QgsProject.instance()
+    view = project.addMapLayer(layer.clone())
+    assert view.readOnly()
+    original = layer.source()
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: remove the owner during POST
+        if target != "unchanged":
+            early = QgsVectorLayer(original, "Early", "ogr")
+            assert early.startEditing()
+            _rename(early, 1, "B")
+            project.addMapLayer(early)
+            assert view.source() == layer.source() != original
+        dock.iface.setActiveLayer(view)
+        project.removeMapLayer(layer.id())
+        late = (
+            QgsVectorLayer(original, "Late", "ogr")
+            if target == "old file"
+            else view.clone()
+        )
+        assert late.startEditing()
+        _rename(late, 2, "D")
+        _no_storage(monkeypatch)
+        project.addMapLayer(late)
+    finally:
+        server.gate.set()
+    settle(dock)
+    assert _new(dock, before, "Do not save either layer")
+    assert late.getFeature(_fid(late, 2))["name"] == "D"
+    if target == "old file":
+        assert [method for method, *_ in server.writes] == ["POST", "POST"]
+        assert not view.readOnly()
+    else:
+        assert [method for method, *_ in server.writes] == ["POST"]
+        assert _new(dock, before, "→ 99.")
+        assert not view.startEditing()
+
+
+@pytest.mark.parametrize("rejected", ["DELETE", "POST"])
+def test_a_failed_split_identifies_writes_before_replacement(
+    loaded, monkeypatch, rejected
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    gate = threading.Event()
+
+    def serve(request, timeout):
+        if request.get_method() == rejected and server.writes:
+            server.gate = gate
+            detail = {"code": "dataset_replaced", "message": "Read it again."}
+            server.answers[rejected] = (409, {"detail": detail})
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    before = _shown(dock)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    if rejected == "DELETE":
+        _rename(layer, 1, "B")
+        assert layer.deleteFeature(_fid(layer, 2))
+    else:
+        _add(layer)
+        _add(layer, "another")
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: conflict during the rejected write
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+    finally:
+        gate.set()
+    settle(dock)
+    assert len(server.writes) == 2
+    if rejected == "DELETE":
+        assert _new(dock, before, "Updated (server ID) 1.")
+        assert not _new(dock, before, "Deleted (server ID) 2.")
+    else:
+        assert _new(dock, before, "→ 99.")
+        assert not _new(dock, before, "went into the replacement dataset")
+    assert _new(dock, before, "before replacement")
+    assert _new(dock, before, "Server IDs may now refer to different features")
+    assert not layer.startEditing()
+
+
+def test_a_named_view_follows_the_owner_into_memory(loaded, monkeypatch):
+    _, layer = loaded(_Server())
+    view = QgsVectorLayer(_spelled(layer.source(), "sublayer"), "View", "ogr")
+    assert QgsProject.instance().addMapLayer(view).isValid()
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    monkeypatch.setattr(shutil, "copyfile", _no_space)
+    QgsProject.instance().addMapLayer(copy)
+    assert layer.source().startswith("/vsimem/")
+    assert view.isValid() and view.readOnly()
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    assert view.getFeature(_fid(view, 1))["name"] == "B"
+
+
+@pytest.mark.parametrize("disk_back", [False, True])
+def test_a_second_duplicate_can_split_from_a_memory_owner(
+    loaded, monkeypatch, disk_back
+):
+    _, layer = loaded(_Server())
+    first = layer.clone()
+    assert first.startEditing()
+    _rename(first, 2, "D")
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", _no_space)
+        QgsProject.instance().addMapLayer(first)
+    assert layer.source().startswith("/vsimem/")
+    second = layer.clone()
+    assert second.startEditing()
+    _rename(second, 2, "E")
+    with monkeypatch.context() as patch:
+        if not disk_back:
+            patch.setattr(geolens_dock.tempfile, "TemporaryDirectory", _no_space)
+        QgsProject.instance().addMapLayer(second)
+    assert layer.source().startswith("/vsimem/") != disk_back
+    assert len({layer.source(), first.source(), second.source()}) == 3
+    _rename(layer, 1, "B")
+    for writer in (first, second, layer):
+        assert writer.commitChanges()
+    assert geolens_dock._saved_features(layer)[0][1][1]["name"] == "B"
+    assert geolens_dock._saved_features(first)[0][2][1]["name"] == "D"
+    assert geolens_dock._saved_features(second)[0][2][1]["name"] == "E"
+
+
+def test_a_copy_already_read_only_stays_that_way(loaded):
+    dock, layer = loaded(_Server())
+    copy = layer.clone()
+    assert copy.setReadOnly(True)
+    project = QgsProject.instance()
+    project.addMapLayer(copy)
+    project.removeMapLayer(layer.id())
+    assert not copy.startEditing()
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert not copy.startEditing()
+
+
+def test_case_variants_share_the_lock_only_if_they_name_the_same_file(loaded):
+    _, layer = loaded(_Server())
+    path = Path(layer.source())
+    other = path.with_name(path.name.swapcase())
+    if not other.exists():
+        other.write_bytes(path.read_bytes())
+    try:
+        copy = QgsVectorLayer(str(other), "Other", "ogr")
+        QgsProject.instance().addMapLayer(copy)
+        assert copy.isValid()
+        assert copy.startEditing() != path.samefile(other)
+        QgsProject.instance().removeMapLayer(copy.id())
+    finally:
+        if not path.samefile(other):
+            other.unlink()
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(
+    loaded, monkeypatch, tmp_path, reopen
+):
+    third = {
+        "type": "Feature",
+        "id": 3,
+        "geometry": {"type": "Point", "coordinates": [3, 3]},
+        "properties": {**FEATURES[0]["properties"], "name": "D"},
+    }
+    monkeypatch.setitem(globals(), "FEATURES", [*FEATURES, third])
+    dock, layer = loaded(server := _Server())
+    layer.rollBack()
+    copy = QgsProject.instance().addMapLayer(layer.clone())
+
+    def seen(name):
+        return {f["_geolens_gid"]: f[name] for f in copy.getFeatures()}
+
+    assert layer.startEditing()
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    score = layer.fields().indexOf("score")
+    assert layer.changeAttributeValue(_fid(layer, 2), score, 12.0)
+    assert layer.commitChanges()
+    assert seen("score")[2] == 12.0 and _in_file(layer)[2][1]["score"] == 12.0
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/2",
+            {"table_id": [TABLE_ID]},
+            {"properties": {"score": 12.0}},
+        )
+    ]
+    assert not dock.has_unsynced_edits(layer)
+    if reopen:
+        project = QgsProject.instance()
+        ids = layer.id(), copy.id()
+        path = str(tmp_path / "roads.qgz")
+        assert project.write(path)
+        project.clear()
+        assert project.read(path)
+        layer, copy = map(project.mapLayer, ids)
+        dock.iface.setActiveLayer(layer)
+        assert not dock.has_unsynced_edits(layer)
+    server.writes.clear()
+    assert layer.startEditing()
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [body for *_, body in server.writes] == [{"properties": {"name": "B"}}]
+    assert not dock.has_unsynced_edits(layer)
+    server.writes.clear()
+    assert layer.startEditing()
+    assert layer.deleteAttribute(layer.fields().indexOf("name"))
+    assert layer.commitChanges()
+    for value in (3.5, 4.5):
+        assert layer.startEditing()
+        score = layer.fields().indexOf("score")
+        assert layer.changeAttributeValue(_fid(layer, 1), score, value)
+        assert layer.commitChanges()
+    assert copy.fields().names() == layer.fields().names()
+    assert seen("score") == {1: 4.5, 2: 12.0, 3: 1.5}
+    for _ in range(3):
+        dock.sync_active_layer()
+        settle(dock)
+    assert not [w for w in server.writes if w[0] == "DELETE" or "geometry" in w[3]]
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("patch", [False, True])
+def test_creates_omit_empty_local_fields_but_keep_known_nulls(loaded, patch):
+    dock, layer = loaded(server := _Server())
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    if patch:
+        assert layer.changeAttributeValue(
+            _fid(layer, 2), layer.fields().indexOf("score"), 12.0
+        )
+    _add(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == (
+        ["PATCH", "POST"] if patch else ["POST"]
+    )
+    properties = server.writes[-1][3]["properties"]
+    assert "extra" not in properties
+    assert properties["score"] is None and properties["name"] == "new"
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.startEditing()
+    _rename(layer, 99, "changed")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes[-1][0:2] == ("PATCH", "/api/datasets/roads/features/99")
+    assert server.writes[-1][3] == {"properties": {"name": "changed"}}
+    assert not dock.has_unsynced_edits(layer)
+
+
+def test_create_with_a_populated_local_field_can_be_corrected_and_retried(loaded):
+    dock, layer = loaded(server := _Server())
+    server.answers["POST"] = (422, {"detail": "Unknown field: extra."})
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    _add(layer)
+    index = layer.fields().indexOf("extra")
+    fid = next(f.id() for f in layer.getFeatures() if f["name"] == "new")
+    assert layer.changeAttributeValue(fid, index, "keep me")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes[-1][3]["properties"]["extra"] == "keep me"
+    assert "Synchronized 0/1; 1 failed." in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
+    assert layer.startEditing()
+    row = next(f for f in layer.getFeatures() if f["name"] == "new")
+    assert row["extra"] == "keep me"
+    assert layer.changeAttributeValue(row.id(), layer.fields().indexOf("extra"), None)
+    del server.answers["POST"]
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST", "POST"]
+    assert "extra" not in server.writes[-1][3]["properties"]
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize(
+    "fail", [None, "addAttribute", "changeAttributeValue", "commitChanges"]
+)
+def test_first_create_on_an_empty_layer_is_never_repeated(loaded, monkeypatch, fail):
+    monkeypatch.setitem(globals(), "FEATURES", [])
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    assert layer.addAttribute(QgsField("name", QMetaType.Type.QString))
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    # OGR loads an empty collection as a table.
+    feature = QgsFeature(layer.fields())
+    feature.setAttribute("name", "new")
+    assert layer.addFeature(feature)
+    assert layer.commitChanges()
+    if fail:
+        monkeypatch.setattr(layer, fail, lambda *args: False)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    if fail:
+        assert "could not be stored locally" in _shown(dock)
+        assert dock.has_unsynced_edits(layer)
+        return
+    assert server.writes[0][3]["properties"] == {"name": "new"}
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.startEditing()
+    _rename(layer, 99, "changed")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes[-1][0:2] == ("PATCH", "/api/datasets/roads/features/99")
+
+
+def test_clearing_an_existing_value_sends_null(loaded):
+    dock, layer = loaded(server := _Server())
+    _rename(layer, 1, None)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body for *_, body in server.writes] == [{"properties": {"name": None}}]
+
+
+def test_a_populated_new_field_still_reports_the_server_refusal(loaded):
+    dock, layer = loaded(server := _Server())
+    server.answers["PATCH"] = (422, {"detail": "Unknown field: extra."})
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.changeAttributeValue(
+        _fid(layer, 2), layer.fields().indexOf("extra"), "new value"
+    )
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body for *_, body in server.writes] == [
+        {"properties": {"extra": "new value"}}
+    ]
+    assert "Synchronized 0/1; 1 failed." in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_a_duplicate_can_be_edited_once_the_first_layer_is_gone(loaded, tmp_path):
+    dock, layer = loaded(_Server())
+    layer.rollBack()
+    project = QgsProject.instance()
+    ids = [project.addMapLayer(layer.clone()).id() for _ in range(6)]
+    path = str(tmp_path / "roads.qgz")
+    assert project.write(path)
+    first = layer.id()
+    before = _shown(dock)
+    project.clear()
+    assert project.read(path)
+    # Read again, the project still has one layer to edit, and no new message.
+    assert not any(project.mapLayer(i).startEditing() for i in ids)
+    assert project.mapLayer(first).startEditing()
+    assert project.mapLayer(first).rollBack()
+    assert _shown(dock) == before
+    project.removeMapLayer(first)
+    editable = [i for i in ids if project.mapLayer(i).startEditing()]
+    assert len(editable) == 1
+    # A layer pasted later doesn't take over.
+    assert not project.addMapLayer(project.mapLayer(ids[0]).clone()).startEditing()
+    assert project.mapLayer(editable[0]).isEditable()
+    dock.cleanup()
+    assert not any(project.mapLayer(i).readOnly() for i in ids)
+    dock.cleanup = lambda: None
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_a_duplicate_made_during_a_sync_stays_read_only(loaded, explicit):
+    dock, layer = loaded(server := _Server())
+    _rename(layer, 1, "B")
+    server.gate = threading.Event()
+    project = QgsProject.instance()
+    try:
+        dock.sync_active_layer()
+        copy = layer.clone()
+        if explicit:
+            if copy.readOnly():
+                assert copy.setReadOnly(False)
+            assert copy.setReadOnly(True)
+        project.addMapLayer(copy)
+        assert layer.readOnly() and copy.readOnly()
+    finally:
+        server.gate.set()
+    settle(dock)
+    assert not layer.readOnly() and copy.readOnly()
+    project.removeMapLayer(layer.id())
+    if explicit:
+        assert not copy.startEditing()
+    if copy.readOnly():
+        assert copy.setReadOnly(False)
+    assert copy.startEditing()
+    assert copy.rollBack()
 
 
 def _new(dock, before, text):
@@ -835,18 +1843,60 @@ def test_a_reply_that_stops_the_sync_keeps_what_was_written(loaded, monkeypatch)
     assert [method for method, *_ in server.writes] == ["PATCH", "DELETE", "DELETE"]
 
 
-def test_a_layer_removed_during_the_sync_still_gets_a_report(loaded):
+@pytest.mark.parametrize("during", ["absent", "reopened", "other"])
+def test_a_create_cannot_be_repeated_after_its_layer_is_removed(
+    loaded, tmp_path, monkeypatch, during
+):
+    questions = []
+
+    def confirm(*args):
+        questions.append(args)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
     dock, layer = loaded(server := _Server())
-    server.gate = threading.Event()
     _add(layer)
+    assert layer.commitChanges()
+    layer_id = layer.id()
+    project = QgsProject.instance()
+    path = str(tmp_path / "roads.qgz")
+    assert project.write(path)
+    server.gate = threading.Event()
     try:
         dock.sync_active_layer()
-        QgsProject.instance().removeMapLayer(layer.id())
+        assert server.writing.wait(5)  # test-wait: switch projects during the POST
+        project.clear()
+        if during == "reopened":
+            assert project.read(path)
+            reopened = project.mapLayer(layer_id)
+            assert reopened.startEditing()
+            _rename(reopened, 1, "pending")
+        elif during == "other":
+            other = QgsVectorLayer("Point?field=name:string", "Other", "memory")
+            other.setId(layer_id)
+            assert other.setReadOnly(True)
+            project.addMapLayer(other)
     finally:
         server.gate.set()
     settle(dock)
+    if during == "other":
+        assert other.readOnly()
+        assert other.fields().names() == ["name"]
+    if during == "reopened":
+        assert reopened.isModified()
+        assert reopened.getFeature(_fid(reopened, 1))["name"] == "pending"
+        assert reopened.rollBack()
+    project.clear()
+    assert project.read(path)
+    layer = project.mapLayer(layer_id)
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not questions
     assert [method for method, *_ in server.writes] == ["POST"]
-    assert "Synchronized 1 change" in _shown(dock)
+    assert "could not be stored locally" in _shown(dock)
+    assert "Reload it with Add features" in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
 
 
 def test_a_stopped_sync_still_reports_its_kept_edits_as_unsynced(loaded):

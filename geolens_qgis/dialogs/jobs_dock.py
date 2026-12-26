@@ -64,6 +64,15 @@ class Run:
     # Consecutive failed status requests since its publish ended.
     poll_failures: int = 0
 
+    @property
+    def polling_stopped(self) -> bool:
+        return self.poll_failures >= publish_run.MAX_POLL_FAILURES
+
+    def job_status(self, job: publish_run.JobState) -> str:
+        if self.polling_stopped and not job.ended:
+            return tr("unknown")
+        return status_text("held" if job.held else job.status)
+
 
 def status_text(status: str) -> str:
     return {
@@ -104,7 +113,7 @@ class _Watcher(QObject):
 
 
 class JobsDock(QDockWidget):
-    """Lists publishes with their jobs: Cancel, Retry, View messages, View result.
+    """Lists publishes with their jobs: Cancel, View messages, View result.
 
     `run_finished` carries the `Run` once its publish task has ended and its
     keys are written.
@@ -121,7 +130,7 @@ class JobsDock(QDockWidget):
         # Tasks the dock started, kept alive until they end.
         self._keep: dict[int, QgsTask] = {}
         self._polling = False
-        # Jobs with a Cancel or Retry request in flight.
+        # Jobs with a Cancel request in flight.
         self._sending: set[str] = set()
         widget = QWidget()
         layout = QVBoxLayout(widget)
@@ -139,12 +148,10 @@ class JobsDock(QDockWidget):
         layout.addWidget(self.tree, 1)
         buttons = QHBoxLayout()
         self.cancel_button = QPushButton(tr("&Cancel"))
-        self.retry_button = QPushButton(tr("&Retry"))
         self.messages_button = QPushButton(tr("View &messages"))
         self.result_button = QPushButton(tr("View r&esult"))
         for button, handler in (
             (self.cancel_button, self.cancel_selected),
-            (self.retry_button, self.retry_selected),
             (self.messages_button, self.show_messages),
             (self.result_button, self.show_result),
         ):
@@ -225,23 +232,38 @@ class JobsDock(QDockWidget):
         selected = self._selection()
         self.tree.clear()
         for run in self.runs:
+            status = status_text(run.status)
+            if (
+                run.status == FINISHED
+                and run.outcome
+                and any(
+                    d.job_id in run.jobs and not run.jobs[d.job_id].ended
+                    for d in run.outcome.datasets
+                )
+            ):
+                status = (
+                    tr("unknown") if run.polling_stopped else tr("still being written")
+                )
+            # QGIS reports 100 before it signals the task's final status.
+            show_progress = run.status == RUNNING and run.progress < 100
             top = QTreeWidgetItem(
                 [
                     tr("{title} ({server})").format(title=run.title, server=run.server),
-                    status_text(run.status),
-                    f"{int(run.progress)} %" if run.status == RUNNING else "",
+                    status,
+                    f"{int(run.progress)} %" if show_progress else "",
                 ]
             )
             top.setData(0, Qt.ItemDataRole.UserRole, (id(run), ""))
             self.tree.addTopLevelItem(top)
             for job in run.jobs.values():
-                status = "held" if job.held else job.status
                 progress = (
                     f"{int(job.progress * 100)} %"
-                    if isinstance(job.progress, (int, float)) and not job.ended
+                    if isinstance(job.progress, (int, float))
+                    and not job.ended
+                    and not run.polling_stopped
                     else ""
                 )
-                text = status_text(status)
+                text = run.job_status(job)
                 if job.retention_paused:
                     text = tr("{status}, row retention paused").format(status=text)
                 child = QTreeWidgetItem([job.name, text, progress])
@@ -293,14 +315,11 @@ class JobsDock(QDockWidget):
     def _update_buttons(self):
         run, job = self.selected()
         if job is not None:
-            idle = job.job_id not in self._sending
-            self.cancel_button.setEnabled(idle and not job.ended)
-            self.retry_button.setEnabled(
-                idle and job.status == "failed" and job.can_retry
+            self.cancel_button.setEnabled(
+                job.job_id not in self._sending and not job.ended
             )
         else:
             self.cancel_button.setEnabled(run is not None and run.task is not None)
-            self.retry_button.setEnabled(False)
         self.messages_button.setEnabled(run is not None)
         self.result_button.setEnabled(run is not None and run.card is not None)
 
@@ -314,14 +333,6 @@ class JobsDock(QDockWidget):
             if run.task is not None:
                 run.task.cancel()
             return
-        self._send(run, job, "cancel")
-
-    def retry_selected(self):
-        run, job = self.selected()
-        if run is not None and job is not None:
-            self._send(run, job, "retry")
-
-    def _send(self, run, job, action):
         client = run.client
         job_id = job.job_id
         if job_id in self._sending:
@@ -329,51 +340,26 @@ class JobsDock(QDockWidget):
         self._sending.add(job_id)
         self._update_buttons()
 
-        def work():
-            if action == "cancel":
-                client.cancel_job(job_id)
-                return job_id
-            return client.retry_job(job_id)
-
-        def finished(exception, value=None):
+        def finished(exception, _value=None):
             if sip.isdeleted(self):
                 return
             self._sending.discard(job_id)
             if exception is not None:
                 text = str(exception) if isinstance(exception, GeoLensError) else ""
-                template = (
-                    tr("Couldn't cancel the job for {job}: {error}")
-                    if action == "cancel"
-                    else tr("Couldn't retry the job for {job}: {error}")
-                )
                 run.messages.append(
-                    template.format(job=job.name, error=text or repr(exception))
+                    tr("Couldn't cancel the job for {job}: {error}").format(
+                        job=job.name, error=text or repr(exception)
+                    )
                 )
                 self._refresh()
                 return
-            if action == "cancel":
-                job.status = "cancelled"
-            else:
-                followed = value[0]
-                if followed != job_id:
-                    run.jobs.pop(job_id, None)
-                    job.job_id = followed
-                    run.jobs[followed] = job
-                job.status = "pending"
-                job.error = ""
-                job.can_retry = False
-                run.messages.append(
-                    tr(
-                        "{job} is queued again. Publish again once it finishes "
-                        "to update the map."
-                    ).format(job=job.name)
-                )
+            job.status = "cancelled"
             self._refresh()
             self._start_polling()
 
         task = QgsTask.fromFunction(
             tr("Update a GeoLens job"),
-            lambda _task: (work(),),
+            lambda _task: (client.cancel_job(job_id),),
             on_finished=finished,
             flags=QgsTask.Flag.Silent,
         )
@@ -393,7 +379,7 @@ class JobsDock(QDockWidget):
         return [
             (run, job)
             for run in self.runs
-            if run.task is None and run.poll_failures < publish_run.MAX_POLL_FAILURES
+            if run.task is None and not run.polling_stopped
             for job in run.jobs.values()
             if not job.ended
         ]
@@ -417,7 +403,13 @@ class JobsDock(QDockWidget):
             for key, (client, job_ids) in by_client.items():
                 try:
                     entries = client.job_statuses(job_ids)
-                    found[key] = {str(entry.get("id")): entry for entry in entries}
+                    found[key] = {
+                        str(entry.get("id")): (
+                            entry,
+                            publish_run.read_error(client, entry),
+                        )
+                        for entry in entries
+                    }
                 except Exception:  # broad: one connection must not hide another's jobs
                     found[key] = None
             return found
@@ -440,12 +432,12 @@ class JobsDock(QDockWidget):
                         )
                     )
             for run, job in open_jobs:
-                entry = (found.get(id(run.client)) or {}).get(job.job_id)
-                if entry:
+                answer = (found.get(id(run.client)) or {}).get(job.job_id)
+                if answer:
+                    entry, job.error = answer
                     job.status = str(entry.get("status") or job.status)
                     job.progress = entry.get("progress")
-                    job.error = str(entry.get("error_code") or "")
-                    job.can_retry = entry.get("can_retry") is True
+                    job.step = str(entry.get("current_step") or "")
                     job.retention_paused = publish_run.paused_column(entry)
             self._refresh()
             if not self._unwatched_open_jobs():
@@ -465,9 +457,10 @@ class JobsDock(QDockWidget):
 
     def messages_text(self, run: Run, job=None) -> str:
         if job is not None:
-            lines = [f"{job.name}: {status_text('held' if job.held else job.status)}"]
-            if job.error:
-                lines.append(job.error)
+            lines = [f"{job.name}: {run.job_status(job)}"]
+            reason = publish_run.job_reason(job)
+            if reason:
+                lines += [reason, publish_run.failure_fix(job.status == "cancelled")]
             lines += job.review_reasons
             lines.append(_retention_note(job))
             return "\n".join(line for line in lines if line)
@@ -482,10 +475,10 @@ class JobsDock(QDockWidget):
             for dataset in outcome.datasets:
                 if dataset.reason:
                     lines.append(f"{dataset.name}: {dataset.reason}")
+                if dataset.job_failed:
+                    lines.append(publish_run.failure_fix(dataset.cancelled))
         lines += [_retention_note(job) for job in run.jobs.values()]
         if outcome is not None:
-            if outcome.map_waiting:
-                lines.append(outcome.map_waiting)
             if outcome.error is not None:
                 lines.append(str(outcome.error))
         return "\n".join(line for line in lines if line) or tr("No messages.")
@@ -514,7 +507,7 @@ class JobsDock(QDockWidget):
         if run is None or run.card is None:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle(tr("Shared to GeoLens"))
+        dialog.setWindowTitle(tr("Publish result"))
         layout = QVBoxLayout(dialog)
         layout.addWidget(ResultCard(run.card))
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

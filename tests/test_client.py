@@ -5,6 +5,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
 from geolens_qgis.client import (
+    GeoLensError,
     GeoLensClient,
     parse_dataset,
     parse_tile_scope,
@@ -262,6 +263,15 @@ class ClientTests(unittest.TestCase):
         )
         self.assertEqual([item["id"] for item in collection["features"]], [1, 2])
         self.assertEqual(urlparse(recorder.requests[1].full_url).netloc, "example.com")
+
+    def test_a_page_that_is_not_json_is_said_to_be_no_geolens(self):
+        client = GeoLensClient(
+            "https://example.com", opener=lambda *_, **__: BytesIO(b"<html></html>")
+        )
+        with self.assertRaises(GeoLensError) as raised:
+            client.capabilities(strict=True)
+        self.assertEqual(raised.exception.code, "not_geolens")
+        self.assertIn("isn't GeoLens's", str(raised.exception))
 
     def test_feature_writes_use_expected_methods(self):
         recorder = Recorder([{"id": 9}, {}, {}])

@@ -15,6 +15,8 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urljoin, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
+NOT_GEOLENS = "The answer from this address isn't GeoLens's. Check the server URL."
+
 
 class GeoLensError(RuntimeError):
     """A failed GeoLens request; `status` and `code` are set for an HTTP error."""
@@ -201,7 +203,10 @@ class GeoLensClient:
                 payload = response.read()
                 if raw:
                     return payload
-                return json.loads(payload.decode("utf-8")) if payload else None
+                try:
+                    return json.loads(payload.decode("utf-8")) if payload else None
+                except ValueError as error:
+                    raise GeoLensError(NOT_GEOLENS, code="not_geolens") from error
         except HTTPError as error:
             detail = ""
             try:
@@ -318,11 +323,15 @@ class GeoLensClient:
     def cancel_job(self, job_id: str) -> None:
         self._request(f"/api/jobs/{quote(job_id, safe='')}/cancel", "POST")
 
-    def retry_job(self, job_id: str) -> str:
-        """Queue a failed job again; returns the id of the job to follow."""
-        body = self._request(f"/api/jobs/{quote(job_id, safe='')}/retry", "POST")
-        found = body.get("job_id") if isinstance(body, dict) else None
-        return found if isinstance(found, str) and found else job_id
+    def job_error(self, job_id: str) -> str:
+        """Why a job failed, in the server's words, or "" when it gives none.
+
+        The batch of statuses holds a code at most; only the job itself has
+        the text."""
+        body = self._request(f"/api/jobs/{quote(job_id, safe='')}")
+        text = body.get("error_message") if isinstance(body, dict) else None
+        # A reason GeoLens withholds is one bare word, such as internal_error.
+        return text.strip() if isinstance(text, str) and " " in text.strip() else ""
 
     def job_statuses(self, job_ids: Iterable[str]) -> list[dict[str, Any]]:
         """The status entries of `job_ids`, asked 100 at a time."""

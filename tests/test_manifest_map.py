@@ -9,17 +9,24 @@ pytest.importorskip("pytest_qgis")
 
 import jsonschema  # noqa: E402
 from qgis.core import (  # noqa: E402
+    QgsBookmark,
     QgsColorRampShader,
     QgsContrastEnhancement,
+    QgsCoordinateReferenceSystem,
     QgsPalettedRasterRenderer,
     QgsProject,
     QgsRasterLayer,
     QgsRasterShader,
+    QgsRectangle,
+    QgsReferencedRectangle,
+    QgsSimpleMarkerSymbolLayer,
+    QgsSimpleMarkerSymbolLayerBase,
     QgsSingleBandPseudoColorRenderer,
     QgsVectorLayer,
     QgsVectorTileLayer,
 )
-from qgis.PyQt.QtGui import QColor  # noqa: E402
+from qgis.gui import QgsMapCanvas  # noqa: E402
+from qgis.PyQt.QtGui import QColor, QPainter  # noqa: E402
 from test_publish_dialog import (  # noqa: E402
     FakeServer,
     capabilities,
@@ -36,6 +43,7 @@ from geolens_qgis.publish.manifest import (  # noqa: E402
     Sharing,
     Skipped,
     draft,
+    map_view,
     one_line,
 )
 
@@ -172,7 +180,7 @@ def test_layers_are_sent_top_first_as_qgis_draws_them(tmp_path):
         None,
     ]
     assert entry["basemap_style"] == "openstreetmap"
-    assert [item["path"] for item in losses(entry)] == ["layers[3].style.renderer"]
+    assert [item["path"] for item in losses(entry)] == ["dem"]
 
 
 def test_a_custom_layer_order_is_followed_because_qgis_draws_it():
@@ -210,16 +218,14 @@ def test_the_top_level_group_becomes_the_folder_and_deeper_groups_fold_into_it()
     assert builder(by_name["rivers"])["folder_group_name"] == "Water"
     assert builder(by_name["rivers"])["folder_group_id"] != folder["folder_group_id"]
     index = entry["layers"].index(by_name["paths"])
-    nested = {
-        "path": f"layers[{index}].group",
-        "kind": "nested_group",
-        "detail": 'group "Trails" is folded into folder "Parks"',
-    }
-    assert [item for item in losses(entry) if item["kind"] == "nested_group"] == [
-        nested
+    folded = 'group "Trails" is folded into folder "Parks"'
+    assert [item for item in losses(entry) if item["kind"] == "nested groups"] == [
+        {"path": "paths", "kind": "nested groups", "detail": folded}
     ]
-    assert result.losses["paths"] == [nested]
-    assert entry["loss_report"]["summary"]["nested_group"] == 1
+    assert result.losses["paths"] == [
+        {"path": f"layers[{index}].group", "kind": "nested_group", "detail": folded}
+    ]
+    assert entry["loss_report"]["summary"]["nested groups"] == 1
 
 
 def test_a_grouped_raster_is_placed_in_its_folder(tmp_path):
@@ -302,11 +308,11 @@ def test_names_with_line_breaks_are_one_line_in_the_loss_report():
     )
     assert losses(entry) == [
         {
-            "path": "layers[0].group",
-            "kind": "nested_group",
+            "path": "paths",
+            "kind": "nested groups",
             "detail": 'group "Trails north" is folded into folder "Parks and rec"',
         },
-        {"path": "layers/Sea bed", "kind": "unsupported_layer", "detail": "a b"},
+        {"path": "Sea bed", "kind": "not published", "detail": "a b"},
     ]
 
 
@@ -462,7 +468,7 @@ def test_a_basemap_the_server_lacks_is_reported_not_swapped(new_map):
             else "The existing map keeps its basemap."
         ),
     }
-    assert losses(entry) == [item]
+    assert losses(entry) == [{**item, "path": "OpenStreetMap"}]
     assert result.basemap_losses == [item]
 
 
@@ -514,7 +520,7 @@ def test_layers_left_out_are_listed_in_the_loss_report_but_not_the_basemap():
     ]
     entry, _ = build([parks], basemaps=["openstreetmap"], skipped=skipped)
     assert losses(entry) == [
-        {"path": "layers/Seabed", "kind": "unsupported_layer", "detail": "a mesh layer"}
+        {"path": "Seabed", "kind": "not published", "detail": "a mesh layer"}
     ]
 
 
@@ -568,13 +574,13 @@ def test_raster_styling_geolens_does_not_keep_is_reported(tmp_path):
     entry, result = build([dem, rgb], kinds={dem: RASTER, rgb: RASTER})
     assert losses(entry) == [
         {
-            "path": "layers[0].style.renderer",
-            "kind": "raster_style",
+            "path": "dem",
+            "kind": "raster display",
             "detail": "colour ramp, brightness, contrast or gamma",
         },
         {
-            "path": "layers[1].style.renderer",
-            "kind": "raster_style",
+            "path": "photo",
+            "kind": "raster display",
             "detail": "band combination 3,2,1",
         },
     ]
@@ -652,8 +658,54 @@ def test_a_grey_raster_on_another_band_inverted_and_ranged_is_reported(tmp_path)
     entry, _ = build([grey], kinds={grey: RASTER})
     assert losses(entry) == [
         {
-            "path": "layers[0].style.renderer",
-            "kind": "raster_style",
+            "path": "scan",
+            "kind": "raster display",
             "detail": "band 2, white to black, value range",
         }
     ]
+
+
+def test_map_notes_name_the_layer_and_say_each_problem_once():
+    parks = add(vector("parks"))
+    symbol = parks.renderer().symbol()
+    square = QgsSimpleMarkerSymbolLayer(QgsSimpleMarkerSymbolLayerBase.Shape.Square)
+    symbol.changeSymbolLayer(0, square)
+    parks.setBlendMode(QPainter.CompositionMode.CompositionMode_Multiply)
+    entry, result = build([parks])
+    (note,) = losses(entry)
+    assert (note["path"], note["kind"]) == ("parks", "symbols")
+    assert "Square" in note["detail"] and "blend mode" in note["detail"]
+    assert entry["loss_report"]["summary"] == {"symbols": 1}
+    (items,) = result.losses.values()
+    assert len(items) == 2
+    (row,) = loss_messages(items, parks.name(), parks.id())
+    assert "Square" in row.message and "blend mode" in row.message
+
+
+def test_a_turned_bookmark_opens_turned():
+    bookmark = QgsBookmark()
+    bookmark.setName("Turned")
+    bookmark.setExtent(
+        QgsReferencedRectangle(
+            QgsRectangle(1, 2, 3, 4), QgsCoordinateReferenceSystem("EPSG:4326")
+        )
+    )
+    manager = QgsProject.instance().bookmarkManager()
+    manager.addBookmark(bookmark)
+    bookmark.setRotation(30)
+    manager.addBookmark(bookmark)
+    entry, _ = build([add(vector("parks"))])
+    level, turned = entry["bookmarks"]
+    assert "bearing" not in level
+    assert turned["bearing"] == -30
+
+
+def test_a_canvas_off_the_edge_of_the_world_sends_no_view():
+    canvas = QgsMapCanvas()
+    canvas.resize(400, 400)
+    crs = QgsCoordinateReferenceSystem("EPSG:4326")
+    canvas.setDestinationCrs(crs)
+    canvas.setExtent(QgsRectangle(200, 10, 210, 20))
+    assert map_view(canvas, QgsProject.instance()) is None
+    canvas.setExtent(QgsRectangle(100, 10, 110, 20))
+    assert map_view(canvas, QgsProject.instance())["center"][0] == 105

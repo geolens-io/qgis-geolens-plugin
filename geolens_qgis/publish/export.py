@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import urlparse
+from xml.parsers import expat
 
+from qgis.PyQt.QtCore import QMetaType
 from qgis.core import (
     Qgis,
     QgsFeatureRequest,
@@ -32,12 +34,37 @@ RASTER = "raster"
 # Raster providers that draw pre-rendered tiles, which are not source data.
 _SERVICE_RASTER_PROVIDERS = {"wms", "wmts", "arcgismapserver"}
 _GEOTIFF_SUFFIXES = {".tif", ".tiff"}
+# What a PAM file (.aux.xml) may hold when it has only the statistics and
+# histograms QGIS saves while it draws a raster: each element by its path, with
+# the attributes it may carry.
+_PAM_STATISTICS = {
+    "PAMDataset": set(),
+    "PAMDataset/PAMRasterBand": {"band"},
+    "PAMDataset/PAMRasterBand/Metadata": set(),
+    "PAMDataset/PAMRasterBand/Metadata/MDI": {"key"},
+    "PAMDataset/PAMRasterBand/Histograms": set(),
+    "PAMDataset/PAMRasterBand/Histograms/HistItem": set(),
+    **{
+        f"PAMDataset/PAMRasterBand/Histograms/HistItem/{name}": set()
+        for name in (
+            "HistMin",
+            "HistMax",
+            "BucketCount",
+            "IncludeOutOfRange",
+            "Approximate",
+            "HistCounts",
+        )
+    },
+}
+# A histogram of 16 bit data can have hundreds of thousands of buckets.
+_MAX_PAM_BYTES = 16 * 1024 * 1024
 # Leaves room for the extension and a uniqueness counter in a 255 byte name.
 _MAX_STEM_BYTES = 200
 _UNSAFE_FILE_CHARS = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]')
 # A GeoPackage table must not take the layer's name: a layer called
 # gpkg_contents would collide with the file's own metadata tables.
 _TABLE_NAME = "geolens_table"
+_GEOPACKAGE_DATE = "2000-01-01T00:00:00.000Z"
 _WINDOWS_DEVICE_NAMES = re.compile(r"(?i)(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])")
 
 
@@ -52,6 +79,10 @@ class Issue:
     loss_kind: str = ""
     loss_detail: str = ""
     has_sidecars: bool = False
+    is_raster: bool = False
+    # For a file over the server's limit: its size and the limit, in bytes.
+    size: int = 0
+    limit: int = 0
 
 
 @dataclass(frozen=True)
@@ -121,6 +152,19 @@ def plan_export(
     target = _server_key(server_url)
     for layer in layers:
         layer_id, name = layer.id(), layer.name()
+        if layer.customProperty("geolens/temporary_copy") is True:
+            plan.issues.append(
+                Issue(
+                    "A030",
+                    "warning",
+                    layer_id,
+                    name,
+                    "This temporary copy cannot be published.",
+                    "unsupported_layer",
+                    "temporary copy",
+                )
+            )
+            continue
         dataset_id = layer.customProperty("geolens/dataset_id")
         loaded_from = layer.customProperty("geolens/server")
         # A selection-only request must export those features, not the dataset.
@@ -351,17 +395,55 @@ def _free_name(fields, name: str) -> str:
     return name
 
 
+# What FlatGeobuf can't hold: it turns a date into a timestamp, drops a time of
+# day, refuses JSON and joins the values of a list with commas.
+_GEOPACKAGE_TYPES = (
+    QMetaType.Type.QDate,
+    QMetaType.Type.QTime,
+    QMetaType.Type.QVariantMap,
+    QMetaType.Type.QVariantList,
+    QMetaType.Type.QStringList,
+)
+
+
+def _needs_geopackage(job: _Job) -> bool:
+    return job.kind == TABLE or any(
+        field.type() in _GEOPACKAGE_TYPES for field in job.fields
+    )
+
+
 def _write_vector(job: _Job, path: Path, transform_context, is_canceled) -> None:
+    from osgeo import gdal
+
+    geopackage = _needs_geopackage(job)
+    # Missing from the Python bindings of an old GDAL.
+    set_option = getattr(gdal, "SetThreadLocalConfigOption", lambda *_: None)
     options = QgsVectorFileWriter.SaveVectorOptions()
-    options.driverName = "GPKG" if job.kind == TABLE else "FlatGeobuf"
+    options.driverName = "GPKG" if geopackage else "FlatGeobuf"
     options.fileEncoding = "UTF-8"
     if job.kind == VECTOR:
         # FlatGeobuf refuses features with no geometry while it builds an index.
         options.layerOptions = ["SPATIAL_INDEX=NO"]
-    elif job.kind == TABLE:
-        # The driver would adopt a source field called "fid" as its primary key.
-        options.layerOptions = [f"FID={_free_name(job.fields, '_geolens_fid')}"]
-    options.layerName = _TABLE_NAME if job.kind == TABLE else path.stem
+    if geopackage:
+        # The driver would adopt a source field called "fid" as its primary key,
+        # and refuses one named as the geometry column.
+        options.layerOptions = [
+            *options.layerOptions,
+            f"FID={_free_name(job.fields, '_geolens_fid')}",
+            f"GEOMETRY_NAME={_free_name(job.fields, 'geom')}",
+        ]
+        # It also writes the time of the export, and GeoLens takes a file with
+        # another checksum for changed data.
+        set_option("OGR_CURRENT_DATE", _GEOPACKAGE_DATE)
+    try:
+        _write_features(job, path, transform_context, is_canceled, options)
+    finally:
+        if geopackage:
+            set_option("OGR_CURRENT_DATE", None)
+
+
+def _write_features(job, path, transform_context, is_canceled, options) -> None:
+    options.layerName = path.stem if options.driverName == "FlatGeobuf" else _TABLE_NAME
     writer = QgsVectorFileWriter.create(
         str(path), job.fields, job.wkb_type, job.crs, transform_context, options
     )
@@ -384,10 +466,34 @@ def _write_vector(job: _Job, path: Path, transform_context, is_canceled) -> None
     del writer
     if not flushed:
         raise ExportError(f"Could not export {job.name}: {error}")
-    if _feature_count(path) != written:
+    is_vector_file = options.driverName == "GPKG" and job.kind == VECTOR
+    emptied = not is_vector_file or _drop_empty_geometries(path)
+    if not emptied or _feature_count(path) != written:
         raise ExportError(
             f"Could not export {job.name}: the file was not written fully."
         )
+
+
+def _drop_empty_geometries(path: Path) -> bool:
+    """Store no geometry where QGIS wrote an empty one for a feature without;
+    False when the file couldn't be changed."""
+    from osgeo import gdal, ogr
+
+    # GDAL raises or only notes an error, as whoever used it last set it up.
+    gdal.ErrorReset()
+    try:
+        dataset = ogr.Open(str(path), 1)
+        if dataset is None:
+            return False
+        column = dataset.GetLayer(0).GetGeometryColumn()
+        # Both names are the export's own: _TABLE_NAME, and "geom" after underscores.
+        dataset.ExecuteSQL(
+            f'UPDATE "{_TABLE_NAME}" SET "{column}" = NULL '  # nosec B608
+            f'WHERE ST_IsEmpty("{column}")'
+        )
+    except RuntimeError:
+        return False
+    return gdal.GetLastErrorType() < gdal.CE_Failure
 
 
 def _feature_count(path: Path) -> int | None:
@@ -400,11 +506,54 @@ def _feature_count(path: Path) -> int | None:
         return None
 
 
+def _holds_only_statistics(pam: Path) -> bool:
+    """Whether a PAM file has nothing but statistics and histograms.
+
+    Anything not listed in `_PAM_STATISTICS`, a document type declaration, and
+    a file that is too large or can't be read all count as something else.
+    """
+    parents: list[str] = []
+
+    def refuse(*_):
+        raise ValueError("not a statistics file")
+
+    def start(tag, attributes):
+        parents.append(tag)
+        allowed = _PAM_STATISTICS.get("/".join(parents))
+        if allowed is None or not attributes.keys() <= allowed:
+            refuse()
+        if tag == "MDI" and not attributes.get("key", "").startswith("STATISTICS_"):
+            refuse()
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _tag: parents.pop()
+    try:
+        with pam.open("rb") as stream:
+            data = stream.read(_MAX_PAM_BYTES + 1)
+        if len(data) > _MAX_PAM_BYTES:
+            return False
+        parser.Parse(data, True)
+    except (OSError, ValueError, LookupError, expat.ExpatError):
+        return False
+    return True
+
+
+def _is_spare(extra: Path, geotiff: Path) -> bool:
+    """Whether the upload loses nothing without `extra`: GeoLens builds its own
+    overviews and computes its own statistics."""
+    name = extra.name.lower()
+    if name == f"{geotiff.name}.ovr".lower():
+        return True
+    return name.endswith(".aux.xml") and _holds_only_statistics(extra)
+
+
 def _geotiff_path(layer) -> Path | Issue:
     """The layer's own GeoTIFF, when that file alone describes the raster.
 
     GDAL lists every file a dataset depends on, so a TIFF that also needs a
-    world file, PAM or other sidecar can't be uploaded bare. Neither can one
+    world file, mask or other sidecar can't be uploaded bare. Neither can one
     whose layer CRS was overridden in QGIS, since the file would still carry
     the old projection.
     """
@@ -420,10 +569,12 @@ def _geotiff_path(layer) -> Path | Issue:
     dataset = gdal.Open(str(path))
     if dataset is None:
         return _unsupported_raster(layer)
-    files = dataset.GetFileList()
+    files = [Path(name) for name in dataset.GetFileList() or ()]
     dataset = None
-    if len(files) != 1:
-        return _unsupported_raster(layer, has_sidecars=len(files) > 1)
+    if path not in files:
+        return _unsupported_raster(layer)
+    if not all(_is_spare(extra, path) for extra in files if extra != path):
+        return _unsupported_raster(layer, has_sidecars=True)
     return path
 
 
@@ -479,7 +630,7 @@ class ExportTask(QgsTask):
     def _export(self, job: _Job) -> ExportedLayer:
         path = job.existing_geotiff
         if path is None:
-            suffix = ".fgb" if job.kind == VECTOR else ".gpkg"
+            suffix = ".gpkg" if _needs_geopackage(job) else ".fgb"
             path = _unique_path(self.folder, safe_file_stem(job.name), suffix)
         try:
             if job.existing_geotiff is None:
@@ -498,8 +649,10 @@ class ExportTask(QgsTask):
                     "error",
                     job.layer_id,
                     job.name,
-                    f"The exported file is {size:,} bytes, over the server's "
-                    f"limit of {self.max_file_size_bytes:,}.",
+                    "The exported file is larger than the server accepts.",
+                    is_raster=job.kind == RASTER,
+                    size=size,
+                    limit=self.max_file_size_bytes,
                 )
             )
         return ExportedLayer(

@@ -17,6 +17,8 @@ LAYER_PROPERTY = "geolens/publish/{server}"
 PROJECT_SCOPE = "geolens"
 MAP_ENTRY = "map/{server}"
 SHARING_ENTRY = "sharing/{server}"
+DETAILS_ENTRY = "details/{server}"
+NEW_ENTRY = "new/{server}"
 
 
 def server_hash(url: str) -> str:
@@ -94,12 +96,44 @@ def remember_sharing(project, server_url: str, level: str, groups: list[str]):
     )
 
 
+def remembered_details(project, server_url: str) -> dict[str, Any]:
+    """What the dialog held for the map last published to this server, or {}:
+    `name`, `description`, `tags`, `collection` as sent, `collection_name`, and
+    `left_out`, the ids of the layers not ticked."""
+    return _project_entry(project, DETAILS_ENTRY, server_url)
+
+
+def remember_details(project, server_url: str, details: dict[str, Any]) -> None:
+    project.writeEntry(
+        PROJECT_SCOPE,
+        _project_key(DETAILS_ENTRY, server_hash(server_url)),
+        json.dumps(details, separators=(",", ":")),
+    )
+
+
+def new_items(project, server_url: str) -> dict[str, str]:
+    """The keys of the new items a publish began to make in place of the ones
+    the project names, by layer id, "" for the map. An item is done once its
+    own entry holds that key."""
+    found = _project_entry(project, NEW_ENTRY, server_url)
+    return {item: key for item, key in found.items() if isinstance(key, str) and key}
+
+
+def remember_new_items(project, server_url: str, items: dict[str, str]) -> None:
+    if items != new_items(project, server_url):
+        project.writeEntry(
+            PROJECT_SCOPE,
+            _project_key(NEW_ENTRY, server_hash(server_url)),
+            json.dumps(items, separators=(",", ":")),
+        )
+
+
 def assign_keys(
     layers: Iterable,
     server_url: str,
     fresh: dict[str, str] | None = None,
     *,
-    ignore_stored: bool = False,
+    unlinked: Iterable[str] = (),
 ) -> tuple[dict[str, str], set[str]]:
     """The manifest key each layer publishes under on this server.
 
@@ -107,8 +141,8 @@ def assign_keys(
     original's key, so of two layers with one key the first keeps it and the
     other gets a fresh one, as does a layer never published here. `fresh`
     holds the fresh keys given so far by layer id, and is updated, so a
-    layer keeps one fresh key until it is published. With `ignore_stored`
-    every layer gets a fresh key, for a publish as new items. Returns the
+    layer keeps one fresh key until it is published. A layer whose id is in
+    `unlinked` gets a fresh key, and no copy takes the key it had. Returns the
     keys by layer id, and the ids of layers that got a fresh key because
     their key was a copy.
     """
@@ -116,13 +150,23 @@ def assign_keys(
     keys: dict[str, str] = {}
     copies: set[str] = set()
     taken: set[str] = set()
-    for layer in layers:
-        key = (
-            None
-            if ignore_stored
-            else layer_entry(layer, server_url).get("manifest_key")
+    unlinked = set(unlinked)
+    entries = [
+        (layer, layer_entry(layer, server_url).get("manifest_key")) for layer in layers
+    ]
+    # A resumed owner keeps its key. Reserve relinquished keys before any
+    # remaining duplicates can claim them, regardless of tree order.
+    entries.sort(
+        key=lambda pair: (
+            fresh.get(pair[0].id()) != pair[1],
+            pair[0].id() not in unlinked,
         )
-        if isinstance(key, str) and key and key not in taken:
+    )
+    for layer, key in entries:
+        if key and layer.id() in unlinked:
+            keys[layer.id()] = fresh.setdefault(layer.id(), new_key())
+            taken.add(key)
+        elif isinstance(key, str) and key and key not in taken:
             keys[layer.id()] = key
         else:
             if isinstance(key, str) and key:

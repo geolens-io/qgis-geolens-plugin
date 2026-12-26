@@ -20,6 +20,7 @@ from qgis.core import (
 )
 
 from ..i18n import tr
+from .analyze import note_items
 from .export import _SERVICE_RASTER_PROVIDERS, RASTER, TABLE, VECTOR
 from .metadata import dataset_metadata
 from .style.layer import MAX_NAME, convert_layer
@@ -199,6 +200,10 @@ def one_line(text: str) -> str:
     return " ".join("".join(kept).split())
 
 
+def _note_name(name: str) -> str:
+    return one_line(name) or tr("Layer")
+
+
 def _trim(text: str, limit: int) -> str:
     return (text or "").strip()[:limit]
 
@@ -207,6 +212,11 @@ def _to_wgs84(project, crs):
     return QgsCoordinateTransform(
         crs, QgsCoordinateReferenceSystem(WGS84), project.transformContext()
     )
+
+
+def _bearing(rotation: float) -> float:
+    # QGIS turns the map clockwise; a web map bearing turns the camera.
+    return round(((-rotation + 180) % 360) - 180, 2)
 
 
 def map_view(canvas, project) -> dict[str, Any] | None:
@@ -219,13 +229,15 @@ def map_view(canvas, project) -> dict[str, Any] | None:
         center = _to_wgs84(project, crs).transform(extent.center())
     except QgsCsException:
         return None
+    if not (abs(center.x()) <= 180 and abs(center.y()) <= 90):
+        # Off the edge of the world, where a web map can't be centred.
+        return None
     zoom = min(24.0, max(0.0, scale_to_zoom(canvas.scale())))
     view = {
         "center": [round(center.x(), 6), round(center.y(), 6)],
         "zoom": zoom,
     }
-    # QGIS turns the map clockwise; a web map bearing turns the camera.
-    bearing = round(((-canvas.rotation() + 180) % 360) - 180, 2)
+    bearing = _bearing(canvas.rotation())
     if bearing:
         view["bearing"] = bearing
     return view
@@ -244,12 +256,14 @@ def bookmarks(project) -> list[dict[str, Any]]:
         east, north = min(180.0, box.xMaximum()), min(90.0, box.yMaximum())
         name = _trim(bookmark.name(), MAX_BOOKMARK_NAME)
         if name and west < east and south < north:
-            found.append(
-                {
-                    "name": name,
-                    "extent": [round(v, 6) for v in (west, south, east, north)],
-                }
-            )
+            mark = {
+                "name": name,
+                "extent": [round(v, 6) for v in (west, south, east, north)],
+            }
+            bearing = _bearing(bookmark.rotation())
+            if bearing:
+                mark["bearing"] = bearing
+            found.append(mark)
     return found
 
 
@@ -545,7 +559,7 @@ def draft(
         if placement:
             losses = losses + _place_in_folder(entry, index, placement)
         layers.append(entry)
-        loss_items.extend(losses)
+        loss_items.extend(note_items(_note_name(choice.layer.name()), losses))
         if losses:
             result.losses[choice.key] = losses
     if not layers:
@@ -602,13 +616,12 @@ def draft(
                     "detail": f"{why} {fallback}",
                 }
             ]
-    loss_items.extend(result.basemap_losses)
+    if result.basemap_losses:
+        loss_items.extend(note_items(_note_name(base.name()), result.basemap_losses))
     for layer in skipped or ():
         if base is None or layer.layer_id != base.id():
-            item = {"path": f"layers/{one_line(layer.name)}", "kind": layer.kind}
-            if layer.detail:
-                item["detail"] = one_line(layer.detail)
-            loss_items.append(item)
+            left_out = {"kind": layer.kind, "detail": one_line(layer.detail)}
+            loss_items.extend(note_items(_note_name(layer.name), [left_out]))
     entry["styling"] = styling
     entry.update(sharing.fields())
     if loss_items:

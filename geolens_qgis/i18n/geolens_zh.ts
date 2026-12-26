@@ -44,10 +44,6 @@
         <translation>发布(&amp;P)</translation>
     </message>
     <message>
-        <source>&amp;Retry</source>
-        <translation>重试(&amp;R)</translation>
-    </message>
-    <message>
         <source>&amp;Run fix</source>
         <translation>执行修复(&amp;R)</translation>
     </message>
@@ -56,8 +52,16 @@
         <translation>服务器(&amp;S)：</translation>
     </message>
     <message>
+        <source>&amp;Share like the originals</source>
+        <translation>与原项目相同(&amp;S)</translation>
+    </message>
+    <message>
         <source>&amp;Tags:</source>
         <translation>标签(&amp;T)：</translation>
+    </message>
+    <message>
+        <source>&amp;Use default sharing</source>
+        <translation>使用默认共享设置(&amp;U)</translation>
     </message>
     <message>
         <source>A Publish API key can't make anything public.</source>
@@ -208,6 +212,10 @@
         <translation>旧版 GeoLens 保存的 API 密钥没有记录所属服务器，因此不会自动填入。请为对应的服务器重新粘贴。</translation>
     </message>
     <message>
+        <source>Analyze found nothing to report.</source>
+        <translation>分析没有发现需要报告的问题。</translation>
+    </message>
+    <message>
         <source>Analyze messages</source>
         <translation>分析消息</translation>
     </message>
@@ -292,6 +300,14 @@
         <translation>使用 GeoLens 检查发布</translation>
     </message>
     <message>
+        <source>Check the connection</source>
+        <translation>请检查连接</translation>
+    </message>
+    <message>
+        <source>Check the layer in QGIS, then run Analyze and publish again.</source>
+        <translation>请在 QGIS 中检查该图层，然后运行分析并重新发布。</translation>
+    </message>
+    <message>
         <source>Check what would be published. The files uploaded for the check are removed afterwards.</source>
         <translation>检查将要发布的内容。为检查而上传的文件随后会被删除。</translation>
     </message>
@@ -314,6 +330,10 @@
     <message>
         <source>Click OK again to save the connection without it.</source>
         <translation>再次点击“确定”即可在不含它的情况下保存连接。</translation>
+    </message>
+    <message>
+        <source>Clip, compress or resample the raster, or ask an admin to raise the limit</source>
+        <translation>请裁剪、压缩或重采样栅格，或请管理员提高上限</translation>
     </message>
     <message>
         <source>Close</source>
@@ -404,12 +424,12 @@
         <translation>无法连接到服务器。请检查地址和网络连接。</translation>
     </message>
     <message>
-        <source>Couldn't retry the job for {job}: {error}</source>
-        <translation>无法重试 {job} 的作业：{error}</translation>
-    </message>
-    <message>
         <source>Create a key with the Publish scope in Settings &gt; API keys</source>
         <translation>在“设置 &gt; API 密钥”中创建具有发布范围的密钥</translation>
+    </message>
+    <message>
+        <source>Created (QGIS ID → server ID) {ids}.</source>
+        <translation>已创建（QGIS ID → 服务器 ID）{ids}。</translation>
     </message>
     <message>
         <source>Data replaced or sharing updated</source>
@@ -436,6 +456,10 @@
         <translation>删除 GeoLens 要素</translation>
     </message>
     <message>
+        <source>Deleted (server ID) {ids}.</source>
+        <translation>已删除（服务器 ID）{ids}。</translation>
+    </message>
+    <message>
         <source>Documentation</source>
         <translation>文档</translation>
     </message>
@@ -454,6 +478,14 @@
     <message>
         <source>Drawing the map thumbnail…</source>
         <translation>正在绘制地图缩略图…</translation>
+    </message>
+    <message>
+        <source>Each layer is published under its own name.</source>
+        <translation>每个图层都以自己的名称发布。</translation>
+    </message>
+    <message>
+        <source>Each layer keeps its own</source>
+        <translation>每个图层保留各自的值</translation>
     </message>
     <message>
         <source>Edit</source>
@@ -532,12 +564,16 @@
         <translation>要素 {gid} 丢失了几何，GeoLens 无法存储这样的要素。请撤销该编辑或删除此要素。</translation>
     </message>
     <message>
+        <source>Fields hidden in QGIS are published with the data, and whoever can open the dataset can read them: {fields}.</source>
+        <translation>在 QGIS 中隐藏的字段会随数据一起发布，能打开该数据集的人都可以读取：{fields}。</translation>
+    </message>
+    <message>
         <source>Filter by type</source>
         <translation>按类型筛选</translation>
     </message>
     <message>
-        <source>Filter features, simplify, or ask the admin</source>
-        <translation>筛选要素、简化，或联系管理员</translation>
+        <source>Filter or simplify the features, or ask an admin to raise the limit</source>
+        <translation>请筛选或简化要素，或请管理员提高上限</translation>
     </message>
     <message>
         <source>Filter the layer in GeoLens, or accept</source>
@@ -580,12 +616,36 @@
         <translation>GeoLens 连接</translation>
     </message>
     <message>
+        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Synchronization is disabled. Export your edits to separate files and verify the field values and feature IDs in each export before closing QGIS.</source>
+        <translation>GeoLens 无法将 {layer} 与原图层分离。请勿保存这两个图层。同步已停用。请将修改分别导出到不同的文件，并在关闭 QGIS 前核对每个文件中的字段值和要素 ID。</translation>
+    </message>
+    <message>
         <source>GeoLens couldn't confirm that the dataset is still the one this layer was loaded from, so new features weren't sent. Try again, or load the dataset again with Add features.</source>
         <translation>GeoLens 无法确认该数据集仍是加载此图层时所用的数据集，因此未发送新要素。请重试，或用“添加要素”重新加载该数据集。</translation>
     </message>
     <message>
         <source>GeoLens couldn't confirm which version of the dataset was loaded, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>GeoLens 无法确认加载的是数据集的哪个版本，因此此图层已禁用同步。请重新添加后再编辑。</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't finish saving the layer's data.</source>
+        <translation>GeoLens 无法完成图层数据的保存。</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't load the layer's features.</source>
+        <translation>GeoLens 无法加载该图层的要素。</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't publish the layer's data.</source>
+        <translation>GeoLens 无法发布该图层的数据。</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't read or convert the raster file.</source>
+        <translation>GeoLens 无法读取或转换栅格文件。</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't read the uploaded file.</source>
+        <translation>GeoLens 无法读取上传的文件。</translation>
     </message>
     <message>
         <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
@@ -614,6 +674,10 @@
     <message>
         <source>GeoLens didn't say who can open the published items, so Analyze stopped.</source>
         <translation>GeoLens 未说明谁可以打开已发布的项目，因此分析已停止。</translation>
+    </message>
+    <message>
+        <source>GeoLens doesn't list this layer's job any more.</source>
+        <translation>GeoLens 中已不再列出该图层的作业。</translation>
     </message>
     <message>
         <source>GeoLens for QGIS</source>
@@ -684,6 +748,10 @@
         <translation>信息</translation>
     </message>
     <message>
+        <source>It creates a new map: {name}</source>
+        <translation>它会创建新地图：{name}</translation>
+    </message>
+    <message>
         <source>Item</source>
         <translation>项目</translation>
     </message>
@@ -728,6 +796,10 @@
         <translation>要共享的图层</translation>
     </message>
     <message>
+        <source>Leave what this project published to this server before as it is, and publish new items instead.</source>
+        <translation>保留此项目以前发布到该服务器的内容，改为发布新项目。</translation>
+    </message>
+    <message>
         <source>Line layer</source>
         <translation>线图层</translation>
     </message>
@@ -750,6 +822,10 @@
     <message>
         <source>Map: {name}</source>
         <translation>地图：{name}</translation>
+    </message>
+    <message>
+        <source>Map: {name}, which will be called "{new_name}"</source>
+        <translation>地图：{name}，将改名为“{new_name}”</translation>
     </message>
     <message>
         <source>Message</source>
@@ -792,6 +868,10 @@
         <translation>新建连接</translation>
     </message>
     <message>
+        <source>New copy</source>
+        <translation>新副本</translation>
+    </message>
+    <message>
         <source>New data</source>
         <translation>新数据</translation>
     </message>
@@ -810,6 +890,10 @@
     <message>
         <source>No datasets match this filter.</source>
         <translation>没有数据集符合此筛选条件。</translation>
+    </message>
+    <message>
+        <source>No layer comparison available.</source>
+        <translation>暂无可用的图层对比。</translation>
     </message>
     <message>
         <source>No local changes to synchronize.</source>
@@ -872,6 +956,10 @@
         <translation>只发布符合此图层过滤条件的要素。</translation>
     </message>
     <message>
+        <source>Only the last new feature went into the replacement dataset. Earlier server IDs may now refer to different features.</source>
+        <translation>只有最后一个新要素被添加到了替换后的数据集中。之前的服务器 ID 现在可能指向其他要素。</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>打开</translation>
     </message>
@@ -916,8 +1004,8 @@
         <translation>组织</translation>
     </message>
     <message>
-        <source>Other items: {count}</source>
-        <translation>其他项目：{count}</translation>
+        <source>Original</source>
+        <translation>原项目</translation>
     </message>
     <message>
         <source>Overwrite on GeoLens?</source>
@@ -964,12 +1052,24 @@
         <translation>作为新项目发布(&amp;N)</translation>
     </message>
     <message>
+        <source>Publish as a new map</source>
+        <translation>作为新地图发布</translation>
+    </message>
+    <message>
+        <source>Publish as new</source>
+        <translation>作为新项目发布</translation>
+    </message>
+    <message>
         <source>Publish as new keeps those items as they are and publishes new ones instead.</source>
         <translation>“作为新项目发布”会保留这些项目不变，并改为发布新项目。</translation>
     </message>
     <message>
         <source>Publish fewer layers, or split into several maps</source>
         <translation>发布更少的图层，或拆分为多个地图</translation>
+    </message>
+    <message>
+        <source>Publish less data, or ask an admin to raise the limit</source>
+        <translation>请减少发布的数据，或请管理员提高上限</translation>
     </message>
     <message>
         <source>Publish progress</source>
@@ -982,6 +1082,10 @@
     <message>
         <source>Publish the selected layers to GeoLens</source>
         <translation>将所选图层发布到 GeoLens</translation>
+    </message>
+    <message>
+        <source>Publish this layer as a new dataset</source>
+        <translation>将此图层作为新数据集发布</translation>
     </message>
     <message>
         <source>Publish this project's layers and a map to GeoLens</source>
@@ -1022,6 +1126,10 @@
     <message>
         <source>QGIS could not create the GeoLens vector tile layer</source>
         <translation>QGIS 无法创建 GeoLens 矢量瓦片图层</translation>
+    </message>
+    <message>
+        <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
+        <translation>QGIS 已停止等待，但 GeoLens 可能仍在写入数据。请先查看 GeoLens 作业，再重新发布。</translation>
     </message>
     <message>
         <source>QGIS was still reading an older copy of this layer, so nothing was sent. Synchronize again.</source>
@@ -1072,6 +1180,10 @@
         <translation>要移除连接 {name} 吗？它使用的 API 密钥仍会保留在 QGIS 认证数据库中。</translation>
     </message>
     <message>
+        <source>Remove the fields from the layer, or accept</source>
+        <translation>从图层中移除这些字段，或接受</translation>
+    </message>
+    <message>
         <source>Remove the join, or accept</source>
         <translation>移除该表连接，或接受</translation>
     </message>
@@ -1112,12 +1224,16 @@
         <translation>{name} 的行保留期限已暂停，因为新数据中有些行早于 {column} 规则的保留范围。没有删除任何行。如需重新启用保留期限，请在数据集页面的“结构 → 保留期限”中检查该规则并保存。</translation>
     </message>
     <message>
-        <source>Run Analyze first.</source>
-        <translation>请先运行分析。</translation>
+        <source>Run Analyze again to publish it as a new dataset.</source>
+        <translation>请重新运行分析，将其作为新数据集发布。</translation>
     </message>
     <message>
-        <source>Run Analyze to compare.</source>
-        <translation>运行分析以进行对比。</translation>
+        <source>Run Analyze and publish again.</source>
+        <translation>请运行分析并重新发布。</translation>
+    </message>
+    <message>
+        <source>Run Analyze first.</source>
+        <translation>请先运行分析。</translation>
     </message>
     <message>
         <source>Run Analyze to list what would be published.</source>
@@ -1148,6 +1264,14 @@
         <translation>请先保存或放弃编辑，或接受</translation>
     </message>
     <message>
+        <source>Save the project to keep track of this publish.</source>
+        <translation>请保存项目以跟踪此次发布。</translation>
+    </message>
+    <message>
+        <source>Save the project, so the next publish updates these items.</source>
+        <translation>请保存项目，这样下次发布时会更新这些项目。</translation>
+    </message>
+    <message>
         <source>Saved GeoLens connections</source>
         <translation>已保存的 GeoLens 连接</translation>
     </message>
@@ -1174,6 +1298,10 @@
     <message>
         <source>Searching…</source>
         <translation>正在搜索…</translation>
+    </message>
+    <message>
+        <source>See Messages.</source>
+        <translation>请查看消息。</translation>
     </message>
     <message>
         <source>Select an editable feature layer loaded from GeoLens.</source>
@@ -1228,12 +1356,16 @@
         <translation>共享设置</translation>
     </message>
     <message>
+        <source>Share the copies with more people?</source>
+        <translation>要与更多人共享副本吗？</translation>
+    </message>
+    <message>
         <source>Share to GeoLens…</source>
         <translation>共享到 GeoLens…</translation>
     </message>
     <message>
-        <source>Shared to GeoLens</source>
-        <translation>已共享到 GeoLens</translation>
+        <source>Share with &amp;more people</source>
+        <translation>与更多人共享(&amp;M)</translation>
     </message>
     <message>
         <source>Show only vector or only raster datasets.</source>
@@ -1288,6 +1420,10 @@
         <translation>请先将您的编辑同步到 GeoLens</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Do not save either layer. Export your edits separately and use Add features to check the server before reapplying any edits.</source>
+        <translation>同步已停止。{changes} 请勿保存这两个图层中的任何一个。请分别导出您的修改，并用“添加要素”核对服务器上的数据，然后再重新应用修改。</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>已将 {count} 项更改同步到 GeoLens。</translation>
     </message>
@@ -1340,8 +1476,16 @@
         <translation>面板中的 API 密钥不是为 {name} 输入的，因此 GeoLens 不会将其发送到 {target}。请重新粘贴。</translation>
     </message>
     <message>
+        <source>The Sharing level or groups changed after you were asked about the new copies, so nothing was published. Run Analyze again.</source>
+        <translation>在询问新副本之后，共享级别或群组发生了变化，因此未发布任何内容。请重新运行分析。</translation>
+    </message>
+    <message>
         <source>The address of the GeoLens server</source>
         <translation>GeoLens 服务器的地址</translation>
+    </message>
+    <message>
+        <source>The answer from this address isn't GeoLens's. Check the server URL.</source>
+        <translation>此地址的响应不是来自 GeoLens。请检查服务器地址。</translation>
     </message>
     <message>
         <source>The authentication configuration saved for {server} is selected again.</source>
@@ -1356,12 +1500,16 @@
         <translation>该配置已不再被选中。</translation>
     </message>
     <message>
-        <source>The copies would be open to: {who}.</source>
-        <translation>可以打开副本的人：{who}。</translation>
+        <source>The dataset this layer was published to no longer exists in GeoLens, so the layer is published as a new dataset.</source>
+        <translation>此图层以前发布到的数据集在 GeoLens 中已不存在，因此该图层会作为新数据集发布。</translation>
     </message>
     <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>数据集在加载期间被服务器上的新数据替换，因此此图层已禁用同步。请重新添加后再编辑。</translation>
+    </message>
+    <message>
+        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>数据集已被替换。此处列出的所有修改均在替换前完成。服务器 ID 现在可能指向其他要素。</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>
@@ -1376,6 +1524,14 @@
         <translation>从“{table}”连接的字段及其值将随此图层一起发布。移除该表连接后，它们不会被包含。</translation>
     </message>
     <message>
+        <source>The file to upload is {size}. The server accepts {limit} at most.</source>
+        <translation>要上传的文件大小为 {size}。服务器最多接受 {limit}。</translation>
+    </message>
+    <message>
+        <source>The job was cancelled, so this layer's data wasn't published.</source>
+        <translation>作业已取消，因此未发布该图层的数据。</translation>
+    </message>
+    <message>
         <source>The key is encrypted with the QGIS master password and saved with the selected connection. Unchecked, it is kept in memory for this session only.</source>
         <translation>密钥会用 QGIS 主密码加密，并与所选连接一起保存。不勾选时，它只在本次会话中保留在内存里。</translation>
     </message>
@@ -1388,6 +1544,14 @@
         <translation>地图位于 {link}。</translation>
     </message>
     <message>
+        <source>The map or a dataset this publish updates was deleted in GeoLens after Analyze, or who can open it changed, so nothing was published. Run Analyze again.</source>
+        <translation>分析后，此次发布要更新的地图或某个数据集已在 GeoLens 中被删除，或可打开它的人发生了变化，因此未发布任何内容。请重新运行分析。</translation>
+    </message>
+    <message>
+        <source>The map this project was published to no longer exists in GeoLens, so this publish makes a new one.</source>
+        <translation>此项目以前发布到的地图在 GeoLens 中已不存在，因此本次发布会创建新地图。</translation>
+    </message>
+    <message>
         <source>The map's styling is replaced with this project's, including edits made in GeoLens.</source>
         <translation>地图的样式将替换为此项目的样式，包括在 GeoLens 中所做的编辑。</translation>
     </message>
@@ -1396,8 +1560,16 @@
         <translation>“添加要素”最多下载的要素数量。瓦片不受此限制。</translation>
     </message>
     <message>
+        <source>The new copy is shared like the original ({now}). Publish asks before it shares the copy with more people ({level}).</source>
+        <translation>新副本的共享方式与原项目相同（{now}）。发布时会先询问，然后才与更多人共享副本（{level}）。</translation>
+    </message>
+    <message>
         <source>The new map uses the server default.</source>
         <translation>新地图使用服务器的默认底图。</translation>
+    </message>
+    <message>
+        <source>The original's groups are unavailable. By default, only the owner and administrators can open the new copy. Publish asks before sharing it with more people ({level}).</source>
+        <translation>无法获取原件的群组信息。默认情况下，只有所有者和管理员可以打开新副本。发布时，系统会先询问您是否要与更多人共享副本（{level}）。</translation>
     </message>
     <message>
         <source>The owner and GeoLens administrators can open it.</source>
@@ -1410,6 +1582,10 @@
     <message>
         <source>The project's basemap is hidden. GeoLens always shows a basemap.</source>
         <translation>项目的底图已隐藏。GeoLens 始终显示底图。</translation>
+    </message>
+    <message>
+        <source>The publish to {server} ended. See GeoLens Jobs.</source>
+        <translation>到 {server} 的发布已结束。请查看“GeoLens 作业”。</translation>
     </message>
     <message>
         <source>The publish was cancelled while GeoLens wrote the data, so the map wasn't updated. Publish again once the jobs finish.</source>
@@ -1480,6 +1656,10 @@
         <translation>服务器发来的响应 GeoLens 无法读取，它运行的版本可能不兼容。</translation>
     </message>
     <message>
+        <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
+        <translation>“常规”选项卡中的共享设置可能会让更多人获得访问权限。如果无法获取原件的群组信息，默认情况下只有所有者和管理员可以打开新副本。</translation>
+    </message>
+    <message>
         <source>These groups won't see it: {groups}.</source>
         <translation>这些组将看不到它：{groups}。</translation>
     </message>
@@ -1498,6 +1678,10 @@
     <message>
         <source>This GeoTIFF will be skipped because it has sidecar files.</source>
         <translation>此 GeoTIFF 带有辅助文件，将被跳过。</translation>
+    </message>
+    <message>
+        <source>This dataset was replaced on the GeoLens server after some edits were accepted. Server IDs may now refer to different features. Load the dataset again with Add features and check the changes before reapplying any edits.</source>
+        <translation>GeoLens 服务器接受了部分修改后，此数据集被替换。服务器 ID 现在可能指向其他要素。请用“添加要素”重新加载数据集并核对变更，然后再重新应用修改。</translation>
     </message>
     <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
@@ -1536,8 +1720,20 @@
         <translation>此图层为空，将被跳过。</translation>
     </message>
     <message>
+        <source>This layer is published as a new dataset. The dataset published before stays in GeoLens.</source>
+        <translation>此图层作为新数据集发布。以前发布的数据集保留在 GeoLens 中。</translation>
+    </message>
+    <message>
         <source>This layer isn't ticked under Include in map, so it leaves the map. Its dataset and sharing in GeoLens stay as they are.</source>
         <translation>此图层未在“包含在地图中”下勾选，因此会从地图中移除。它在 GeoLens 中的数据集和共享设置保持不变。</translation>
+    </message>
+    <message>
+        <source>This layer's dataset is still in GeoLens, but it belongs to someone else now, so nothing replaces it and no copy is made.</source>
+        <translation>此图层的数据集仍在 GeoLens 中，但现在属于其他人，因此不会替换它，也不会创建副本。</translation>
+    </message>
+    <message>
+        <source>This layer's dataset was deleted in GeoLens after Analyze.</source>
+        <translation>分析后，此图层的数据集已在 GeoLens 中被删除。</translation>
     </message>
     <message>
         <source>This layer's filter isn't published. It was loaded from this GeoLens, so the map shows its whole dataset.</source>
@@ -1552,8 +1748,16 @@
         <translation>此次发布将创建 {count} 个数据集，而您的配额仅允许再创建 {quota} 个。</translation>
     </message>
     <message>
+        <source>This publish makes a new map. The map published before stays in GeoLens.</source>
+        <translation>本次发布会创建新地图。以前发布的地图保留在 GeoLens 中。</translation>
+    </message>
+    <message>
         <source>This publish replaces or updates items on {server}:</source>
         <translation>此次发布将替换或更新 {server} 上的项目：</translation>
+    </message>
+    <message>
+        <source>This publishes new items. The ones published before stay in GeoLens.</source>
+        <translation>会发布新项目。以前发布的项目保留在 GeoLens 中。</translation>
     </message>
     <message>
         <source>This server does not offer the project's basemap.</source>
@@ -1576,6 +1780,10 @@
         <translation>请重新运行分析。</translation>
     </message>
     <message>
+        <source>Two layers were editing the same file. Fields in {layer} may show the wrong values until you save. Save your edits before making more changes. Export this copy before closing QGIS or unloading GeoLens. You cannot synchronize or publish it.</source>
+        <translation>两个图层正在编辑同一文件。保存前，{layer} 中的字段可能显示错误的值。请先保存修改，再继续编辑。关闭 QGIS 或停用 GeoLens 前，请导出此副本。此副本无法同步或发布。</translation>
+    </message>
+    <message>
         <source>Type</source>
         <translation>类型</translation>
     </message>
@@ -1594,6 +1802,10 @@
     <message>
         <source>Update a GeoLens job</source>
         <translation>更新 GeoLens 作业</translation>
+    </message>
+    <message>
+        <source>Updated (server ID) {ids}.</source>
+        <translation>已更新（服务器 ID）{ids}。</translation>
     </message>
     <message>
         <source>Upgrade GeoLens</source>
@@ -1636,12 +1848,12 @@
         <translation>变更内容</translation>
     </message>
     <message>
-        <source>What will be published</source>
-        <translation>将要发布的内容</translation>
+        <source>What this publish replaces</source>
+        <translation>本次发布会替换的内容</translation>
     </message>
     <message>
-        <source>Who can open the new copies changed after you chose Publish as new, so nothing was published. Run Analyze again.</source>
-        <translation>在您选择“作为新项目发布”后，可以打开新副本的人发生了变化，因此未发布任何内容。请重新运行分析。</translation>
+        <source>What will be published</source>
+        <translation>将要发布的内容</translation>
     </message>
     <message>
         <source>Who can open the original items changed or couldn't be read, so nothing was published. Run Analyze again.</source>
@@ -1652,8 +1864,12 @@
         <translation>原始项目的访问权限发生了变化或无法读取，因此未创建新地图。已复制的数据保留在 GeoLens 中。请重新运行分析。</translation>
     </message>
     <message>
-        <source>With Publish as new, more people could open the copies of these items than can open the items now:</source>
-        <translation>如果选择“作为新项目发布”，能打开以下项目副本的人会比现在能打开这些项目的人更多：</translation>
+        <source>Who could open the new copies</source>
+        <translation>谁可以打开新副本</translation>
+    </message>
+    <message>
+        <source>With the sharing on the General tab, more people could open these new copies than can open the originals. By default each copy is shared like its original.</source>
+        <translation>按“常规”选项卡上的共享设置，可打开这些新副本的人会多于可打开原项目的人。默认情况下，每个副本的共享方式与原项目相同。</translation>
     </message>
     <message>
         <source>You aren't a member of any sharing group on this server.</source>
@@ -1690,6 +1906,10 @@
     <message>
         <source>basemap</source>
         <translation>底图</translation>
+    </message>
+    <message>
+        <source>blend mode</source>
+        <translation>混合模式</translation>
     </message>
     <message>
         <source>bold</source>
@@ -1812,6 +2032,10 @@
         <translation>不会发布基于表达式的标注（GeoLens 使用字段进行标注）</translation>
     </message>
     <message>
+        <source>last known access ({audience})</source>
+        <translation>上次记录的访问权限（{audience}）</translation>
+    </message>
+    <message>
         <source>layer display</source>
         <translation>图层显示</translation>
     </message>
@@ -1856,6 +2080,10 @@
         <translation>未找到</translation>
     </message>
     <message>
+        <source>not published</source>
+        <translation>未发布</translation>
+    </message>
+    <message>
         <source>number format</source>
         <translation>数字格式</translation>
     </message>
@@ -1866,6 +2094,10 @@
     <message>
         <source>overlap only where needed</source>
         <translation>仅在必要时允许重叠</translation>
+    </message>
+    <message>
+        <source>owner and administrators</source>
+        <translation>所有者和管理员</translation>
     </message>
     <message>
         <source>palette</source>
@@ -1902,6 +2134,10 @@
     <message>
         <source>refused</source>
         <translation>已拒绝</translation>
+    </message>
+    <message>
+        <source>restricted (groups unavailable)</source>
+        <translation>受限（群组信息不可用）</translation>
     </message>
     <message>
         <source>rotation</source>
@@ -1944,6 +2180,10 @@
         <translation>符号</translation>
     </message>
     <message>
+        <source>table, not shown on the map</source>
+        <translation>表，不在地图上显示</translation>
+    </message>
+    <message>
         <source>the label scale range is empty, so QGIS draws no labels and none are published</source>
         <translation>标注的比例尺范围为空，QGIS 不显示标注，也不会发布标注</translation>
     </message>
@@ -1958,6 +2198,10 @@
     <message>
         <source>unchanged</source>
         <translation>未更改</translation>
+    </message>
+    <message>
+        <source>unknown</source>
+        <translation>未知</translation>
     </message>
     <message>
         <source>update</source>
@@ -1982,6 +2226,10 @@
     <message>
         <source>your organization</source>
         <translation>您的组织</translation>
+    </message>
+    <message>
+        <source>{copy} uses the same file as {layer}, so it is read-only. Make your edits in {layer}.</source>
+        <translation>{copy} 与 {layer} 使用同一个文件，因此为只读。请在 {layer} 中进行编辑。</translation>
     </message>
     <message>
         <source>{count} band</source>
@@ -2036,16 +2284,16 @@
         <translation>{server}：{datasets}。</translation>
     </message>
     <message>
-        <source>{job} is queued again. Publish again once it finishes to update the map.</source>
-        <translation>{job} 已重新排队。完成后请再次发布以更新地图。</translation>
-    </message>
-    <message>
         <source>{kind} labels are not published</source>
         <translation>不会发布 {kind} 类型的标注</translation>
     </message>
     <message>
         <source>{layer} (hidden)</source>
         <translation>{layer}（已隐藏）</translation>
+    </message>
+    <message>
+        <source>{layer} (temporary copy, export before closing)</source>
+        <translation>{layer}（临时副本，请在关闭前导出）</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

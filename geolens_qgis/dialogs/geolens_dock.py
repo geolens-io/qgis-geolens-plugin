@@ -9,18 +9,23 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import tempfile
 import traceback
+import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import zip_longest
+from threading import Event
 
 from qgis.PyQt.QtCore import (
     QDate,
     QDateTime,
     QEvent,
     QLocale,
+    QMetaType,
     QPoint,
     QRectF,
     Qt,
@@ -62,6 +67,7 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDataSourceUri,
+    QgsField,
     QgsJsonExporter,
     QgsMessageLog,
     QgsProject,
@@ -76,6 +82,7 @@ from qgis.gui import QgsCollapsibleGroupBox
 from ..browser import ROOT_PATH as BROWSER_ROOT_PATH
 from ..client import (
     Dataset,
+    NOT_GEOLENS,
     GeoLensError,
     refresh_delay_seconds,
     same_origin,
@@ -173,6 +180,10 @@ def plain_error(text):
     text = _UNREACHABLE.sub(
         tr("Couldn't reach the server. Check the address and your connection."), text
     )
+    text = text.replace(
+        NOT_GEOLENS,
+        tr("The answer from this address isn't GeoLens's. Check the server URL."),
+    )
     return _UNREADABLE.sub(
         tr(
             "The server sent a response GeoLens couldn't read. It may run an "
@@ -262,6 +273,16 @@ class GeoLensDock(QDockWidget):
         self.datasets: dict[str, Dataset] = {}
         self.baselines: dict[str, dict[int, dict]] = {}
         self.temp_files: list[str] = []
+        # The id of the one layer that may change each file, by _file_key.
+        self._feature_files: dict[str, str] = {}
+        self._conflicted_files: set[str] = set()
+        # Ids of the duplicates that are kept read-only.
+        self._held: set[str] = set()
+        self._copy_dirs: list[tempfile.TemporaryDirectory] = []
+        self._edit_copies: list[str] = []
+        self._moved_files: dict[tuple[str, str], str] = {}
+        self._temporary_copies: set[tuple[str, str]] = set()
+        self._moving = None
         self.refresh_timers: dict[str, QTimer] = {}
         self.editing_enabled = False
         # A plain-text key from an older version and its server, kept while
@@ -277,6 +298,8 @@ class GeoLensDock(QDockWidget):
         self._query = ""
         self._thumbnails: dict[tuple, bytes] = {}
         self._pending: dict[tuple, QgsTask] = {}
+        # A request can outlive its layer, even while other layers keep the file.
+        self._syncing: dict[str, _SyncOutcome] = {}
         # Replaced tasks by id until they finish: QGIS calls a task's Python
         # callback only while Python still holds a reference to the task.
         self._dropped: dict[int, QgsTask] = {}
@@ -414,6 +437,9 @@ class GeoLensDock(QDockWidget):
         )
         self.results.itemSelectionChanged.connect(self._update_actions)
         self.iface.currentLayerChanged.connect(self._update_actions)
+        self._follow_layers(QgsProject.instance().mapLayers().values())
+        QgsProject.instance().layersAdded.connect(self._follow_layers)
+        QgsProject.instance().layersRemoved.connect(self._release_copies)
         self.results.itemDoubleClicked.connect(self._add_item)
         self.results.installEventFilter(self)
         self.results.viewport().installEventFilter(self)
@@ -761,12 +787,14 @@ class GeoLensDock(QDockWidget):
             for key in self._pending
         )
 
-    def _message(self, text, level=Qgis.MessageLevel.Info):
+    def _message(self, text, level=Qgis.MessageLevel.Info, *, duration=6):
         """Show the result of an action; the status line shows the panel's state."""
         shown = plain_error(text)
         if shown != text:
             QgsMessageLog.logMessage(text, LOG_TAG, Qgis.MessageLevel.Warning)
-        self.iface.messageBar().pushMessage("GeoLens", shown, level=level, duration=6)
+        self.iface.messageBar().pushMessage(
+            "GeoLens", shown, level=level, duration=duration
+        )
 
     def _report(self, error):
         """Show why a background task failed, logging the traceback of a bug."""
@@ -1358,6 +1386,7 @@ class GeoLensDock(QDockWidget):
                 refusal = self._start_sync_baseline(layer, table_before, table_after)
                 syncable = not refusal
             layer.setCustomProperty("geolens/editable", syncable)
+            self._feature_files[_file_key(layer)] = layer.id()
             QgsProject.instance().addMapLayer(layer)
             self._zoom_to(dataset)
             QSettings().setValue("geolens/feature_limit", limit)
@@ -1431,6 +1460,9 @@ class GeoLensDock(QDockWidget):
                 Qgis.MessageLevel.Warning,
             )
             return
+        self._hold_copies()
+        if self._managed_file(layer) in self._conflicted_files:
+            return
         dataset_id = layer.customProperty("geolens/dataset_id", "")
         baseline = self.baselines.get(layer.id())
         if not dataset_id or baseline is None:
@@ -1478,6 +1510,8 @@ class GeoLensDock(QDockWidget):
                 Qgis.MessageLevel.Warning,
             )
             return
+        if self.baselines.get(layer.id()) is not baseline:
+            return
         current = {}
         creates = []
         for fid, gid, feature in _exported_features(layer):
@@ -1489,7 +1523,7 @@ class GeoLensDock(QDockWidget):
         for gid, feature in current.items():
             changes = _changes(baseline.get(gid), feature)
             if changes:
-                updates.append((gid, changes, feature))
+                updates.append((gid, changes))
         deletes = sorted(set(baseline) - set(current))
         saved = _saved_features(layer)
         if saved is None:
@@ -1512,11 +1546,18 @@ class GeoLensDock(QDockWidget):
             )
             return
         total = len(creates) + len(updates) + len(deletes)
+        known = set().union(*(feature["properties"] for feature in baseline.values()))
+        # Compare the full file first. A new field can be empty on just
+        # some rows, while null on a server field overrides its default.
+        for _, feature in creates:
+            feature["properties"] = {
+                key: value
+                for key, value in feature["properties"].items()
+                if value is not None or key in known
+            }
         # The feature API can't drop a column, and sending nulls would wipe
         # the column on every feature, so a removed field is only reported.
-        removed = set().union(
-            *(feature["properties"] for feature in baseline.values())
-        ) - set(layer.fields().names())
+        removed = known - set(layer.fields().names())
         unsynced = (
             tr(
                 "Removed fields aren't synchronized, and GeoLens keeps their "
@@ -1545,14 +1586,19 @@ class GeoLensDock(QDockWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
+        # The confirmation dialog can process a new layer or a source change.
+        if self.baselines.get(layer.id()) is not baseline:
+            return
         table_id = str(layer.customProperty("geolens/table_id", "") or "")
         layer_id = layer.id()
         client = self.client
         gids = set(baseline)
-        outcome = _SyncOutcome()
+        outcome = _SyncOutcome(self._managed_file(layer))
+        self._syncing[layer_id] = outcome
 
         def finish(_=None, error=None):
-            self._synced(layer_id, editing, total, unsynced, outcome, error)
+            self._syncing.pop(layer_id, None)
+            self._synced(layer_id, layer, editing, total, unsynced, outcome, error)
 
         # Edits made while the writes are in flight would join the edit
         # session that stores the new server IDs.
@@ -1567,35 +1613,51 @@ class GeoLensDock(QDockWidget):
             failed=lambda error: finish(error=error),
         )
 
-    def _synced(self, layer_id, editing, total, unsynced, outcome, error=None):
+    def _synced(self, layer_id, layer, editing, total, unsynced, outcome, error=None):
         """Apply what `_send_edits` got done to the layer and its baseline.
 
         `error` is what stopped the writes early, if anything.
         """
-        layer = QgsProject.instance().mapLayer(layer_id)
-        if layer is not None:
+        # A project opened during the request can reuse the layer ID.
+        # Only the original instance was locked while the request ran.
+        conflict = outcome.stop.is_set()
+        if QgsProject.instance().mapLayer(layer_id) is not layer:
+            layer = None
+        elif self._managed_file(layer) in self._conflicted_files:
+            self._held.add(layer_id)
+            conflict = True
+        else:
             layer.setReadOnly(False)
+            if layer_id not in self.baselines:
+                layer = None
+        if conflict:
+            if error is not None:
+                self._report(error)
+            self._report_conflicted_sync(outcome)
+            return
         if outcome.replaced:
-            self._stop_replaced_sync(layer_id, editing, outcome.created_one)
+            self._stop_replaced_sync(layer_id, layer if editing else None, outcome)
             return
         baseline = self.baselines.get(layer_id, {})
-        for gid, feature in outcome.written:
-            baseline[gid] = feature
+        # Only the PATCH was accepted. The local export may include empty
+        # fields never sent, or omit fields still present on the server.
+        for gid, changes in outcome.written:
+            feature = baseline.setdefault(gid, {"type": "Feature", "properties": {}})
+            feature["properties"].update(changes.get("properties", {}))
+            if "geometry" in changes:
+                feature["geometry"] = changes["geometry"]
         for gid in outcome.deleted:
             baseline.pop(gid, None)
-        for _, gid, feature in outcome.created:
-            baseline[gid] = feature
+        created = []
+        for fid, gid, feature in outcome.created:
+            if gid is not None:
+                baseline[gid] = feature
+                created.append((fid, gid))
         errors = list(outcome.errors)
-        unaddressable = outcome.unaddressable
-        created = [(fid, gid) for fid, gid, _ in outcome.created]
-        # One edit session for every new ID: each commit rewrites the layer file.
-        gid_index = layer.fields().indexOf("_geolens_gid") if layer else -1
-        if created and gid_index >= 0:
-            layer.startEditing()
-            for fid, gid in created:
-                layer.changeAttributeValue(fid, gid_index, gid)
-            if not layer.commitChanges():
-                unaddressable += len(created)
+        unaddressable = len(created) < len(outcome.created)
+        if created:
+            if layer is None or not _store_created_ids(layer, created):
+                unaddressable = True
                 errors.append(
                     count_text(
                         len(created),
@@ -1647,6 +1709,50 @@ class GeoLensDock(QDockWidget):
                 )
             )
 
+    def _report_conflicted_sync(self, outcome):
+        """Identify confirmed writes without touching either copy of the file."""
+        changes = []
+        if outcome.written:
+            ids = ", ".join(str(gid) for gid, _ in outcome.written)
+            changes.append(tr("Updated (server ID) {ids}.").format(ids=ids))
+        if outcome.deleted:
+            ids = ", ".join(map(str, outcome.deleted))
+            changes.append(tr("Deleted (server ID) {ids}.").format(ids=ids))
+        if outcome.created:
+            ids = ", ".join(
+                f"{fid} → {gid if gid is not None else '?'}"
+                for fid, gid, _ in outcome.created
+            )
+            changes.append(tr("Created (QGIS ID → server ID) {ids}.").format(ids=ids))
+        if outcome.created_in_replacement:
+            changes.append(
+                tr(
+                    "Only the last new feature went into the replacement dataset. "
+                    "Earlier server IDs may now refer to different features."
+                )
+            )
+        elif outcome.replaced:
+            changes.append(
+                tr(
+                    "The dataset was replaced. Any changes listed here were made "
+                    "before replacement. Server IDs may now refer to different "
+                    "features."
+                )
+            )
+        if outcome.errors:
+            # The HTTP error pattern would swallow the recovery instructions.
+            changes.append(plain_error(outcome.errors[0]))
+        if changes:
+            self._message(
+                tr(
+                    "Synchronization stopped. {changes} Do not save either "
+                    "layer. Export your edits separately and use Add features to "
+                    "check the server before reapplying any edits."
+                ).format(changes=" ".join(changes)),
+                Qgis.MessageLevel.Critical,
+                duration=0,
+            )
+
     def _start_sync_baseline(self, layer, table_before, table_after):
         """Record what later edits are diffed against; return why sync is refused.
 
@@ -1681,21 +1787,258 @@ class GeoLensDock(QDockWidget):
         self.baselines.pop(layer.id(), None)
         return refusal
 
-    def _stop_replaced_sync(self, layer_id, editing, created_one=False):
+    def _follow_layers(self, layers):
+        for layer in layers:
+            if isinstance(layer, QgsVectorLayer):
+                # A project saved before a split still names the old file.
+                if self._moved_files and not layer.isEditable():
+                    key = self._managed_file(layer)
+                    while (layer.id(), key) in self._moved_files:
+                        target = self._moved_files[layer.id(), key]
+                        self._move_layer(layer, target)
+                        key = _path_key(target)
+                    if (layer.id(), key) in self._temporary_copies:
+                        self._mark_temporary_copy(layer)
+                layer.dataSourceChanged.connect(self._source_changed)
+                layer.readOnlyChanged.connect(self._check_lock)
+                layer.beforeCommitChanges.connect(self._hold_copies)
+                layer.afterCommitChanges.connect(self._refresh_copies)
+        self._hold_copies()
+
+    def _source_changed(self):
+        layer = self.sender()
+        if layer is self._moving:
+            return
+        key = self._managed_file(layer)
+        if layer.id() in self.baselines and self._feature_files.get(key) != layer.id():
+            self.baselines.pop(layer.id())
+            self._update_actions()
+        if layer.id() in self._held and key is None:
+            self._held.remove(layer.id())
+            layer.setReadOnly(False)
+        self._release_copies()
+
+    def _check_lock(self):
+        if not self.sender().readOnly():
+            self._hold_copies()
+
+    def _managed_file(self, layer):
+        key = _file_key(layer)
+        if not key:
+            return None
+        if key in self._feature_files:
+            return key
+        for path in self._feature_files:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(key, path):
+                    return path
+        return None
+
+    def _layers_by_file(self) -> dict[str, list]:
+        """The project's layers on each file that Add features made, the one
+        that may change the file first."""
+        found = {}
+        if self._feature_files:
+            for layer in QgsProject.instance().mapLayers().values():
+                key = self._managed_file(layer)
+                if key:
+                    found.setdefault(key, []).append(layer)
+        for key, layers in found.items():
+            layers.sort(key=lambda one: one.id() != self._feature_files[key])
+        return found
+
+    def _release_copies(self):
+        """Let a duplicate be edited once the layer that could be is gone."""
+        for key, layers in self._layers_by_file().items():
+            self._feature_files[key] = layers[0].id()
+        self._hold_copies()
+
+    def _hold_copies(self):
+        """Keep all layers but one read-only on each file that Add features made.
+
+        Saving writes the whole file from the features and fields the layer
+        opened, so two layers that both save undo each other's edits, and the
+        next sync sends what is left.
+        """
+        for key, (editable, *copies) in self._layers_by_file().items():
+            if key in self._conflicted_files:
+                for layer in [editable, *copies]:
+                    if (
+                        not layer.readOnly()
+                        and not layer.isEditable()
+                        and layer.setReadOnly(True)
+                    ):
+                        self._held.add(layer.id())
+                continue
+            # While a project opens, a duplicate can come before that layer.
+            chosen = editable.id() == self._feature_files[key]
+            if chosen and editable.id() in self._held:
+                self._held.discard(editable.id())
+                editable.setReadOnly(False)
+            for layer in copies:
+                if layer.readOnly():
+                    # A clone can inherit the sync lock, but a user can also
+                    # set it before layersAdded. Only release locks we set.
+                    continue
+                if layer.isEditable():
+                    self._isolate_edits(key, editable, layer, copies)
+                    # Another editing duplicate may still be on the old file.
+                    return self._hold_copies()
+                if not layer.setReadOnly(True) or layer.id() in self._held:
+                    continue
+                self._held.add(layer.id())
+                self._message(
+                    tr(
+                        "{copy} uses the same file as {layer}, so it is "
+                        "read-only. Make your edits in {layer}."
+                    ).format(copy=layer.name(), layer=editable.name())
+                )
+
+    def _isolate_edits(self, path, owner, layer, copies):
+        """Leave a late writer on the provider its edits refer to."""
+        # A clone may predate a field deletion or row renumbering. Its buffer
+        # addresses the old provider by column index and feature ID. Move the
+        # current owner instead, after checking its unedited rows and fields.
+        moving = [owner, *(peer for peer in copies if not peer.isEditable())]
+        try:
+            target = self._copy_file(path)
+            if not all(_same_provider(peer, target) for peer in moving):
+                raise ValueError
+        except (OSError, MemoryError, ValueError, RuntimeError):
+            # QGIS can finish a save despite the warning. Even a later reload
+            # of a stale provider can overwrite that save.
+            self._conflicted_files.add(path)
+            for layer_id, sync in self._syncing.items():
+                if sync.path == path:
+                    sync.stop.set()
+                    self.baselines.pop(layer_id, None)
+            for peer in [owner, *copies]:
+                self.baselines.pop(peer.id(), None)
+                if peer.isEditable():
+                    peer.editingStopped.connect(self._hold_copies)
+            self._update_actions()
+            self._message(
+                tr(
+                    "GeoLens could not separate {layer} from its original. Do not "
+                    "save either layer. Synchronization is disabled. Export your "
+                    "edits to separate files and verify the field values and "
+                    "feature IDs in each export before closing QGIS."
+                ).format(layer=layer.name()),
+                Qgis.MessageLevel.Critical,
+                duration=0,
+            )
+            return
+        target_key = _path_key(target)
+        for sync in self._syncing.values():
+            if sync.path == path:
+                sync.path = target_key
+        self._feature_files[target_key] = owner.id()
+        self._feature_files[path] = layer.id()
+        self._held.discard(layer.id())
+        self.baselines.pop(layer.id(), None)
+        self._temporary_copies.add((layer.id(), path))
+        self._mark_temporary_copy(layer)
+        for peer in moving:
+            self._moved_files[peer.id(), path] = target
+            if (peer.id(), path) in self._temporary_copies:
+                self._temporary_copies.add((peer.id(), target_key))
+            self._move_layer(peer, target)
+        self._message(
+            tr(
+                "Two layers were editing the same file. Fields in {layer} may "
+                "show the wrong values until you save. Save your edits before "
+                "making more changes. Export this copy before closing QGIS or "
+                "unloading GeoLens. You cannot synchronize or publish it."
+            ).format(layer=layer.name()),
+            Qgis.MessageLevel.Warning,
+            duration=0,
+        )
+
+    @staticmethod
+    def _mark_temporary_copy(layer):
+        layer.removeCustomProperty("geolens/dataset_id")
+        if layer.customProperty("geolens/temporary_copy") is not True:
+            layer.setCustomProperty("geolens/temporary_copy", True)
+            name = tr("{layer} (temporary copy, export before closing)").format(
+                layer=layer.name()
+            )
+            layer.setName(name)
+
+    def _move_layer(self, layer, target):
+        self._moving = layer
+        try:
+            layer.setDataSource(_at_path(layer, target), layer.name(), "ogr")
+        finally:
+            self._moving = None
+
+    def _copy_file(self, path):
+        from osgeo import gdal
+
+        # A previous split can already have moved the owner into GDAL memory.
+        data = None
+        if path.startswith("/vsimem/"):
+            stat = gdal.VSIStatL(path)
+            if stat is None:
+                raise OSError
+            source = gdal.VSIFOpenL(path, "rb")
+            if not source:
+                raise OSError
+            try:
+                data = gdal.VSIFReadL(1, stat.size, source)
+                if not data or len(data) != stat.size:
+                    raise OSError
+            finally:
+                gdal.VSIFCloseL(source)
+        try:
+            folder = tempfile.TemporaryDirectory(prefix="geolens_")
+            self._copy_dirs.append(folder)
+            target = os.path.join(folder.name, os.path.basename(path))
+            if data is None:
+                shutil.copyfile(path, target)
+            else:
+                with open(target, "wb") as dest:
+                    dest.write(data)
+        except OSError:
+            # An unnamed GeoJSON layer takes its name from the filename.
+            target = f"/vsimem/geolens_{uuid.uuid4().hex}/{os.path.basename(path)}"
+            if data is None:
+                with open(path, "rb") as source:
+                    data = source.read()
+            gdal.FileFromMemBuffer(target, data)
+            self._edit_copies.append(target)
+        return target
+
+    def _refresh_copies(self):
+        """Show a saved layer's edits in the other layers on its file."""
+        saved = self.sender()
+        for key, layers in self._layers_by_file().items():
+            if saved in layers and key not in self._conflicted_files:
+                for layer in layers:
+                    if layer is not saved and layer.readOnly():
+                        _read_file_again(layer)
+                        layer.updateFields()
+
+    def _stop_replaced_sync(self, layer_id, layer, outcome):
         # Feature ids may now name other features, so nothing may be written
         # from this layer again.
         self.baselines.pop(layer_id, None)
         self._update_actions()
-        layer = QgsProject.instance().mapLayer(layer_id)
-        if editing and layer is not None:
+        if layer is not None:
             layer.startEditing()
-        if created_one:
+        if outcome.created_in_replacement:
             text = tr(
                 "This dataset was replaced on the GeoLens server after the "
                 "layer was loaded. One new feature was added to the replacement "
                 "before that showed, and nothing more was sent. Load the dataset "
                 "again with Add features, check that feature, and redo your "
                 "other edits there. This layer keeps them for reference."
+            )
+        elif outcome.written or outcome.deleted or outcome.created:
+            text = tr(
+                "This dataset was replaced on the GeoLens server after some edits "
+                "were accepted. Server IDs may now refer to different features. "
+                "Load the dataset again with Add features and check the changes "
+                "before reapplying any edits."
             )
         else:
             text = tr(
@@ -1714,6 +2057,8 @@ class GeoLensDock(QDockWidget):
         everything alive so a reopened dock resumes where it left off.
         """
         self.iface.currentLayerChanged.disconnect(self._update_actions)
+        QgsProject.instance().layersAdded.disconnect(self._follow_layers)
+        QgsProject.instance().layersRemoved.disconnect(self._release_copies)
         for timer in self.refresh_timers.values():
             timer.stop()
         self.refresh_timers.clear()
@@ -1721,6 +2066,27 @@ class GeoLensDock(QDockWidget):
             with contextlib.suppress(OSError):
                 os.unlink(path)
         self.temp_files.clear()
+        self._feature_files.clear()
+        self._conflicted_files.clear()
+        for folder in self._copy_dirs:
+            with contextlib.suppress(OSError):
+                folder.cleanup()
+        self._copy_dirs.clear()
+        self._moved_files.clear()
+        self._temporary_copies.clear()
+        if self._edit_copies:
+            from osgeo import gdal
+
+            for target in self._edit_copies:
+                if gdal.VSIStatL(target) is not None:
+                    gdal.Unlink(target)
+                    gdal.Rmdir(os.path.dirname(target))
+            self._edit_copies.clear()
+        for layer_id in self._held:
+            layer = QgsProject.instance().mapLayer(layer_id)
+            if layer is not None:
+                layer.setReadOnly(False)
+        self._held.clear()
         # A task that finishes later finds nothing pending and does nothing,
         # so a layer locked for a sync is unlocked here.
         pending, self._pending = self._pending, {}
@@ -1741,14 +2107,31 @@ class GeoLensDock(QDockWidget):
 class _SyncOutcome:
     """What `_send_edits` got done, for the dock to apply on the GUI thread."""
 
+    path: str | None
+    stop: Event = field(default_factory=Event)
     written: list[tuple[int, dict]] = field(default_factory=list)
     deleted: list[int] = field(default_factory=list)
     # (QGIS feature id, server gid, feature)
-    created: list[tuple[int, int, dict]] = field(default_factory=list)
+    created: list[tuple[int, int | None, dict]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    unaddressable: int = 0
     replaced: bool = False
-    created_one: bool = False
+    created_in_replacement: bool = False
+
+
+def _store_created_ids(layer, created):
+    """Save all new IDs together, as each commit rewrites the layer file."""
+    if not layer.startEditing():
+        return False
+    # An initially empty GeoJSON collection has no fields, even for IDs.
+    index = layer.fields().indexOf("_geolens_gid")
+    if index < 0:
+        if not layer.addAttribute(QgsField("_geolens_gid", QMetaType.Type.LongLong)):
+            return False
+        index = layer.fields().indexOf("_geolens_gid")
+    for fid, gid in created:
+        if not layer.changeAttributeValue(fid, index, gid):
+            return False
+    return layer.commitChanges()
 
 
 def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates, gids):
@@ -1760,7 +2143,9 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
     read has shown the table is still the one loaded.
     """
     confirmed = False
-    for gid, changes, feature in updates:
+    for gid, changes in updates:
+        if outcome.stop.is_set():
+            return outcome
         if "geometry" in changes and changes["geometry"] is None:
             outcome.errors.append(
                 tr(
@@ -1777,9 +2162,11 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
                 return outcome
             outcome.errors.append(str(error))
             continue
-        outcome.written.append((gid, feature))
+        outcome.written.append((gid, changes))
         confirmed = True
     for gid in deletes:
+        if outcome.stop.is_set():
+            return outcome
         try:
             client.delete_feature(dataset_id, gid, table_id)
         except GeoLensError as error:
@@ -1791,6 +2178,8 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
         outcome.deleted.append(gid)
         confirmed = True
     if creates and table_id and not confirmed:
+        if outcome.stop.is_set():
+            return outcome
         current = _current_table_id(client, dataset_id, min(gids) if gids else None)
         if current is None:
             # One message per refused create keeps the failure count right.
@@ -1807,27 +2196,30 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
             outcome.replaced = True
             return outcome
     for fid, feature in creates:
+        if outcome.stop.is_set():
+            return outcome
         try:
             gid, created_in = client.create_feature(dataset_id, feature)
         except GeoLensError as error:
+            if _dataset_replaced(error):
+                outcome.replaced = True
+                return outcome
             outcome.errors.append(str(error))
             continue
+        outcome.created.append((fid, gid, feature))
         if created_in and table_id and created_in != table_id:
-            outcome.replaced = outcome.created_one = True
+            outcome.replaced = outcome.created_in_replacement = True
             return outcome
         if gid is None:
             # The feature exists on the server but cannot be addressed, so
             # a second sync would create it again. The dock drops the
             # baseline, and the layer has to be reloaded first.
-            outcome.unaddressable += 1
             outcome.errors.append(
                 tr(
                     "A feature was created, but GeoLens returned no integer "
                     "ID for it. Reload the layer before synchronizing again."
                 )
             )
-            continue
-        outcome.created.append((fid, gid, feature))
     return outcome
 
 
@@ -1876,6 +2268,41 @@ def _clean_feature(feature):
 _SENT_DECIMALS = 12
 
 
+def _file_path(layer):
+    return layer.source().split("|")[0]
+
+
+def _file_key(layer) -> str:
+    """The same text for every way to write the path of `layer`'s file, or ""."""
+    if not isinstance(layer, QgsVectorLayer) or layer.providerType() != "ogr":
+        return ""
+    # GDAL also takes the driver's name in front of the path.
+    path = re.sub(r"^geojson:", "", _file_path(layer), flags=re.IGNORECASE)
+    return _path_key(path)
+
+
+def _path_key(path):
+    if path.startswith("/vsimem/"):
+        return path
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _at_path(layer, target):
+    return target + layer.source()[len(_file_path(layer)) :]
+
+
+def _same_provider(layer, target):
+    candidate = QgsVectorLayer(_at_path(layer, target), layer.name(), "ogr")
+    if not candidate.isValid():
+        return False
+    old = layer.dataProvider()
+    new = candidate.dataProvider()
+    return old.fields() == new.fields() and all(
+        left == right
+        for left, right in zip_longest(old.getFeatures(), new.getFeatures())
+    )
+
+
 def _saved_features(layer):
     """The features in `layer`'s file, read with OGR outside QGIS's connection
     pool, and the file's fields.
@@ -1888,7 +2315,7 @@ def _saved_features(layer):
     from osgeo import ogr
 
     try:
-        source = ogr.Open(layer.source().split("|")[0], 0)
+        source = ogr.Open(_file_path(layer), 0)
     except RuntimeError:
         source = None
     if source is None:
@@ -2088,9 +2515,13 @@ def _reload(layer):
     opening escapes the reload.
     """
     if not layer.isModified():
-        selected = layer.selectedFeatureIds()
-        layer.dataProvider().reloadData()
-        layer.selectByIds(selected)
+        _read_file_again(layer)
+
+
+def _read_file_again(layer):
+    selected = layer.selectedFeatureIds()
+    layer.dataProvider().reloadData()
+    layer.selectByIds(selected)
 
 
 def _exported_features(layer):
@@ -2114,10 +2545,12 @@ def _changes(previous, feature):
     previous = previous or {}
     before = previous.get("properties") or {}
     changes = {}
+    # QGIS exports null for every row of a new, empty field. Only send
+    # null when clearing a value that was present in the baseline.
     properties = {
         key: value
         for key, value in feature["properties"].items()
-        if key not in before or before[key] != value
+        if before.get(key) != value
     }
     if properties:
         changes["properties"] = properties

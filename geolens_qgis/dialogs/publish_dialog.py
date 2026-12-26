@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import threading
 import traceback
-from collections import Counter
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from qgis.PyQt.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -35,6 +36,7 @@ from qgis.PyQt.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
@@ -69,7 +71,8 @@ from ..publish.manifest import (
     set_public_fallback,
     set_sharing,
 )
-from ..publish.metadata import dataset_metadata
+from ..publish.metadata import dataset_metadata, layer_title, layer_words
+from ..publish.style.layer import hidden_fields
 from .jobs_dock import RUNNING, JobsDock, Run
 from .result_card import ResultCard, card_for
 
@@ -77,14 +80,21 @@ INSTALL_URL = "https://docs.getgeolens.com/guides/quickstart/install/"
 LOG_TAG = "GeoLens"
 # A sharing read that failed, as opposed to an item that has none.
 UNREAD = object()
+# (level, group ids) of an item only its owner and administrators can open.
+NARROWEST = ("private", frozenset())
 LEVELS = ("private", "internal", "public")
 # Share of the dialog the Content tab's Item column may take; longer names elide.
 ITEM_COLUMN_SHARE = 0.4
 SEVERITY_ORDER = {analyze.ERROR: 0, analyze.WARNING: 1, analyze.INFO: 2}
+# The most collections one request for them returns.
+COLLECTIONS_LISTED = 200
 # The overwrite warning's answers.
 CONTINUE = "continue"
 AS_NEW = "as_new"
 CANCEL = "cancel"
+# The other answers about copies that would open to more people.
+KEEP = "keep"
+WIDEN = "widen"
 
 
 class DryRunTask(QgsTask):
@@ -257,7 +267,8 @@ def sharing_refresh(
 
     `specs` holds each dataset entry's (dataset id, known levels, sent fields,
     known groups, layer name, layer id) by key, and `map_spec` the map's
-    (known levels, known groups, as new, name) or None; `chosen` says the
+    (known levels, known groups, name) or None; neither holds a new copy of
+    something published before. `chosen` says the
     user picked the level shown, and `analyzed` holds Analyze's A056 rows by
     entry key (None for the map). An existing item the read can't see or
     parse keeps the decision made before and its row; so does every item
@@ -301,13 +312,9 @@ def sharing_refresh(
                     kept_message(name, current, shown, decided, names, layer_id)
                 )
         if map_spec is not None:
-            known, known_groups, as_new, name = map_spec
-            current = None if as_new else raw_sharing(prior)
-            if (
-                not as_new
-                and map_entry.get("map_id")
-                and (current is None or current is UNREAD)
-            ):
+            known, known_groups, name = map_spec
+            current = raw_sharing(prior)
+            if map_entry.get("map_id") and (current is None or current is UNREAD):
                 if hold_unread:
                     raise SharingUnread()
                 if None in analyzed:
@@ -327,68 +334,218 @@ def sharing_refresh(
     return refresh
 
 
+def last_known(level, groups) -> tuple | None:
+    """(level, group ids) the project recorded for an item, or None."""
+    if level not in LEVEL_RANK:
+        return None
+    return level, frozenset(groups if isinstance(groups, list) else ())
+
+
 def opens_wider(state, shown: Sharing) -> bool:
     """Whether a new item shared as `shown` opens to more people than `state`
-    (level, group ids) of the item it copies."""
-    if state is None or state is UNREAD:
-        return False
+    (level, group ids) of the item it copies. An item whose sharing nobody
+    knows counts as open to its owner and administrators only."""
+    state = NARROWEST if state in (None, UNREAD) else state
     rank = LEVEL_RANK.get(shown.level, 0)
     now = LEVEL_RANK.get(state[0], 0)
     groups = frozenset(shown.groups or ())
     return rank > now or (rank == now == 0 and bool(groups - state[1]))
 
 
+def copy_sharing(state, shown: Sharing, own_groups) -> Sharing:
+    """What a new copy of an item open to `state` (level, group ids) is shared
+    as by default: `shown`, unless that opens it to more people than the item.
+    Of the item's groups only the caller's own, `own_groups`, can be sent."""
+    if not opens_wider(state, shown):
+        return shown
+    level, groups = NARROWEST if state in (None, UNREAD) else state
+    return Sharing(
+        level="private" if level == "restricted" else level,
+        groups=None if shown.groups is None else sorted(groups & own_groups),
+        changed=True,
+        public_fallback=shown.public_fallback,
+    )
+
+
+def who_opens(level, groups, names: dict) -> str:
+    """Who can open an item at `level`, naming its `groups` by `names`."""
+    rank = LEVEL_RANK.get(level, 0)
+    if rank == 2:
+        return tr("everyone")
+    if rank == 1:
+        return tr("your organization")
+    if groups:
+        return ", ".join(sorted(names.get(g, g) for g in groups))
+    return tr("owner and administrators")
+
+
 def copies_changed_text(originals: bool) -> str:
-    """Why Publish as new stopped: the sharing of the `originals` changed, or
-    the sharing chosen for the copies did."""
+    """Why a publish of new copies stopped: the sharing of the `originals`
+    changed, or the sharing chosen for the copies did."""
     if originals:
         return tr(
             "Who can open the original items changed or couldn't be read, so "
             "nothing was published. Run Analyze again."
         )
     return tr(
-        "Who can open the new copies changed after you chose Publish as "
-        "new, so nothing was published. Run Analyze again."
+        "The Sharing level or groups changed after you were asked about the new "
+        "copies, so nothing was published. Run Analyze again."
     )
 
 
-def copies_check(client, originals, shown: Sharing, agreed: tuple, text: str):
-    """A function for the publish task to call right before each apply that
-    makes new copies. It reads who can open the `originals` again and raises
-    `text` when a copy not among the `agreed` labels would open to more people.
+@dataclass(frozen=True)
+class Original:
+    """An item this project published that the next publish makes a copy of,
+    or with `made` such a copy itself, from a publish that didn't finish."""
 
-    `originals` holds each original's (is the map, id, label, state read
-    before). One that GeoLens showed before and now hides or refuses raises
-    too, since its owner may have narrowed it. Any other failed read raises
-    only when something was agreed to. The check ends without an answer once
-    `canceled` says so; the caller stops the publish then.
+    # The layer it came from, "" for the map.
+    item: str
+    id: str
+    label: str
+    # Only current sharing can authorize a copy. The project history is for display.
+    state: tuple | None
+    remembered: tuple | None
+    made: bool = False
+
+    @property
+    def seen(self) -> bool:
+        return self.state is not None
+
+    @property
+    def private_default(self) -> bool:
+        # A reader can see a restricted dataset without seeing its group grants.
+        return not self.seen or (
+            not self.made and self.state == ("restricted", frozenset())
+        )
+
+    def audience(self, names: dict) -> str:
+        state = self.state or self.remembered
+        if state is None:
+            return tr("unknown")
+        audience = (
+            tr("restricted (groups unavailable)")
+            if state == ("restricted", frozenset())
+            else who_opens(*state, names)
+        )
+        if not self.seen:
+            return tr("last known access ({audience})").format(audience=audience)
+        return audience
+
+
+def layers_changed_text() -> str:
+    return tr(
+        "The layers changed after Analyze, so nothing was published. "
+        "Run Analyze again."
+    )
+
+
+def existing_copies(client, response, keys):
+    """Read the copies a dry run found under keys this publish is reusing."""
+    targets = {}
+    for collection, kind in (("results", "dataset"), ("maps", "map")):
+        for result in response.get(collection) or ():
+            if not isinstance(result, dict) or result.get("action") not in (
+                "update",
+                "skip",
+            ):
+                continue
+            item = keys.get((kind, result.get(f"{kind}_key")))
+            if item is None:
+                continue
+            target = result.get(f"{kind}_id")
+            if not isinstance(target, str) or not target.strip():
+                raise SharingUnread()
+            read = client.dataset_detail if item else client.map_detail
+            state = raw_sharing(read(target))
+            if state is None or state is UNREAD:
+                raise SharingUnread()
+            label = target if item else tr("Map: {name}").format(name=target)
+            targets[item] = Original(item, target, label, state, None, made=True)
+    return targets
+
+
+def copy_audience(entry, current):
+    """The audience a manifest entry writes or inherits from its target."""
+    level, groups = current or NARROWEST
+    if "groups" not in entry and level == "restricted" and not groups:
+        raise GeoLensError(copies_changed_text(originals=True))
+    return Sharing(
+        level=entry.get("visibility", level),
+        groups=list(entry.get("groups", groups)),
+    )
+
+
+def apply_check(client, originals, owners, first_datasets, shown, agreed, skipped):
+    """Check the outgoing entries against the dry run and copy consent.
+
+    `owners` maps dataset keys to layer ids. A map-only retry still checks
+    the sources of new copies against the dataset entries already sent.
+    `agreed` records the states the user saw by item and server id, since
+    both the original and a copy found by the dry run can need consent.
     """
 
-    def check(canceled):
-        wider = []
-        for is_map, item_id, label, before in originals:
+    text = copies_changed_text(originals=True)
+    changed = layers_changed_text()
+    selected = (shown.level, frozenset(shown.groups or ()))
+    keeping = {
+        o.item
+        for o in originals
+        if o.item not in agreed and opens_wider(o.state, shown)
+    }
+
+    def check(canceled, manifest):
+        datasets = manifest.get("datasets") or ()
+        if compare.changed_skips(skipped, datasets):
+            raise GeoLensError(changed)
+        entries = {owners[d["key"]]: d for d in datasets or first_datasets}
+        if manifest.get("maps"):
+            entries[""] = manifest["maps"][0]
+        checks, targets = [], {}
+        for original in originals:
             if canceled():
                 return
-            read = client.map_detail if is_map else client.dataset_detail
-            state, status = UNREAD, None
+            item = original.item
+            if item not in entries or (not datasets and item and original.made):
+                continue
+            read = client.dataset_detail if item else client.map_detail
             try:
-                state = raw_sharing(read(item_id))
+                state = raw_sharing(read(original.id))
             except Exception as error:  # broad: any failure leaves it unread
-                status = getattr(error, "status", None)
-                if status == 404 and before is None:
-                    continue
-                QgsMessageLog.logMessage(
-                    f"Couldn't read who can open a copied item: {error}",
-                    LOG_TAG,
-                    Qgis.MessageLevel.Info,
-                )
-            unread = state is None or state is UNREAD
-            if unread and (agreed or status in (403, 404)):
+                if canceled():
+                    return
+                if not original.seen and getattr(error, "status", None) == 404:
+                    state = None
+                else:
+                    QgsMessageLog.logMessage(
+                        f"Couldn't read who can open a copied item: {error}",
+                        LOG_TAG,
+                        Qgis.MessageLevel.Info,
+                    )
+                    raise GeoLensError(text) from error
+            else:
+                if state is None or state is UNREAD:
+                    raise GeoLensError(text)
+            if original.made:
+                targets[item] = state
+            checks.append((original, state))
+
+        for original, state in checks:
+            item = original.item
+            audience = copy_audience(entries[item], targets.get(item))
+            approvals = agreed.get(item, {})
+            approved = original.id in approvals and approvals[original.id] == state
+            if not approved and opens_wider(state, audience):
                 raise GeoLensError(text)
-            if opens_wider(state, shown):
-                wider.append(label)
-        if Counter(wider) - Counter(agreed):
-            raise GeoLensError(text)
+            if item in keeping:
+                if opens_wider(original.state, audience):
+                    raise GeoLensError(text)
+            elif original.made:
+                # Refresh can omit sharing after the copy was narrowed.
+                # The level the user chose still needs consent in that case.
+                if opens_wider(selected, audience) or (
+                    not approved and opens_wider(state, shown)
+                ):
+                    raise GeoLensError(text)
 
     return check
 
@@ -460,9 +617,28 @@ class MessagesTable(QTableWidget):
         self.setWordWrap(True)
         self.verticalHeader().setVisible(False)
         header = self.horizontalHeader()
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        for column in (3, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        # Each row is as high as its whole text, measured once all columns have
+        # their new width. A scroll bar that came and went would change it again.
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        header.sectionResized.connect(
+            self._fit_rows, Qt.ConnectionType.QueuedConnection
+        )
         self.setAccessibleName(tr("Analyze messages"))
         self.cellDoubleClicked.connect(lambda row, _column: self._run_fix(row))
+
+    @pyqtSlot(int, int, int)
+    def _fit_rows(self, *_):
+        self.resizeRowsToContents()
+
+    def fit_columns(self):
+        """Give the short columns their text's width, a layer's name at most
+        a quarter of the table's, and the messages the rest."""
+        for column in range(3):
+            self.resizeColumnToContents(column)
+        self.setColumnWidth(2, min(self.columnWidth(2), max(self.width() // 4, 80)))
+        self.resizeRowsToContents()
 
     def keyPressEvent(self, event):
         if (
@@ -486,26 +662,10 @@ def change_text(kind: str) -> str:
     }.get(kind, kind)
 
 
-# How many items whose new copy more people could open the warning names.
-WIDENED_SHOWN = 5
-
-
-def widened_text(info: compare.Overwrite) -> str:
-    """Which items Publish as new opens to more people, or "" for none."""
-    if not info.widened:
-        return ""
-    lines = [
-        tr(
-            "With Publish as new, more people could open the copies of these "
-            "items than can open the items now:"
-        )
-    ]
-    lines += ["• " + name for name in info.widened[:WIDENED_SHOWN]]
-    if len(info.widened) > WIDENED_SHOWN:
-        more = len(info.widened) - WIDENED_SHOWN
-        lines.append(tr("Other items: {count}").format(count=more))
-    lines.append(tr("The copies would be open to: {who}.").format(who=info.audience))
-    return "\n".join(lines)
+# The most of the replaced items the warning shows without scrolling, and the
+# least of the Compare list, in pixels.
+SUMMARY_HEIGHT = 260
+CHANGES_HEIGHT = 140
 
 
 class OverwriteDialog(QDialog):
@@ -525,10 +685,19 @@ class OverwriteDialog(QDialog):
             )
         ]
         if info.map_name:
-            lines.append("• " + tr("Map: {name}").format(name=info.map_name))
+            text = tr("Map: {name}").format(name=info.map_name)
+            if info.new_name:
+                text = tr('Map: {name}, which will be called "{new_name}"').format(
+                    name=info.map_name, new_name=info.new_name
+                )
+            lines.append("• " + text)
         for name in info.datasets:
             lines.append("• " + tr("Data: {name}").format(name=name))
         lines += ["• " + text for text in info.edited]
+        if info.created_map:
+            lines.append(
+                tr("It creates a new map: {name}").format(name=info.created_map)
+            )
         if info.styling == "replace_if_unedited":
             lines.append(
                 tr(
@@ -545,35 +714,48 @@ class OverwriteDialog(QDialog):
                     "including edits made in GeoLens."
                 )
             )
-        lines.append(
+        self.summary = QLabel("\n".join(lines))
+        # Names are shown as written, never as markup.
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        self.summary.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.summary.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # A map can replace more items than fit on a screen.
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidget(self.summary)
+        self.scroll.setAccessibleName(tr("What this publish replaces"))
+        layout.addWidget(self.scroll, 1)
+        self.as_new_note = QLabel(
             tr(
                 "Publish as new keeps those items as they are and publishes "
                 "new ones instead."
             )
         )
-        self.summary = QLabel("\n".join(lines))
-        self.summary.setWordWrap(True)
-        self.summary.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        layout.addWidget(self.summary)
-        self.widened = QLabel(widened_text(info))
-        # Layer names are shown as written, never as markup.
-        self.widened.setTextFormat(Qt.TextFormat.PlainText)
-        self.widened.setWordWrap(True)
-        self.widened.setVisible(bool(info.widened))
-        layout.addWidget(self.widened)
+        self.as_new_note.setWordWrap(True)
+        layout.addWidget(self.as_new_note)
         self.changes = QTreeWidget()
         self.changes.setHeaderLabels([tr("Change"), tr("Item")])
         self.changes.setAccessibleName(tr("What changes"))
         self.changes.setRootIsDecorated(False)
         for kind, name in info.changes:
-            self.changes.addTopLevelItem(QTreeWidgetItem([change_text(kind), name]))
+            item = QTreeWidgetItem([change_text(kind), name])
+            for column in range(2):
+                item.setToolTip(column, item.text(column))
+            self.changes.addTopLevelItem(item)
         if not info.changes:
-            empty = QTreeWidgetItem([tr("Run Analyze to compare.")])
+            empty = QTreeWidgetItem([tr("No layer comparison available.")])
             self.changes.addTopLevelItem(empty)
             empty.setFirstColumnSpanned(True)
-        self.changes.resizeColumnToContents(0)
+        # Let the spanned prompt fill the row, but scroll long item names.
+        self.changes.header().setStretchLastSection(not info.changes)
+        self.changes.header().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.changes.setMinimumHeight(CHANGES_HEIGHT)
         self.changes.hide()
         layout.addWidget(self.changes, 1)
         box = QDialogButtonBox()
@@ -589,15 +771,99 @@ class OverwriteDialog(QDialog):
         self.cancel_button = box.addButton(QDialogButtonBox.StandardButton.Cancel)
         for button in (self.compare_button, self.new_button, self.continue_button):
             button.setAccessibleName(button.text().replace("&", ""))
-        # A screen reader reads the warning with the button it is about.
-        self.new_button.setAccessibleDescription(self.widened.text())
         self.compare_button.setCheckable(True)
-        self.compare_button.toggled.connect(self.changes.setVisible)
+        self.compare_button.toggled.connect(self._show_changes)
         self.new_button.clicked.connect(lambda *_: self._close(AS_NEW))
         self.continue_button.clicked.connect(lambda *_: self._close(CONTINUE))
         box.rejected.connect(self.reject)
         layout.addWidget(box)
         self.continue_button.setDefault(True)
+        self.resize(560, self.sizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # The Compare list would squeeze the text below its height otherwise.
+        needed = self.summary.heightForWidth(self.scroll.viewport().width())
+        self.scroll.setMinimumHeight(min(needed, SUMMARY_HEIGHT))
+
+    def _show_changes(self, shown):
+        self.changes.setVisible(shown)
+        # The list gets the height the text has no use for.
+        self.layout().setStretchFactor(self.scroll, 0 if shown else 1)
+        if shown:
+            # Room for the list beside the text, as far as the screen allows.
+            screen = self.screen().availableGeometry().height()
+            wanted = max(self.height(), self.sizeHint().height()) + CHANGES_HEIGHT
+            self.resize(self.width(), min(wanted, int(screen * 0.9)))
+
+    def _close(self, choice):
+        self.choice = choice
+        self.accept()
+
+    def ask(self) -> str:
+        self.exec()
+        return self.choice
+
+
+class WiderCopiesDialog(QDialog):
+    """Asks before a new copy opens to more people than its original.
+
+    `copies` lists (item, who can open it, who could open the copy). `choice`
+    is KEEP, WIDEN or CANCEL once the dialog closes.
+    """
+
+    def __init__(self, copies, parent=None, *, groups_unavailable=False):
+        super().__init__(parent)
+        self.choice = CANCEL
+        self.setWindowTitle(tr("Share the copies with more people?"))
+        layout = QVBoxLayout(self)
+        if groups_unavailable:
+            summary = tr(
+                "The sharing on the General tab could give more people access. "
+                "When the original's groups are unavailable, only the owner and "
+                "administrators can open the new copy by default."
+            )
+            keep = tr("&Use default sharing")
+        else:
+            summary = tr(
+                "With the sharing on the General tab, more people could open "
+                "these new copies than can open the originals. By default each "
+                "copy is shared like its original."
+            )
+            keep = tr("&Share like the originals")
+        self.summary = QLabel(summary)
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.items = QTreeWidget()
+        self.items.setHeaderLabels([tr("Item"), tr("Original"), tr("New copy")])
+        self.items.setAccessibleName(tr("Who could open the new copies"))
+        self.items.setAccessibleDescription(self.summary.text())
+        self.items.setRootIsDecorated(False)
+        for texts in copies:
+            row = QTreeWidgetItem(list(texts))
+            for column, text in enumerate(texts):
+                row.setToolTip(column, text)
+            self.items.addTopLevelItem(row)
+        self.items.header().setStretchLastSection(False)
+        self.items.header().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.items.setMinimumHeight(CHANGES_HEIGHT)
+        layout.addWidget(self.items, 1)
+        box = QDialogButtonBox()
+        self.keep_button = box.addButton(keep, QDialogButtonBox.ButtonRole.AcceptRole)
+        self.widen_button = box.addButton(
+            tr("Share with &more people"), QDialogButtonBox.ButtonRole.ActionRole
+        )
+        self.cancel_button = box.addButton(QDialogButtonBox.StandardButton.Cancel)
+        for button in (self.keep_button, self.widen_button):
+            button.setAccessibleName(button.text().replace("&", ""))
+        self.keep_button.clicked.connect(lambda *_: self._close(KEEP))
+        self.widen_button.clicked.connect(lambda *_: self._close(WIDEN))
+        box.rejected.connect(self.reject)
+        layout.addWidget(box)
+        self.keep_button.setDefault(True)
+        self.resize(560, self.sizeHint().height())
 
     def _close(self, choice):
         self.choice = choice
@@ -653,6 +919,9 @@ class PublishDialog(QDialog):
         self._analyze_edits = 0
         self._analyzed_layout: tuple = ()
         self._analyzed_details: tuple = ()
+        self._analyzed_fields: dict[str, dict] = {}
+        self._check_wider: set[str] = set()
+        self._check_kept: dict[str, Original] = {}
         # The keys the project linked to GeoLens when Analyze built its draft.
         self._analyzed_keys: tuple | None = None
         self._analyzed_selection: tuple | None = None
@@ -660,14 +929,22 @@ class PublishDialog(QDialog):
         # The map's (level, group ids) on the server, read just before each
         # Analyze and publish; None when unknown.
         self._map_state: tuple | None = None
+        # Its name there, read with it.
+        self._map_name = ""
         self._loaded_level: str | None = None
         # Layers the user unticked, which stay out whichever server is chosen.
         self._left_out: set[str] = set()
         self._setting_includes = False
         # The sharing level Analyze's messages were written for.
         self._analyzed_level: str | None = None
+        # Whether it found fields hidden in QGIS among the published data.
+        self._analyzed_hidden_fields = False
         # The dataset each included layer updates, by layer id.
         self._analyzed_updates: dict[str, str] = {}
+        # The same for datasets GeoLens no longer shows: deleted, or hidden.
+        self._analyzed_gone: dict[str, str] = {}
+        # The published dataset each included layer gets a new copy of.
+        self._analyzed_copies: dict[str, str] = {}
         self._loaded_groups: frozenset = frozenset()
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
@@ -683,6 +960,26 @@ class PublishDialog(QDialog):
         # Keys given to layers and the map not yet published, per server URL,
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
+        self._key_owners: dict[str, str] = {}
+        # The server the General fields and the ticks belong to, what they were
+        # filled with there, and what the user changed since, by server.
+        self._shown_server = ""
+        self._filled: dict[str, str] = {}
+        self._typed: dict[str, dict[str, str]] = {}
+        self._ticked: dict[str, set[str]] = {}
+        # The fields whose remembered values differ between the layers.
+        self._differing: set[str] = set()
+        # The ids of all collections there, or None when they aren't known.
+        self._collection_ids: set[str] | None = None
+        # The collection as last sent there.
+        self._sent_collection: dict | None = None
+        # Copies shared like their original instead of as shown, by layer id, ""
+        # the map: no later publish from this dialog opens them wider by itself.
+        self._kept_copies: set[str] = set()
+        # What it and _fresh_keys held before the overwrite warning's answer.
+        self._before_as_new: tuple | None = None
+        # What is published as new, per server URL: layer ids, "" the map.
+        self._as_new: dict[str, set[str]] = {}
         # The last dry run's answer, which the overwrite warning compares from.
         self._dry_run: dict | None = None
         # Each published dataset's (visibility, group ids), read with it.
@@ -693,8 +990,10 @@ class PublishDialog(QDialog):
         self._thumbnail_job = None
         self.result_card: ResultCard | None = None
         self.result_tab: QWidget | None = None
-        # Asks before a publish replaces anything; tests replace it.
+        # Ask before a publish replaces anything, and before a copy opens to
+        # more people; tests replace them.
         self.overwrite_prompt = self._ask_overwrite
+        self.wider_prompt = None
         self.setWindowTitle(
             tr("Share as Web Map") if mode == "map" else tr("Share as Web Layer")
         )
@@ -771,6 +1070,16 @@ class PublishDialog(QDialog):
         self.jobs_button.clicked.connect(self.show_jobs)
         self.close_button = QPushButton(tr("Close"))
         self.close_button.clicked.connect(self.reject)
+        self.as_new_box = QCheckBox(tr("Publish as &new"))
+        self.as_new_box.setAccessibleName(tr("Publish as new"))
+        self.as_new_box.setToolTip(
+            tr(
+                "Leave what this project published to this server before as it is, "
+                "and publish new items instead."
+            )
+        )
+        self.as_new_box.toggled.connect(self._as_new_toggled)
+        buttons.addWidget(self.as_new_box)
         buttons.addStretch(1)
         for button in (
             self.analyze_button,
@@ -802,6 +1111,9 @@ class PublishDialog(QDialog):
         self.collection_combo.setEditable(True)
         self.collection_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.collection_combo.addItem("", None)
+        if self.mode == "layer" and len(self.layers) != 1:
+            self.name_edit.setEnabled(False)
+            self.name_edit.setToolTip(tr("Each layer is published under its own name."))
         self.sharing_combo = QComboBox()
         self.sharing_combo.addItem(tr("Private (owner and administrators)"), "private")
         self.sharing_combo.addItem(tr("Organization"), "internal")
@@ -916,22 +1228,33 @@ class PublishDialog(QDialog):
         if not self._setting_includes:
             if checked:
                 self._left_out.discard(layer_id)
+                self._ticked.setdefault(self._shown_server, set()).add(layer_id)
             else:
                 self._left_out.add(layer_id)
+                for ticked in self._ticked.values():
+                    ticked.discard(layer_id)
         self._layers_changed()
 
     def _set_default_includes(self):
-        """Tick the layers to include on the chosen server. A layer the user
-        unticked stays out; ticking a hidden one counts for one server only."""
+        """Tick the layers to include on the chosen server: those last published
+        there and new visible ones. A layer the user unticked stays out; ticking
+        one counts for one server only."""
         if self.mode != "map":
             return
         saved = self._saved()
         visible = self._tree_visibility()
         copies = (
-            identity.assign_keys(self.layers, saved.url)[1]
+            identity.assign_keys(
+                self.layers, saved.url, dict(self._fresh_keys.get(saved.url, {}))
+            )[1]
             if saved is not None
             else set()
         )
+        remembered = (
+            identity.remembered_details(self.project, saved.url) if saved else {}
+        )
+        left_out = self._left_out | set(remembered.get("left_out") or ())
+        ticked = self._ticked.get(self._shown_server, ())
         self._setting_includes = True
         for layer in self.layers:
             lid = layer.id()
@@ -941,8 +1264,11 @@ class PublishDialog(QDialog):
                 and bool(identity.layer_entry(layer, saved.url).get("manifest_key"))
             )
             self.in_map[lid].setChecked(
-                lid not in self._left_out
-                and included_by_default(not visible.get(lid, True), published)
+                lid in ticked
+                or (
+                    lid not in left_out
+                    and included_by_default(not visible.get(lid, True), published)
+                )
             )
         self._setting_includes = False
 
@@ -988,6 +1314,10 @@ class PublishDialog(QDialog):
         layout = QVBoxLayout(page)
         self.messages_table = MessagesTable(self.run_fix)
         layout.addWidget(self.messages_table, 1)
+        self.no_messages = QLabel(tr("Analyze found nothing to report."))
+        self.no_messages.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.no_messages.hide()
+        layout.addWidget(self.no_messages)
         row = QHBoxLayout()
         self.fix_button = QPushButton(tr("&Run fix"))
         self.fix_button.setAccessibleName(tr("Run fix"))
@@ -1016,13 +1346,162 @@ class PublishDialog(QDialog):
         return [layer for layer in self.layers if self.in_map[layer.id()].isChecked()]
 
     def _default_name(self):
-        if self.mode == "layer" and len(self.layers) == 1:
-            return self.layers[0].name()
+        if self.mode == "layer":
+            return layer_title(self.layers[0]) if len(self.layers) == 1 else ""
         title = self.project.metadata().title() or self.project.title()
         if title:
             return title
         name = Path(self.project.fileName()).stem if self.project.fileName() else ""
         return name
+
+    # What the General tab holds, kept for each server
+
+    def _fields(self) -> dict[str, str]:
+        return {
+            "name": self.name_edit.text(),
+            "description": self.summary_edit.toPlainText(),
+            "tags": self.tags_edit.text(),
+            "collection": self.collection_combo.currentText(),
+        }
+
+    def _show_field(self, field, text):
+        if field == "name":
+            self.name_edit.setText(text)
+        elif field == "description":
+            self.summary_edit.setPlainText(text)
+        elif field == "tags":
+            self.tags_edit.setText(text)
+        else:
+            self.collection_combo.setCurrentText(text)
+
+    def _refill(self, field, text):
+        """Show `text`, which GeoLens gives a field, unless the user changed it."""
+        untouched = self._fields()[field] == self._filled.get(field)
+        self._filled[field] = text
+        if untouched and field not in self._typed.get(self._shown_server, {}):
+            self._show_field(field, text)
+
+    def _last_details(self, saved) -> dict:
+        """What the dialog held when this last was published to `saved`, or {}."""
+        if self.mode == "map":
+            details = identity.remembered_details(self.project, saved.url)
+            name = identity.map_entry(self.project, saved.url).get("name")
+            return {"name": name, **details}
+        own = [self._own_details(layer, saved) for layer in self.layers]
+        if len(own) == 1:
+            return own[0]
+        return {
+            field: value
+            for field, value in (own[0] if own else {}).items()
+            if field != "name" and all(o.get(field) == value for o in own)
+        }
+
+    def _own_details(self, layer, saved) -> dict:
+        """What was last published to `saved` for `layer` alone. A name or
+        description typed there ends when the layer's own changes in QGIS."""
+        stored = identity.layer_entry(layer, saved.url).get("details")
+        details = dict(stored) if isinstance(stored, dict) else {}
+        before = details.pop("of", None)
+        for field, text in layer_words(layer).items():
+            if not isinstance(before, dict) or before.get(field) != text:
+                details.pop(field, None)
+        return details
+
+    def _differing_fields(self, saved) -> set[str]:
+        """The General fields whose remembered values differ between layers."""
+        if self.mode == "layer" and len(self.layers) > 1:
+            own = [self._own_details(layer, saved) for layer in self.layers]
+            parts = {
+                "description": ("description",),
+                "tags": ("tags",),
+                "collection": ("collection", "collection_name"),
+            }
+            return {
+                field
+                for field, stored in parts.items()
+                if any(
+                    (o.get(s) or "") != (own[0].get(s) or "")
+                    for o in own
+                    for s in stored
+                )
+            }
+        return set()
+
+    def _show_differing(self, saved):
+        self._differing = self._differing_fields(saved)
+        typed = self._typed.get(self._shown_server, {})
+        for field, box in (
+            ("description", self.summary_edit),
+            ("tags", self.tags_edit),
+            ("collection", self.collection_combo.lineEdit()),
+        ):
+            # Clearing a shared value before a partial publish is a draft,
+            # even though the mixed values now have a blank placeholder.
+            if field in self._differing and typed.get(field) == "":
+                self._differing.remove(field)
+                self._filled.pop(field)
+            text = tr("Each layer keeps its own") if field in self._differing else ""
+            box.setPlaceholderText(text)
+
+    def _keeps_own(self, field) -> bool:
+        """Whether each layer keeps its own remembered `field`: they differ,
+        and the user typed nothing for all of them."""
+        if field == "name":
+            return self.mode == "layer" and len(self.layers) > 1
+        return field in self._differing and self._fields()[field] == self._filled.get(
+            field
+        )
+
+    def _remembered_fields(self, saved) -> tuple[dict[str, str], dict | None]:
+        details = self._last_details(saved)
+        collection = details.get("collection")
+        fields = {
+            "name": str(details.get("name") or "") or self._default_name(),
+            "description": str(details.get("description") or ""),
+            "tags": str(details.get("tags") or ""),
+            "collection": str(details.get("collection_name") or ""),
+        }
+        return fields, collection if isinstance(collection, dict) else None
+
+    def _keep_edits(self):
+        if self._shown_server:
+            # Until the publish finishes, either baseline could apply. Even
+            # clearing a submitted field back to its old value can be an edit.
+            run = self._publish_run
+            pending = (
+                self._submitted_fields
+                if run and identity.server_hash(run.server_url) == self._shown_server
+                else self._filled
+            )
+            self._typed[self._shown_server] = {
+                field: text
+                for field, text in self._fields().items()
+                if text != self._filled.get(field) or text != pending.get(field)
+            }
+
+    def _show_server_fields(self, saved):
+        """Fill the General fields for `saved` with what was last published
+        there, or the project's own values, and with what the user typed for it
+        before; what was typed for the server shown until now is kept."""
+        self._keep_edits()
+        server = identity.server_hash(saved.url)
+        if self._shown_server and server != self._shown_server:
+            self._drop_result()
+        self._shown_server = server
+        self._filled, self._sent_collection = self._remembered_fields(saved)
+        self._show_differing(saved)
+        for field, text in {**self._filled, **self._typed.get(server, {})}.items():
+            self._show_field(field, text)
+
+    def _drop_result(self):
+        """Take away what the last publish and Analyze said of another server."""
+        for tab in (self.result_tab, self.messages_tab):
+            index = self.tabs.indexOf(tab) if tab is not None else -1
+            if index >= 0:
+                self.tabs.removeTab(index)
+        if self.result_tab is not None:
+            self.result_tab.deleteLater()
+        self.result_tab = self.result_card = None
 
     def _fill_connections(self):
         self.connection_combo.blockSignals(True)
@@ -1048,9 +1527,17 @@ class PublishDialog(QDialog):
         self._loaded_groups = frozenset()
         self._loaded_states = {}
         self._loaded_id = None
+        self._kept_copies = set()
+        self._check_wider.clear()
+        self._check_kept.clear()
         self.analyzed = False
-        self._set_default_includes()
         saved = self._saved()
+        if saved is not None:
+            self._show_server_fields(saved)
+            if saved.url not in self._as_new:
+                self._resume_as_new(saved, identity.new_items(self.project, saved.url))
+        self._show_as_new()
+        self._set_default_includes()
         if saved is None:
             self.status.setText(
                 tr("Add a GeoLens connection in the GeoLens panel first.")
@@ -1111,12 +1598,25 @@ class PublishDialog(QDialog):
         self.editing_label.setText(
             tr("On") if flags.get("enable_dataset_editing") else tr("Off")
         )
+        # GeoLens lists at most this many.
+        listed = bool(document.get("me")) and len(collections) < COLLECTIONS_LISTED
+        self._collection_ids = {c["id"] for c in collections} if listed else None
         current = self.collection_combo.currentText()
         self.collection_combo.clear()
         self.collection_combo.addItem("", None)
         for collection in collections:
             self.collection_combo.addItem(collection["name"], collection["id"])
         self.collection_combo.setCurrentText(current)
+        sent = (self._sent_collection or {}).get("id")
+        name = next((c["name"] for c in collections if sent and c["id"] == sent), None)
+        if name is not None:
+            self._refill("collection", name)
+        if self.mode == "map" and prior and self._linked_map(self._saved()):
+            # Another name or description there is a change somebody made in
+            # GeoLens, which the next publish must not undo by itself.
+            if prior.get("name"):
+                self._refill("name", str(prior["name"]))
+            self._refill("description", str(prior.get("description") or ""))
         self._fill_groups((document.get("me") or {}).get("groups") or [])
         refused = analyze.public_refused(document)
         item = self.sharing_combo.model().item(LEVELS.index("public"))
@@ -1200,6 +1700,13 @@ class PublishDialog(QDialog):
         )
 
     def _sharing_changed(self, *_):
+        self._kept_copies.clear()
+        self._check_wider.clear()
+        self._check_kept.clear()
+        rank = LEVEL_RANK.get(self.sharing().level, 0)
+        if self._analyzed_hidden_fields and rank and not self._analyzed_level_rank():
+            # Analyze has to warn that others could now read hidden fields.
+            self._layers_changed()
         if self.sharing().level == "public" and self._analyzed_level != "public":
             # Analyze has to say which hidden layers Everyone could now see.
             visible = self._tree_visibility()
@@ -1208,6 +1715,9 @@ class PublishDialog(QDialog):
             ):
                 self._layers_changed()
         self._update_publish()
+
+    def _analyzed_level_rank(self) -> int:
+        return LEVEL_RANK.get(self._analyzed_level, 0)
 
     @pyqtSlot()
     def _selection_changed(self):
@@ -1250,6 +1760,7 @@ class PublishDialog(QDialog):
     def _layers_changed(self, *_):
         # Analyze's draft, and the Compare built from it, no longer match.
         self._layer_edits += 1
+        self._check_kept.clear()
         self.analyzed = False
         self._update_publish()
 
@@ -1423,6 +1934,7 @@ class PublishDialog(QDialog):
         self.progress.setValue(int(value))
 
     def _export_cancelled(self, publishing):
+        self._forget_as_new()
         self._set_busy(False)
         self.status.setText(
             tr("The publish was cancelled. Nothing was sent.")
@@ -1452,11 +1964,13 @@ class PublishDialog(QDialog):
 
     def _start(self, publish=None):
         """Check the connection and export; then a dry run, or with `publish`
-        (`{"as_new": bool}`) the publish itself."""
+        (a dict its steps keep their answers in) the publish itself."""
         if self.busy:
             return
         self._show_layer_names()
         if publish is None:
+            # An Analyze that is cancelled takes nothing back.
+            self._before_as_new = None
             self.analyzed = False
             self._analyze_edits = self._layer_edits
             self._analyzed_layout = self._map_layout()
@@ -1477,15 +1991,37 @@ class PublishDialog(QDialog):
             return
         client = self.connection.client
         mode = self.mode
+        # Of items published as new too: a copy may open no wider unasked.
         entry = identity.map_entry(self.project, saved.url)
-        layer_entries = [
-            identity.layer_entry(layer, saved.url) for layer in self._included()
-        ]
+        included = self._included()
+        layer_entries = [identity.layer_entry(layer, saved.url) for layer in included]
+        fresh = self._fresh_keys.get(saved.url, {})
+        resumed = {
+            ("dataset", fresh[layer.id()]): layer.id()
+            for layer, stored in zip(included, layer_entries)
+            if layer.id() in fresh and self._publishes_as_new(layer.id(), stored, saved)
+        }
+        if mode == "map" and "" in fresh and self._publishes_as_new("", entry, saved):
+            resumed["map", fresh[""]] = ""
+        if publish is None and self._check_kept:
+            if self._linked_keys(saved) != self._analyzed_keys:
+                self._check_kept.clear()
+            for key, target in self._check_kept.items():
+                if resumed.get(("dataset", key)) == target.item:
+                    layer_entries.append({"dataset_id": target.id})
+        response = self._dry_run or {}
 
         def read():
             document = client.capabilities(strict=True)["document"]
             if not document.get("me"):
-                return document, None, {}
+                return document, None, {}, ""
+            if publish is not None:
+                try:
+                    publish["targets"] = existing_copies(client, response, resumed)
+                except GeoLensError as error:
+                    if error.status == 401:
+                        raise
+                    raise GeoLensError(copies_changed_text(originals=True)) from error
             try:
                 prior, states = read_sharing(client, mode, entry, layer_entries)
             except Exception as error:  # broad: unread sharing must not be guessed
@@ -1499,7 +2035,7 @@ class PublishDialog(QDialog):
                     )
                     raise SharingUnread() from error
                 # Analyze's reading stands; the read before the apply retries.
-                return document, UNREAD, {}
+                return document, UNREAD, None, ""
             map_state = raw_sharing(prior) if mode == "map" else None
             unread = map_state is UNREAD or UNREAD in states.values()
             if publish is None and unread:
@@ -1510,7 +2046,8 @@ class PublishDialog(QDialog):
                     Qgis.MessageLevel.Info,
                 )
                 raise SharingUnread()
-            return document, map_state, states
+            name = str((prior or {}).get("name") or "") if mode == "map" else ""
+            return document, map_state, states, name
 
         self._run(
             tr("Analyzing…") if publish is None else tr("Preparing the publish…"),
@@ -1522,21 +2059,32 @@ class PublishDialog(QDialog):
         )
 
     def _checked_connection(self, saved, value, publish=None):
-        document, map_state, states = value
+        document, map_state, states, map_name = value
         self.document = document
+        if (
+            publish is not None
+            and states is not None
+            and self._existence_changed(saved, map_state, states)
+        ):
+            return
         # Compared with what the server holds now, not when the dialog opened:
         # another publish, or one whose answer was lost, may have changed it.
         # An item a publish's read misses keeps what Analyze read.
         if publish is None:
             self._map_state, self._dataset_states = map_state, states
+            self._map_name = map_name
         else:
             if map_state is not None and map_state is not UNREAD:
                 self._map_state = map_state
-            read = {k: v for k, v in states.items() if v is not UNREAD}
+            read = {k: v for k, v in (states or {}).items() if v is not UNREAD}
             self._dataset_states = {**self._dataset_states, **read}
         rows = analyze.connection_checks(document, map_publish=self.mode == "map")
         if any(row.code in ("A080", "A001") for row in rows):
             self._show_messages(rows)
+            return
+        if publish is not None and not self._ask_about_copies(saved, publish):
+            self._forget_as_new()
+            self.status.setText(tr("The publish was cancelled. Nothing was sent."))
             return
         layers = self._included()
         selected = [lid for lid, box in self.selected_only.items() if box.isChecked()]
@@ -1575,6 +2123,32 @@ class PublishDialog(QDialog):
         self._track(task, publishing=publish is not None)
         QgsApplication.taskManager().addTask(task)
 
+    def _existence_changed(self, saved, map_state, states) -> bool:
+        """Whether the map or a dataset was deleted or came back since Analyze,
+        by what was read now; says so in Messages. A deleted dataset's entry
+        needs what a new one's does, and the user was told what is replaced."""
+        linked = {
+            layer.id() for layer in self._included() if self._linked_layer(layer, saved)
+        }
+        updates = {i for lid, i in self._analyzed_updates.items() if lid in linked}
+        gone = {i for lid, i in self._analyzed_gone.items() if lid in linked}
+        same_map = (map_state is None) == (self._map_state is None)
+        if (
+            (same_map or not self._linked_map(saved))
+            and updates <= set(states)
+            and not (gone & set(states))
+        ):
+            return False
+        text = tr(
+            "The map or a dataset this publish updates was deleted in GeoLens "
+            "after Analyze, or who can open it changed, so nothing was published. "
+            "Run Analyze again."
+        )
+        self._show_messages([analyze.Message("A099", analyze.ERROR, text)])
+        self.analyzed = False
+        self._update_publish()
+        return True
+
     def _exported(self, saved, document, rows, result, error, publish=None):
         if error:
             rows.append(analyze.Message("A099", analyze.ERROR, error))
@@ -1589,42 +2163,96 @@ class PublishDialog(QDialog):
             if item.layer_id in included_ids
         }
         references = {ref.layer_id: ref for ref in result.references}
-        as_new = bool(publish and publish.get("as_new"))
         if publish is None:
             self._analyzed_keys = self._linked_keys(saved)
             self._analyzed_level = self.sharing().level
-        if as_new:
-            fresh = publish.setdefault("keys", {})
-        else:
-            fresh = self._fresh_keys.setdefault(saved.url, {})
+            self._analyzed_fields.clear()
+        fresh = self._fresh_keys.setdefault(saved.url, {})
+        unlinked = {
+            layer.id()
+            for layer in self.layers
+            if self._publishes_as_new(
+                layer.id(), identity.layer_entry(layer, saved.url), saved
+            )
+        }
         # Every layer, so a copy never takes the key of a layer left out.
         keys, copies = identity.assign_keys(
-            self.layers, saved.url, fresh, ignore_stored=as_new
+            self.layers,
+            saved.url,
+            fresh,
+            unlinked=unlinked,
         )
+        self._key_owners = {key: item for item, key in keys.items()}
         shown = self.sharing()
-        group_names = {
-            g["id"]: str(g.get("name") or g["id"])
-            for g in (document.get("me") or {}).get("groups") or ()
-            if isinstance(g, dict) and g.get("id")
-        }
+        group_names = self._group_names()
+        # A dry run can contradict the note for all items (None), the map ("")
+        # or a particular dataset key when an earlier publish finished unseen.
+        new_item_notes = {}
+        if self.as_new_box.isChecked():
+            new_item_notes[None] = analyze.Message(
+                "A035",
+                analyze.WARNING,
+                tr(
+                    "This publishes new items. The ones published before "
+                    "stay in GeoLens."
+                ),
+            )
+        elif (
+            self.mode == "map"
+            and identity.map_entry(self.project, saved.url).get("map_id")
+            and not self._linked_map(saved)
+        ):
+            new_item_notes[""] = analyze.Message(
+                "A035",
+                analyze.WARNING,
+                tr(
+                    "This publish makes a new map. The map published before "
+                    "stays in GeoLens."
+                ),
+            )
         choices = []
+        gone: dict[str, str] = {}
+        hidden_found = False
         visible = self._tree_visibility()
         for layer in included:
-            entry = identity.layer_entry(layer, saved.url)
+            entry = self._linked_layer(layer, saved)
             reference = references.get(layer.id())
             item = exported.get(layer.id())
             if reference is None and item is None:
                 continue
+            published = (
+                bool(entry.get("dataset_id"))
+                and layer.id() not in copies
+                and reference is None
+            )
+            if published and entry["dataset_id"] not in self._dataset_states:
+                # Sent as a new dataset under the key it had: GeoLens creates a
+                # deleted one again, and refuses the key of one it only hides.
+                gone[layer.id()] = entry["dataset_id"]
+                published = False
+            if (
+                item is not None
+                and layer.id() in unlinked
+                and identity.layer_entry(layer, saved.url).get("dataset_id")
+                and not self.as_new_box.isChecked()
+            ):
+                new_item_notes[keys[layer.id()]] = analyze.Message(
+                    "A035",
+                    analyze.WARNING,
+                    tr(
+                        "This layer is published as a new dataset. The "
+                        "dataset published before stays in GeoLens."
+                    ),
+                    layer=layer.name(),
+                    layer_id=layer.id(),
+                )
             choices.append(
                 LayerChoice(
                     layer=layer,
                     key=keys[layer.id()],
                     kind=item.kind if item else None,
                     dataset_id=reference.dataset_id if reference else None,
-                    published=bool(entry.get("dataset_id"))
-                    and not as_new
-                    and layer.id() not in copies
-                    and reference is None,
+                    published=published,
                     in_map=self.mode == "map",
                     visible=visible.get(layer.id(), True),
                 )
@@ -1640,6 +2268,25 @@ class PublishDialog(QDialog):
                         ),
                         layer=layer.name(),
                         layer_id=layer.id(),
+                    )
+                )
+            hidden = (
+                hidden_fields(layer) if item is not None and item.kind != RASTER else []
+            )
+            if hidden:
+                hidden_found = True
+                others = LEVEL_RANK.get(shown.level, 0) > 0
+                rows.append(
+                    analyze.Message(
+                        "A035",
+                        analyze.WARNING if others else analyze.INFO,
+                        tr(
+                            "Fields hidden in QGIS are published with the data, and "
+                            "whoever can open the dataset can read them: {fields}."
+                        ).format(fields=", ".join(hidden)),
+                        layer=layer.name(),
+                        layer_id=layer.id(),
+                        fix=tr("Remove the fields from the layer, or accept"),
                     )
                 )
             if item is not None and item.kind != RASTER and layer.isModified():
@@ -1717,10 +2364,102 @@ class PublishDialog(QDialog):
                     )
         if publish is None:
             self._analyzed_updates = {
-                c.layer.id(): identity.layer_entry(c.layer, saved.url)["dataset_id"]
+                c.layer.id(): self._linked_layer(c.layer, saved)["dataset_id"]
                 for c in choices
                 if c.published
             }
+            self._analyzed_gone = gone
+            before = {
+                c.layer.id(): identity.layer_entry(c.layer, saved.url)
+                for c in choices
+                if not c.published and c.dataset_id is None
+            }
+            self._analyzed_copies = {
+                layer_id: entry["dataset_id"]
+                for layer_id, entry in before.items()
+                if entry.get("dataset_id")
+                and not entry.get("reference")
+                and layer_id not in gone
+            }
+            self._analyzed_hidden_fields = hidden_found
+        originals = {original.item: original for original in self._originals(saved)}
+        agreed = publish["agreed"] if publish else {}
+        copies_sent = {}
+        for item, original in originals.items():
+            if original.made and not opens_wider(original.state, shown):
+                # Keep the normal update, but check the chosen audience again
+                # before Apply in case someone narrows access during upload.
+                continue
+            if item in agreed or (
+                publish is None and keys.get(item) in self._check_wider
+            ):
+                copies_sent[item] = shown
+            elif original.made and original.seen:
+                # Sent without sharing, a copy that is there keeps what it has.
+                copies_sent[item] = Sharing()
+            else:
+                copies_sent[item] = copy_sharing(
+                    original.state, shown, frozenset(group_names)
+                )
+        if publish is None:
+            self._check_kept = {
+                key: target
+                for key, target in self._check_kept.items()
+                if target.item in unlinked
+                and keys.get(target.item) == key
+                and self._dataset_states.get(target.id) == target.state
+            }
+            targets = {t.item: t for t in self._check_kept.values()}
+        else:
+            targets = publish["targets"]
+        for item, target in targets.items():
+            proposed = copies_sent.get(item, shown)
+            # The original can be wider than a copy made before a lost reply.
+            # Omitting sharing leaves that existing copy's grants intact.
+            if item not in agreed and opens_wider(target.state, proposed):
+                proposed = Sharing()
+            copies_sent[item] = proposed
+        kept_copies = {i for i, sent in copies_sent.items() if sent is not shown}
+        if publish is not None:
+            self._kept_copies |= kept_copies
+        for item, original in originals.items():
+            if item in kept_copies:
+                if item in targets and not copies_sent[item].changed:
+                    rows.append(
+                        kept_message(
+                            original.label,
+                            targets[item].state,
+                            shown,
+                            copies_sent[item],
+                            group_names,
+                            item,
+                        )
+                    )
+                    continue
+                if original.private_default:
+                    warning = tr(
+                        "The original's groups are unavailable. By default, only "
+                        "the owner and administrators can open the new copy. "
+                        "Publish asks before sharing it with more people ({level})."
+                    )
+                else:
+                    warning = tr(
+                        "The new copy is shared like the original ({now}). "
+                        "Publish asks before it shares the copy with more "
+                        "people ({level})."
+                    )
+                rows.append(
+                    analyze.Message(
+                        "A035",
+                        analyze.WARNING,
+                        warning.format(
+                            now=original.audience(group_names),
+                            level=who_opens(shown.level, shown.groups, group_names),
+                        ),
+                        layer=original.label,
+                        layer_id=item,
+                    )
+                )
         rows += self._count_checks(choices, document)
         if self.mode == "map" and self.project.layoutManager().layouts():
             rows.append(
@@ -1752,16 +2491,19 @@ class PublishDialog(QDialog):
             item = exported.get(choice.layer.id())
             if item is None or choice.dataset_id is not None:
                 continue
-            stored = identity.layer_entry(choice.layer, saved.url)
+            stored = self._linked_layer(choice.layer, saved)
             # New items, as new ones too, have no sharing to compare with.
             dataset_id = stored.get("dataset_id") if choice.published else None
             loaded_level, loaded_groups = self._loaded_states.get(
                 dataset_id, (None, frozenset())
             )
             shown_here = dataset_id is not None and dataset_id == self._loaded_id
+            known = (stored.get("visibility"), loaded_level if shown_here else None)
+            if choice.layer.id() in self._kept_copies:
+                known, loaded_groups = (), frozenset(shown.groups or ())
             specs[choice.key] = (
                 dataset_id,
-                (stored.get("visibility"), loaded_level if shown_here else None),
+                known,
                 stored.get("sent"),
                 loaded_groups,
                 choice.layer.name(),
@@ -1774,6 +2516,10 @@ class PublishDialog(QDialog):
                 loaded_groups,
                 chosen,
             )
+            if choice.layer.id() in copies_sent:
+                # The sharing read again before the apply is the original's.
+                entry_sharing = copies_sent[choice.layer.id()]
+                del specs[choice.key]
             if kept:
                 analyzed_rows[choice.key] = kept_message(
                     choice.layer.name(),
@@ -1792,20 +2538,17 @@ class PublishDialog(QDialog):
                 and (state is None or state[0] != "public")
             ):
                 hidden_public += 1
+            fields = self._dataset_fields(choice.layer, saved)
+            if publish is None:
+                self._analyzed_fields[choice.layer.id()] = fields
             entry = dataset_entry(
                 choice,
                 item,
                 "",
                 project=self.project,
                 intent=update_intent if choice.published else intent,
-                tags=self.tags(),
-                collection=self.collection(),
                 sharing=entry_sharing,
-                description=(
-                    self.summary_edit.toPlainText().strip()
-                    if self.mode == "layer"
-                    else ""
-                ),
+                **fields,
             )
             datasets.append(entry)
             uploads.append((entry, item.path))
@@ -1827,23 +2570,30 @@ class PublishDialog(QDialog):
         map_sharing, map_spec = shown, None
         new_map, basemap_before = True, None
         if self.mode == "map":
-            stored_map = identity.map_entry(self.project, saved.url)
-            if not as_new:
-                # GeoLens creates a map again when the linked one was deleted.
-                new_map = not stored_map.get("map_id") or self._map_state is None
-                basemap_before = stored_map.get("basemap")
-                map_key = stored_map.get("manifest_key")
-                # Levels nobody would mistake for a change made in GeoLens.
-                map_spec = (stored_map.get("visibility"), self._loaded_level)
-            map_key = map_key or fresh.setdefault("", identity.new_key("map"))
-            map_sharing, kept = item_sharing(
-                None if as_new else self._map_state,
-                map_spec or (),
-                None,
-                shown,
-                self._loaded_groups,
-                chosen,
+            stored_map = self._linked_map(saved)
+            # GeoLens creates a map again when the linked one was deleted.
+            new_map = not stored_map.get("map_id") or self._map_state is None
+            basemap_before = stored_map.get("basemap")
+            map_key = stored_map.get("manifest_key") or fresh.setdefault(
+                "", identity.new_key("map")
             )
+            kept = False
+            if "" in copies_sent:
+                map_sharing = replace(copies_sent[""])
+            else:
+                # Levels nobody would mistake for a change made in GeoLens.
+                known = (stored_map.get("visibility"), self._loaded_level)
+                map_spec = (known, self._loaded_groups)
+                if "" in self._kept_copies:
+                    map_spec = ((), frozenset(shown.groups or ()))
+                map_sharing, kept = item_sharing(
+                    self._map_state if stored_map else None,
+                    map_spec[0],
+                    None,
+                    shown,
+                    map_spec[1],
+                    chosen,
+                )
             if kept:
                 analyzed_rows[None] = kept_message(
                     self.name_edit.text() or tr("Map"),
@@ -1881,7 +2631,7 @@ class PublishDialog(QDialog):
         )
         if map_key:
             # The server names a layer the map no longer lists by its key.
-            previous = identity.map_entry(self.project, saved.url).get("layers")
+            previous = self._linked_map(saved).get("layers")
             for key, layer in (previous if isinstance(previous, dict) else {}).items():
                 if isinstance(layer, dict) and layer.get("name"):
                     result_draft.names.setdefault(key, str(layer["name"]))
@@ -1928,11 +2678,13 @@ class PublishDialog(QDialog):
         )
         if publish is None:
             self._analyzed_selection = selection
+            self._check_wider.clear()
         elif self._stale(
             saved,
             selection=selection,
+            datasets=datasets,
             rows=rows,
-            agreed=publish.get("widened") if as_new else None,
+            publish=publish,
         ):
             self._remove_export()
             self._set_busy(False)
@@ -1948,28 +2700,19 @@ class PublishDialog(QDialog):
             result_draft.manifest.get("maps") or result_draft.manifest.get("datasets")
         ):
             self._remove_export()
+            rows.extend(new_item_notes.values())
             self._finish(rows, choices, map_key, {}, sizes)
             return
         if publish is not None:
             refresh = sharing_refresh(
                 self.connection.client,
                 self.mode,
-                # New copies take nothing from the originals' sharing.
-                {} if as_new else identity.map_entry(self.project, saved.url),
-                (
-                    []
-                    if as_new
-                    else [identity.layer_entry(layer, saved.url) for layer in included]
-                ),
+                self._linked_map(saved),
+                [self._linked_layer(layer, saved) for layer in included],
                 specs,
                 (
-                    (
-                        map_spec or (),
-                        self._loaded_groups,
-                        as_new,
-                        self._analyzed_name or tr("Map"),
-                    )
-                    if map_key
+                    (*map_spec, self._analyzed_name or tr("Map"))
+                    if map_spec is not None
                     else None
                 ),
                 shown,
@@ -1978,13 +2721,15 @@ class PublishDialog(QDialog):
                 analyzed_rows,
             )
             confirm = None
-            if as_new:
-                confirm = copies_check(
+            if originals or targets or publish["skipped"]:
+                confirm = apply_check(
                     self.connection.client,
-                    self._originals(saved),
+                    [*originals.values(), *targets.values()],
+                    self._key_owners,
+                    datasets,
                     shown,
-                    publish["widened"][0],
-                    copies_changed_text(originals=True),
+                    agreed,
+                    publish["skipped"],
                 )
             self._send_publish(
                 saved,
@@ -2012,6 +2757,18 @@ class PublishDialog(QDialog):
             for layer in self.layers
             if layer.id() not in included_ids
         }
+        map_deleted = (
+            self.mode == "map"
+            and self._map_state is None
+            and bool(self._linked_map(saved).get("map_id"))
+        )
+        # A layer can be removed from the project while the check runs.
+        layer_ids = {c.key: c.layer.id() for c in choices}
+        gone_layers = {
+            c.key: (c.layer.name(), c.layer.id())
+            for c in choices
+            if c.layer.id() in gone
+        }
 
         def finished(*_):
             self._tasks.remove(task)
@@ -2033,18 +2790,41 @@ class PublishDialog(QDialog):
             self._dry_names = dict(result_draft.names)
             if task.response is not None:
                 response = task.response
+                if compare.updated_map_id(response, map_key):
+                    new_item_notes.pop(None, None)
+                    new_item_notes.pop("", None)
+                for key in compare.updated_keys(response):
+                    if layer_ids.get(key) not in unlinked:
+                        continue
+                    new_item_notes.pop(None, None)
+                    new_item_notes[key] = analyze.Message(
+                        "A035",
+                        analyze.WARNING,
+                        change_text(compare.REPLACED),
+                        layer=result_draft.names.get(key, key),
+                        layer_id=layer_ids[key],
+                    )
+                rows.extend(new_item_notes.values())
                 self._finish(
                     rows
-                    + analyze.explain_removals(
-                        analyze.server_messages(response, result_draft.names),
-                        left_out,
-                    ),
+                    + analyze.explain_gone(
+                        analyze.explain_removals(
+                            analyze.server_messages(
+                                response, result_draft.names, layer_ids
+                            ),
+                            left_out,
+                        ),
+                        response,
+                        gone_layers,
+                    )
+                    + (analyze.new_map_messages(response) if map_deleted else []),
                     choices,
                     map_key,
                     analyze.compare(response),
                     sizes,
                 )
             elif task.error is not None:
+                rows.extend(new_item_notes.values())
                 self._finish(
                     rows + [analyze.error_message(task.error)],
                     choices,
@@ -2074,14 +2854,86 @@ class PublishDialog(QDialog):
         if self._stale(saved):
             return
         info = self.overwrite_info(saved)
-        as_new, widened = False, None
+        self._before_as_new = None
         if info is not None:
-            widened = (info.widened, info.audience)
             choice = self.overwrite_prompt(info)
             if choice not in (CONTINUE, AS_NEW):
                 return
-            as_new = choice == AS_NEW
-        self._start({"as_new": as_new, "widened": widened})
+            if choice == AS_NEW:
+                url = saved.url
+                self._before_as_new = (
+                    url,
+                    set(self._as_new.get(url, ())),
+                    dict(self._fresh_keys.get(url, {})),
+                )
+                self._put_up_as_new(saved)
+                self._show_as_new()
+        skipped = compare.skipped_datasets(self.last_manifest, self._dry_run)
+        self._start({"agreed": {}, "shown": None, "skipped": skipped})
+
+    def _forget_as_new(self):
+        """Take back the overwrite warning's Publish as new when the publish is
+        cancelled before it sends anything."""
+        if self._before_as_new is not None:
+            url, items, fresh = self._before_as_new
+            self._as_new[url], self._fresh_keys[url] = items, fresh
+            self._before_as_new = None
+            self._show_as_new()
+
+    def _ask_about_copies(self, saved, publish) -> bool:
+        """Ask before widening access beyond the original or an existing copy.
+        Record consent in `publish` and return False on cancellation."""
+        shown = self.sharing()
+        checks = [*self._originals(saved), *publish["targets"].values()]
+        wider = [o for o in checks if opens_wider(o.state, shown)]
+        if not wider:
+            return True
+        names = self._group_names()
+        who = who_opens(shown.level, shown.groups, names)
+        # One question per item and audience, even if the original and copy match.
+        questions = {}
+        for o in wider:
+            questions.setdefault((o.item, o.state), (o.label, o.audience(names), who))
+        copies = list(questions.values())
+        if self.wider_prompt is None:
+            choice = WiderCopiesDialog(
+                copies,
+                self,
+                groups_unavailable=any(o.private_default for o in wider),
+            ).ask()
+        else:
+            choice = self.wider_prompt(copies)
+        if choice == WIDEN:
+            for o in wider:
+                publish["agreed"].setdefault(o.item, {})[o.id] = o.state
+            publish["shown"] = (shown.level, shown.groups)
+        return choice in (KEEP, WIDEN)
+
+    def _group_names(self) -> dict[str, str]:
+        """The names of the caller's groups by id."""
+        return {
+            g["id"]: str(g.get("name") or g["id"])
+            for g in (self.document.get("me") or {}).get("groups") or ()
+            if isinstance(g, dict) and g.get("id")
+        }
+
+    def _publishes_as_new(self, item, stored, saved) -> bool:
+        """Whether `item`, a layer id or "" for the map, is to get a new one
+        that no publish has `stored` in the project yet."""
+        fresh = self._fresh_keys.get(saved.url, {}).get(item)
+        return item in self._as_new.get(saved.url, ()) and (
+            not fresh or stored.get("manifest_key") != fresh
+        )
+
+    def _linked_layer(self, layer, saved) -> dict:
+        """What this publish updates for `layer`, or {} for a new dataset."""
+        stored = identity.layer_entry(layer, saved.url)
+        return {} if self._publishes_as_new(layer.id(), stored, saved) else stored
+
+    def _linked_map(self, saved) -> dict:
+        """The map this publish updates, or {} for a new one."""
+        stored = identity.map_entry(self.project, saved.url)
+        return {} if self._publishes_as_new("", stored, saved) else stored
 
     def _linked_keys(self, saved) -> tuple:
         entry = identity.map_entry(self.project, saved.url)
@@ -2094,74 +2946,110 @@ class PublishDialog(QDialog):
             ),
         )
 
-    def _widened(self, saved) -> tuple[tuple[str, ...], str]:
-        """The items a new copy would open to more people than can open them
-        now, hidden layers first, and who could open the copies."""
-        shown = self.sharing()
-        rank = LEVEL_RANK.get(shown.level, 0)
-        items = tuple(
-            label
-            for _is_map, _id, label, state in self._originals(saved)
-            if opens_wider(state, shown)
-        )
-        if rank == 2:
-            who = tr("everyone")
-        elif rank == 1:
-            who = tr("your organization")
-        else:
-            names = {
-                g["id"]: str(g.get("name") or g["id"])
-                for g in (self.document.get("me") or {}).get("groups") or ()
-                if isinstance(g, dict) and g.get("id")
-            }
-            who = ", ".join(sorted(names.get(g, g) for g in shown.groups or ()))
-        return items, who
-
-    def _originals(self, saved) -> list[tuple]:
-        """The (is the map, id, label, sharing read last) of each published
-        item that Publish as new copies, hidden layers first and the map last."""
+    def _originals(self, saved) -> list[Original]:
+        """The published items this publish makes new copies of, hidden layers
+        first and the map last. Recreating a deleted item under its stored key
+        has no original. Choosing a new key after Analyze makes it a copy.
+        Unfinished copies stay listed for the sharing check on their writes."""
         visible = self._tree_visibility()
         hidden, items = [], []
         for layer in self._included():
-            dataset_id = self._analyzed_updates.get(layer.id())
+            entry = identity.layer_entry(layer, saved.url)
+            dataset_id = self._analyzed_copies.get(layer.id())
+            if self._publishes_as_new(layer.id(), entry, saved):
+                dataset_id = (
+                    dataset_id
+                    or self._analyzed_updates.get(layer.id())
+                    or self._analyzed_gone.get(layer.id())
+                )
+            groups = (entry.get("sent") or {}).get("groups")
+            known = last_known(entry.get("visibility"), groups)
+            made = not dataset_id and bool(entry.get("unfinished"))
+            if made:
+                dataset_id = entry.get("dataset_id")
             if not dataset_id:
                 continue
             state = self._dataset_states.get(dataset_id)
-            if visible.get(layer.id(), True):
-                items.append((False, dataset_id, layer.name(), state))
-            else:
-                label = tr("{layer} (hidden)").format(layer=layer.name())
-                hidden.append((False, dataset_id, label, state))
-        map_id = identity.map_entry(self.project, saved.url).get("map_id")
-        if self.mode == "map" and map_id:
-            label = tr("Map: {name}").format(name=self._analyzed_name or tr("Map"))
-            items.append((True, map_id, label, self._map_state))
+            shown = visible.get(layer.id(), True)
+            (items if shown else hidden).append(
+                Original(
+                    item=layer.id(),
+                    id=dataset_id,
+                    label=(
+                        layer.name()
+                        if shown
+                        else tr("{layer} (hidden)").format(layer=layer.name())
+                    ),
+                    state=state,
+                    remembered=known,
+                    made=made,
+                )
+            )
+        entry = identity.map_entry(self.project, saved.url)
+        made = bool(self._linked_map(saved) and entry.get("unfinished"))
+        if (
+            self.mode == "map"
+            and entry.get("map_id")
+            and (made or not self._linked_map(saved))
+        ):
+            name = self._map_name or self._analyzed_name or tr("Map")
+            items.append(
+                Original(
+                    item="",
+                    id=entry["map_id"],
+                    label=tr("Map: {name}").format(name=name),
+                    state=self._map_state,
+                    remembered=last_known(entry.get("visibility"), entry.get("groups")),
+                    made=made,
+                )
+            )
         return hidden + items
 
-    def _stale(self, saved, *, selection=None, rows=(), agreed=None) -> bool:
+    def _stale(
+        self, saved, *, selection=None, datasets=(), rows=(), publish=None
+    ) -> bool:
         """Whether what Analyze compared no longer describes the publish, so
-        Analyze must run again; says why in Messages. `agreed` is what the
-        overwrite warning said Publish as new opens to more people."""
-        widened = self._widened(saved) if agreed is not None else ((), "")
+        Analyze must run again; says why in Messages. `publish` holds what the
+        user agreed to about copies."""
+        shown = self.sharing()
+        changed = (
+            compare.changed_skips(publish["skipped"], datasets) if publish else set()
+        )
+        if changed:
+            # Analyze must check the same sharing fields that invalidated
+            # the skip. Publish still reads the targets and asks for consent.
+            self._check_wider = {
+                key for key in changed if self._key_owners[key] in publish["agreed"]
+            }
+            self._check_kept = {
+                key: publish["targets"][self._key_owners[key]]
+                for key in changed - self._check_wider
+                if self._key_owners[key] in publish["targets"]
+            }
         if (
-            self._layer_edits != self._analyze_edits
+            changed
+            or self._layer_edits != self._analyze_edits
             or self._map_layout() != self._analyzed_layout
             or self._layer_details() != self._analyzed_details
+            or any(
+                self._dataset_fields(layer, saved) != self._analyzed_fields[layer.id()]
+                for layer in self._included()
+                if layer.id() in self._analyzed_fields
+            )
             or (selection is not None and selection != self._analyzed_selection)
         ):
-            text = tr(
-                "The layers changed after Analyze, so nothing was published. "
-                "Run Analyze again."
-            )
+            text = layers_changed_text()
         elif self._linked_keys(saved) != self._analyzed_keys:
             text = tr(
                 "Another publish linked these layers or this map to GeoLens after "
                 "Analyze, so nothing was published. Run Analyze again."
             )
-        elif widened[0] and (
-            widened[1] != agreed[1] or Counter(widened[0]) - Counter(agreed[0])
+        elif (
+            publish
+            and publish["agreed"]
+            and publish["shown"] != (shown.level, shown.groups)
         ):
-            text = copies_changed_text(originals=widened[1] == agreed[1])
+            text = copies_changed_text(originals=False)
         else:
             return False
         self._show_messages([analyze.Message("A099", analyze.ERROR, text), *rows])
@@ -2173,28 +3061,27 @@ class PublishDialog(QDialog):
         """What a publish to `saved` would replace, or None when nothing."""
         published = []
         for layer in self._included():
-            entry = identity.layer_entry(layer, saved.url)
+            entry = self._linked_layer(layer, saved)
             if (
                 entry.get("dataset_id")
                 and entry.get("manifest_key")
                 and not entry.get("reference")
+                and layer.id() not in self._analyzed_gone
             ):
                 published.append(entry["manifest_key"])
-        info = compare.overwrite(
+        return compare.overwrite(
             manifest=self.last_manifest,
             response=self._dry_run,
             names=self._dry_names or self._choice_names,
             map_entry=(
-                identity.map_entry(self.project, saved.url)
-                if self.mode == "map"
+                self._linked_map(saved)
+                if self.mode == "map" and self._map_state is not None
                 else {}
             ),
+            map_name=self._map_name,
             published_keys=list(dict.fromkeys(published)),
             styling=self.styling_combo.currentData() or "",
         )
-        if info is not None:
-            info.widened, info.audience = self._widened(saved)
-        return info
 
     def _ask_overwrite(self, info) -> str:
         saved = self._saved()
@@ -2208,8 +3095,10 @@ class PublishDialog(QDialog):
         self, saved, choices, map_key, result_draft, uploads, sharing, publish, checks
     ):
         manifest = result_draft.manifest
-        agreed = publish["widened"] if publish.get("as_new") else None
         has_map = bool(manifest.get("maps"))
+        details, layer_details = self._details()
+        self._submitted_fields = self._fields()
+        self._submitted_server = saved
         record = publish_run.Record(
             project=self.project,
             server_url=saved.url,
@@ -2225,7 +3114,8 @@ class PublishDialog(QDialog):
             manifest=manifest,
             sharing_level=sharing.level,
             sharing_groups=list(sharing.groups or ()),
-            as_new=bool(publish.get("as_new")),
+            details=details,
+            layer_details={c.key: layer_details.get(c.layer.id(), {}) for c in choices},
             basemap=result_draft.basemap_id,
         )
         folder, self._export_folder = self._export_folder, None
@@ -2239,7 +3129,7 @@ class PublishDialog(QDialog):
         def start(uri=None):
             drawn.append(True)
             self._thumbnail_job = None
-            if generation != self._generation or self._stale(saved, agreed=agreed):
+            if generation != self._generation or self._stale(saved, publish=publish):
                 if folder is not None:
                     shutil.rmtree(folder, ignore_errors=True)
                 self._set_busy(False)
@@ -2273,10 +3163,20 @@ class PublishDialog(QDialog):
     def _start_publish(
         self, saved, manifest, uploads, names, folder, record, title, checks
     ):
+        self._before_as_new = None
+        self._check_kept.clear()
+        # Before the first request: whether this publish ends with an error, a
+        # cancel or QGIS itself, the next one goes on with the same new items.
+        self._remember_as_new(saved, record.layer_ids)
         connection = self.connection
         task = publish_run.PublishTask(
             publish_run.PublishRun(
-                connection.client, manifest, uploads, names, **checks
+                connection.client,
+                manifest,
+                uploads,
+                names,
+                layer_ids=record.layer_ids,
+                **checks,
             ),
             tr("Publish to GeoLens"),
             folder=folder,
@@ -2312,9 +3212,36 @@ class PublishDialog(QDialog):
             # Another dialog's publish ended: this one may publish again.
             self._update_publish()
             return
+        self._keep_edits()
         self._publish_task = None
         self._publish_run = None
         outcome = run.outcome
+        server = identity.server_hash(run.server_url)
+        if outcome.took_something and not run.record.moved:
+            # Pending copies and failed layers still have their old details.
+            filled, collection = self._remembered_fields(self._submitted_server)
+            if self.mode == "map" and not outcome.map_written:
+                # Keep the last remote values as the baseline for the map itself.
+                del filled["name"], filled["description"]
+            if server == self._shown_server:
+                self._filled.update(filled)
+                self._sent_collection = collection
+                self._show_differing(self._submitted_server)
+            else:
+                differing = self._differing_fields(self._submitted_server)
+                self._typed[server] = {
+                    field: text
+                    for field, text in self._typed.get(server, {}).items()
+                    if text != filled.get(field) or field in differing
+                }
+        if server != self._shown_server:
+            self._set_busy(False)
+            self.status.setText(
+                tr("The publish to {server} ended. See GeoLens Jobs.").format(
+                    server=run.server
+                )
+            )
+            return
         rows = list(outcome.messages)
         if outcome.error is not None:
             rows.append(analyze.error_message(outcome.error))
@@ -2324,9 +3251,14 @@ class PublishDialog(QDialog):
                     rows.append(
                         analyze.Message(
                             "A099",
-                            analyze.ERROR,
+                            analyze.WARNING if dataset.cancelled else analyze.ERROR,
                             dataset.reason,
                             layer=dataset.name,
+                            fix=(
+                                publish_run.failure_fix(dataset.cancelled)
+                                if dataset.job_failed
+                                else ""
+                            ),
                             key=dataset.key,
                         )
                     )
@@ -2335,9 +3267,16 @@ class PublishDialog(QDialog):
         # What Analyze found no longer describes the server.
         self.analyzed = False
         self._dry_run = None
+        self._show_as_new()
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
         unanswered = outcome.apply_sent and not publish_run.apply_refused(outcome.error)
+        pending = any(d.state == publish_run.PENDING for d in outcome.datasets)
+        problems = (
+            outcome.error is not None
+            or any(d.state == publish_run.FAILED for d in outcome.datasets)
+            or (outcome.map is not None and not outcome.map_written)
+        )
         if not outcome.applied and unanswered:
             text = tr(
                 "GeoLens didn't confirm the publish, so it may have taken some of "
@@ -2349,12 +3288,24 @@ class PublishDialog(QDialog):
             text = tr("Nothing was published. See Messages.")
         elif outcome.map_waiting:
             text = outcome.map_waiting
-        elif any(d.state == publish_run.FAILED for d in outcome.datasets) or (
-            outcome.map is not None and not outcome.map_written
-        ):
+        elif pending:
+            text = tr(
+                "QGIS stopped waiting, but GeoLens may still be writing data. "
+                "Check GeoLens Jobs before publishing again."
+            )
+            if problems or any(row.severity == analyze.WARNING for row in rows):
+                text += " " + tr("See Messages.")
+        elif problems:
             text = tr("Published with problems. See Messages.")
         else:
             text = tr("Published to {server}.").format(server=run.server)
+        if outcome.took_something and self.project.isDirty() and not run.record.moved:
+            if pending:
+                text += " " + tr("Save the project to keep track of this publish.")
+            else:
+                text += " " + tr(
+                    "Save the project, so the next publish updates these items."
+                )
         self.status.setText(text)
         self._update_publish()
 
@@ -2369,16 +3320,87 @@ class PublishDialog(QDialog):
         self.tabs.addTab(self.result_tab, tr("Result"))
         self.tabs.setCurrentWidget(self.result_tab)
 
-    def tags(self) -> list[str]:
-        return [tag.strip() for tag in self.tags_edit.text().split(",") if tag.strip()]
-
     def collection(self) -> dict[str, str] | None:
         text = self.collection_combo.currentText().strip()
         if not text:
             return None
+        if text == self._filled.get("collection"):
+            # GeoLens takes an entry naming it otherwise for a changed one.
+            if self._still_there(self._sent_collection):
+                return dict(self._sent_collection)
         index = self.collection_combo.findText(text)
         found = self.collection_combo.itemData(index) if index >= 0 else None
         return {"id": found} if found else {"name": text}
+
+    def _still_there(self, collection) -> bool:
+        """Whether `collection`, as sent before, can be sent again: one deleted
+        in GeoLens has to be named, or the data goes in without it."""
+        if not isinstance(collection, dict) or not collection:
+            return False
+        found = collection.get("id")
+        return (
+            not found or self._collection_ids is None or found in self._collection_ids
+        )
+
+    def _details_for(self, layer, saved) -> dict:
+        """What the entry of `layer` takes from the dialog or from what was
+        published for the layer before: `name` and `description`, "" where the
+        layer gives them, `tags`, `collection` as sent and `collection_name`.
+        A map repeats the name and description typed for the layer alone."""
+        own = self._own_details(layer, saved)
+        fields = self._fields()
+        found = {
+            field: (
+                str(own.get(field) or "")
+                if self.mode == "map" or self._keeps_own(field)
+                else fields[field].strip()
+            )
+            for field in ("name", "description")
+        }
+        found["tags"] = (
+            str(own.get("tags") or "") if self._keeps_own("tags") else fields["tags"]
+        )
+        found["collection"] = self.collection()
+        found["collection_name"] = fields["collection"].strip()
+        if self._keeps_own("collection"):
+            name = str(own.get("collection_name") or "")
+            sent = own.get("collection")
+            if not self._still_there(sent):
+                sent = {"name": name} if name else None
+            found.update(collection=sent, collection_name=name)
+        return found
+
+    def _dataset_fields(self, layer, saved) -> dict:
+        """General fields that can turn an unchanged upload into a replacement."""
+        typed = self._details_for(layer, saved)
+        return {
+            "title": typed["name"],
+            "description": typed["description"],
+            "tags": [t.strip() for t in typed["tags"].split(",") if t.strip()],
+            "collection": typed["collection"],
+        }
+
+    def _details(self) -> tuple[dict, dict]:
+        """What the dialog holds now, to remember: for the project, {} when it
+        publishes layers, and for each included layer by id."""
+        saved = self._saved()
+        included = self._included()
+        layers = {
+            layer.id(): {**self._details_for(layer, saved), "of": layer_words(layer)}
+            for layer in included
+        }
+        if self.mode != "map":
+            return {}, layers
+        fields = self._fields()
+        ids = {layer.id() for layer in included}
+        return {
+            "name": fields["name"],
+            "description": fields["description"],
+            "tags": fields["tags"],
+            "collection": self.collection(),
+            "collection_name": fields["collection"].strip(),
+            "left_out": [layer.id() for layer in self.layers if layer.id() not in ids],
+        }, layers
 
     def _basemap_excluded(self, layer):
         box = self.in_map.get(layer.id())
@@ -2632,8 +3654,12 @@ class PublishDialog(QDialog):
                     fix,
                 )
             ):
+                item.setToolTip(item.text())
                 table.setItem(row, column, item)
-        table.resizeRowsToContents()
+        table.fit_columns()
+        table.setVisible(bool(rows))
+        self.fix_button.setVisible(bool(rows))
+        self.no_messages.setVisible(not rows)
         if self.tabs.indexOf(self.messages_tab) < 0:
             self.tabs.addTab(self.messages_tab, tr("Messages"))
         self.tabs.setCurrentWidget(self.messages_tab)
@@ -2669,9 +3695,122 @@ class PublishDialog(QDialog):
             self.dock.show()
             self.dock.raise_()
             self.dock.connection_box.setCollapsed(False)
+        elif message.action in (analyze.FIX_AS_NEW, analyze.FIX_MAP_AS_NEW):
+            self._publish_item_as_new(
+                "" if message.action == analyze.FIX_MAP_AS_NEW else message.layer_id
+            )
         elif message.action == analyze.FIX_SHARING:
             self.tabs.setCurrentWidget(self.general_tab)
             self.sharing_combo.setFocus()
+
+    def _publish_item_as_new(self, item):
+        """Leave the item a layer, or with "" the map, was published to as it is
+        and analyze again with a new one in its place."""
+        saved = self._saved()
+        if saved is None or self.busy or self.publish_running():
+            return
+        self._as_new.setdefault(saved.url, set()).add(item)
+        # A key it already published under would name the same item again.
+        self._fresh_keys.get(saved.url, {}).pop(item, None)
+        self._show_as_new()
+        self.analyze()
+
+    def _show_as_new(self):
+        """Offer Publish as new where this project published something, ticked
+        while anything still waits to be published as new."""
+        saved = self._saved()
+        stored = {}
+        if saved is not None:
+            for layer in self.layers:
+                entry = identity.layer_entry(layer, saved.url)
+                if not entry.get("reference"):
+                    stored[layer.id()] = entry
+            if self.mode == "map":
+                stored[""] = identity.map_entry(self.project, saved.url)
+        linked = {item for item, entry in stored.items() if entry.get("manifest_key")}
+        self.as_new_box.blockSignals(True)
+        self.as_new_box.setEnabled(bool(linked))
+        self.as_new_box.setChecked(
+            bool(linked)
+            and all(
+                self._publishes_as_new(item, stored[item], saved) for item in linked
+            )
+        )
+        self.as_new_box.blockSignals(False)
+
+    def _as_new_toggled(self, checked):
+        saved = self._saved()
+        if saved is None:
+            return
+        if checked:
+            self._put_up_as_new(saved)
+        else:
+            self._as_new[saved.url] = set()
+        self._layers_changed()
+
+    def _put_up_as_new(self, saved):
+        """Leave everything published to `saved` as it is and publish new items."""
+        items = self._items()
+        self._as_new[saved.url] = items
+        fresh = self._fresh_keys.get(saved.url, {})
+        for item in items:
+            fresh.pop(item, None)
+
+    def _items(self) -> set[str]:
+        """What this dialog can publish: layer ids, and "" for the map."""
+        items = {layer.id() for layer in self.layers}
+        return items | {""} if self.mode == "map" else items
+
+    def _remember_as_new(self, saved, sent):
+        """Note in the project which items this publish makes new ones of.
+        `sent` holds the ids of the layers whose data it sends by key."""
+        mine = self._items()
+        items = {
+            item: key
+            for item, key in identity.new_items(self.project, saved.url).items()
+            if item not in mine
+        }
+        fresh = self._fresh_keys.get(saved.url, {})
+        entries = {
+            layer.id(): identity.layer_entry(layer, saved.url) for layer in self.layers
+        }
+        entries[""] = identity.map_entry(self.project, saved.url)
+        for item in mine & fresh.keys():
+            # A layer copied in QGIS names its original's dataset and gets its own.
+            copied = (
+                sent.get(fresh[item]) == item
+                and entries[item].get("dataset_id")
+                and entries[item].get("manifest_key") != fresh[item]
+            )
+            if copied or self._publishes_as_new(item, entries[item], saved):
+                items[item] = fresh[item]
+        # A pending copy still carries its original's key, even if this
+        # publish left the copy unticked or opened only the original.
+        for item in items.keys() - {""}:
+            entry = entries.get(item)
+            if entry is None:
+                layer = self.project.mapLayer(item)
+                if layer is None:
+                    continue
+                entry = identity.layer_entry(layer, saved.url)
+            original = entry.get("manifest_key")
+            if (
+                entry.get("dataset_id")
+                and isinstance(original, str)
+                and original != items[item]
+                and original in self._key_owners
+            ):
+                items[self._key_owners[original]] = original
+        identity.remember_new_items(self.project, saved.url, items)
+        # A retry in this dialog needs the same reservations as a reopened one.
+        self._resume_as_new(saved, items)
+
+    def _resume_as_new(self, saved, items):
+        """Go on with the new items an earlier publish didn't finish."""
+        mine = self._items()
+        items = {item: key for item, key in items.items() if item in mine}
+        self._as_new[saved.url] = set(items)
+        self._fresh_keys.setdefault(saved.url, {}).update(items)
 
     def _layers_removed(self, layer_ids):
         """Forget layers the project is about to delete; their wrappers die with them."""
