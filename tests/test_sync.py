@@ -809,6 +809,43 @@ def test_a_reply_cannot_store_new_ids_after_a_split_fails(
         assert _new(dock, before, "replacement dataset")
 
 
+@pytest.mark.parametrize("updated", [False, True])
+def test_a_failed_split_reports_a_refused_create(loaded, monkeypatch, updated):
+    server = _Server()
+    server.answers["POST"] = (429, {})
+    gate = threading.Event()
+
+    def serve(request, timeout):
+        if request.get_method() == "POST":
+            server.gate = gate
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    if updated:
+        _rename(layer, 1, "B")
+    _add(layer)
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: split while the POST is in flight
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+        before = _shown(dock)
+    finally:
+        gate.set()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == (
+        ["PATCH", "POST"] if updated else ["POST"]
+    )
+    assert _new(dock, before, "The server is busy. Try again in a moment.")
+    assert _new(dock, before, "check the server before reapplying")
+    assert _new(dock, before, "Updated (server ID) 1.") == updated
+    assert not _new(dock, before, "Created (QGIS ID")
+    assert not layer.startEditing()
+
+
 def test_a_failed_split_reports_the_writes_before_the_last_create(loaded, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes

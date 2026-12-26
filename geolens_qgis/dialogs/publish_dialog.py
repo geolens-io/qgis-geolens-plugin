@@ -445,7 +445,7 @@ def apply_check(client, originals, sent, agreed, skipped, datasets):
     Recheck who can open the originals and refuse a copy that opens to more
     people unless the user agreed to that for the original as it still is.
 
-    `sent` holds what each copy is shared as, and `agreed` the originals' states
+    `sent` holds each copy's proposed audience, and `agreed` the originals' states
     the user was shown, both by item. An original that can't be read raises too,
     except one that GeoLens didn't show before either. The check ends without
     an answer once `canceled` says so. The caller stops the publish then.
@@ -2296,6 +2296,10 @@ class PublishDialog(QDialog):
         agreed = publish["agreed"] if publish else {}
         copies_sent = {}
         for item, original in originals.items():
+            if original.made and not opens_wider(original.state, shown):
+                # Keep the normal update, but check the chosen audience again
+                # before Apply in case someone narrows access during upload.
+                continue
             if item in agreed or (
                 publish is None and keys.get(item) in self._check_wider
             ):
@@ -2601,7 +2605,7 @@ class PublishDialog(QDialog):
                 confirm = apply_check(
                     self.connection.client,
                     list(originals.values()),
-                    copies_sent,
+                    {item: copies_sent.get(item, shown) for item in originals},
                     agreed,
                     publish["skipped"],
                     datasets,
@@ -2819,12 +2823,7 @@ class PublishDialog(QDialog):
         """The published items this publish makes new copies of, hidden layers
         first and the map last. Recreating a deleted item under its stored key
         has no original. Choosing a new key after Analyze makes it a copy.
-        An unfinished copy is listed if this publish would widen its audience."""
-        shown_sharing = self.sharing()
-
-        def wider_copy(entry, state) -> bool:
-            return bool(entry.get("unfinished") and opens_wider(state, shown_sharing))
-
+        Unfinished copies stay listed through the last sharing check."""
         visible = self._tree_visibility()
         hidden, items = [], []
         for layer in self._included():
@@ -2838,11 +2837,9 @@ class PublishDialog(QDialog):
                 )
             groups = (entry.get("sent") or {}).get("groups")
             known = last_known(entry.get("visibility"), groups)
-            made = not dataset_id and wider_copy(
-                entry, self._dataset_states.get(entry.get("dataset_id"))
-            )
+            made = not dataset_id and bool(entry.get("unfinished"))
             if made:
-                dataset_id = entry["dataset_id"]
+                dataset_id = entry.get("dataset_id")
             if not dataset_id:
                 continue
             state = self._dataset_states.get(dataset_id)
@@ -2862,7 +2859,7 @@ class PublishDialog(QDialog):
                 )
             )
         entry = identity.map_entry(self.project, saved.url)
-        made = bool(self._linked_map(saved)) and wider_copy(entry, self._map_state)
+        made = bool(self._linked_map(saved) and entry.get("unfinished"))
         if (
             self.mode == "map"
             and entry.get("map_id")

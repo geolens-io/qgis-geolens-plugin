@@ -407,6 +407,44 @@ def test_republish_sends_sharing_only_when_changed(make_dialog):
     assert sent["groups"] == []
 
 
+@pytest.mark.parametrize("mode", ["layer", "map"])
+@pytest.mark.parametrize("narrowed", [True, False])
+def test_unfinished_copy_rechecks_consent_after_upload(make_dialog, mode, narrowed):
+    parks = point_layer("parks")
+    entry = {"manifest_key": "copy-key", "visibility": "private", "unfinished": True}
+    target = {"id": MAP_ID, "visibility": "private", "groups": []}
+    server = FakeServer()
+    if mode == "map":
+        identity.record_map(QgsProject.instance(), SERVER, {**entry, "map_id": MAP_ID})
+        server.prior = target
+    else:
+        identity.record_layer(parks, SERVER, {**entry, "dataset_id": MAP_ID})
+        server.details[MAP_ID] = target
+    dialog, _ = make_dialog(server, mode=mode, layers=[parks])
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.sharing_combo.setCurrentIndex(dialog.sharing_combo.findData("internal"))
+    target["visibility"] = "internal"
+    run_analyze(dialog)
+    assert dialog.publish_allowed()
+
+    def narrow():
+        target["visibility"] = "private"
+
+    if narrowed:
+        server.on_upload = narrow
+    dialog.publish()
+    settle(dialog)
+    applied = [m for m in server.manifests if not m["dry_run"]]
+    if narrowed:
+        assert target["visibility"] == "private"
+        assert not applied
+        assert "Who can open the original items changed" in dialog.messages[0].message
+    else:
+        (sent,) = applied[0]["maps" if mode == "map" else "datasets"]
+        assert sent["key"] == "copy-key"
+        assert "visibility" not in sent and "groups" not in sent
+
+
 def test_everyone_is_disabled_for_a_publish_key(make_dialog):
     point_layer("parks")
     dialog, _ = make_dialog()

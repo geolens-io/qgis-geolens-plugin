@@ -1739,6 +1739,9 @@ class GeoLensDock(QDockWidget):
                     "features."
                 )
             )
+        if outcome.errors:
+            # The HTTP error pattern would swallow the recovery instructions.
+            changes.append(plain_error(outcome.errors[0]))
         if changes:
             self._message(
                 tr(
