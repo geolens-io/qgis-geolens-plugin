@@ -2620,6 +2620,41 @@ def test_a_private_layer_never_reaches_the_map_thumbnail(make_dialog, when):
     assert "datasets" not in again and "thumbnail" not in again["maps"][0]
 
 
+@pytest.mark.parametrize("change", ["private", "failed"])
+def test_map_retry_omits_the_thumbnail_of_new_uploads(make_dialog, change):
+    point_layer("parks")
+    point_layer("lakes")
+    server = PublishServer()
+    dialog, _ = make_dialog(server)
+    choose(dialog, "internal")
+    run_analyze(dialog)
+    if change == "private":
+        server.stuck.add("job-4")
+        dialog.publish()
+        wait_for(
+            lambda: dialog.jobs.runs
+            and "job-3" in dialog.jobs.runs[0].jobs
+            and dialog.jobs.runs[0].jobs["job-3"].status == "complete"
+        )
+        server.details[dataset_id("job-3")]["visibility"] = "private"
+        server.stuck.clear()
+        settle(dialog)
+    else:
+        server.job_status["job-3"] = "failed"
+        publish(dialog)
+
+    first, again = applies(server)
+    original = first["maps"][0]
+    assert original["thumbnail"].startswith("data:image/")
+    assert len(original["layers"]) == 2
+    keys = {d["sources"][0]["uri"]: d["key"] for d in first["datasets"]}
+    expected = {keys["upload:job-4"]}
+    if change == "private":
+        expected.add(keys["upload:job-3"])
+    assert {layer["dataset_key"] for layer in again["maps"][0]["layers"]} == expected
+    assert "datasets" not in again and "thumbnail" not in again["maps"][0]
+
+
 def kept_layers(dialog):
     return [m.layer for m in dialog.messages if m.code == "A056"]
 

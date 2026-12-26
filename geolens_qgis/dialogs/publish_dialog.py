@@ -288,9 +288,6 @@ def sharing_refresh(
             for layer in compare.map_layers(manifest)
             if layer.get("visible", True)
         }
-        if hold_unread and any(k not in specs or specs[k][0] for k in visible):
-            # A map-only retry does not reread existing datasets.
-            image = None
         try:
             prior, states = read_sharing(
                 client, mode, map_entry, layer_entries if datasets else []

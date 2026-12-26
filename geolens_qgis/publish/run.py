@@ -773,6 +773,8 @@ class PublishRun:
             if key not in ("datasets", "maps")
         }
         manifest["maps"] = [{**sent[0], "layers": layers}]
+        # A layer may have failed or become private since QGIS drew the image.
+        manifest["maps"][0].pop("thumbnail", None)
         if self.refresh is not None:
             try:
                 kept = self.refresh(manifest, hold_unread=True)
