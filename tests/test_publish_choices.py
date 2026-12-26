@@ -1076,10 +1076,12 @@ def as_new_dialog(
             key = result["dataset_key"]
             if key not in known:
                 result["action"] = "create"
-            elif manifest["dry_run"]:
+                if not manifest["dry_run"]:
+                    known[key] = f"ds-{result['job_id']}"
+            else:
                 result["dataset_id"] = known[key]
-            if not manifest["dry_run"]:
-                known.setdefault(key, f"ds-{result['job_id']}")
+                if not manifest["dry_run"]:
+                    server.extra[result["job_id"]] = {"dataset_id": known[key]}
         return response
 
     server.response = answer
@@ -3488,6 +3490,16 @@ def go_on(dialog, level, answer):
     run_analyze(dialog)
     publish(dialog)
     return asked
+
+
+def test_a_key_now_updating_a_different_private_dataset_needs_consent(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
+    server.live["parks-key"] = "replacement"
+    server.details["replacement"] = {"visibility": "private", "groups": []}
+    asked = go_on(dialog, "internal", publish_module.CANCEL)
+    assert asked == [[("replacement", NOW["private"], NOW["internal"])]]
+    assert not applies(server)
 
 
 @pytest.mark.parametrize(
