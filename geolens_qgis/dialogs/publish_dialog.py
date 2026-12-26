@@ -80,6 +80,8 @@ INSTALL_URL = "https://docs.getgeolens.com/guides/quickstart/install/"
 LOG_TAG = "GeoLens"
 # A sharing read that failed, as opposed to an item that has none.
 UNREAD = object()
+# (level, group ids) of an item only its owner and administrators can open.
+NARROWEST = ("private", frozenset())
 LEVELS = ("private", "internal", "public")
 # Share of the dialog the Content tab's Item column may take; longer names elide.
 ITEM_COLUMN_SHARE = 0.4
@@ -341,9 +343,9 @@ def last_known(level, groups) -> tuple | None:
 
 def opens_wider(state, shown: Sharing) -> bool:
     """Whether a new item shared as `shown` opens to more people than `state`
-    (level, group ids) of the item it copies."""
-    if state is None or state is UNREAD:
-        return False
+    (level, group ids) of the item it copies. An item whose sharing nobody
+    knows counts as open to its owner and administrators only."""
+    state = NARROWEST if state in (None, UNREAD) else state
     rank = LEVEL_RANK.get(shown.level, 0)
     now = LEVEL_RANK.get(state[0], 0)
     groups = frozenset(shown.groups or ())
@@ -356,13 +358,18 @@ def copy_sharing(state, shown: Sharing, own_groups) -> Sharing:
     Of the item's groups only the caller's own, `own_groups`, can be sent."""
     if not opens_wider(state, shown):
         return shown
-    level, groups = state
+    level, groups = NARROWEST if state in (None, UNREAD) else state
     return Sharing(
         level="private" if level == "restricted" else level,
         groups=None if shown.groups is None else sorted(groups & own_groups),
         changed=True,
         public_fallback=shown.public_fallback,
     )
+
+
+def who_opened(state, names: dict) -> str:
+    """Who can open an item copied at `state`, None when nobody knows."""
+    return tr("unknown") if state is None else who_opens(*state, names)
 
 
 def who_opens(level, groups, names: dict) -> str:
@@ -2244,7 +2251,7 @@ class PublishDialog(QDialog):
                             "Publish asks before it shares the copy with more "
                             "people ({level})."
                         ).format(
-                            now=who_opens(*original.state, group_names),
+                            now=who_opened(original.state, group_names),
                             level=who_opens(shown.level, shown.groups, group_names),
                         ),
                         layer=original.label,
@@ -2660,7 +2667,7 @@ class PublishDialog(QDialog):
         names = self._group_names()
         who = who_opens(shown.level, shown.groups, names)
         choice = self.wider_prompt(
-            [(o.label, who_opens(*o.state, names), who) for o in wider]
+            [(o.label, who_opened(o.state, names), who) for o in wider]
         )
         if choice == WIDEN:
             publish["agreed"] = {o.item: o.state for o in wider}

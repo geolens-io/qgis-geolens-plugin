@@ -2340,6 +2340,18 @@ def test_cancelling_analyze_keeps_publish_as_new(make_dialog):
     assert dialog.as_new_box.isChecked()
 
 
+@pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
+def test_an_original_whose_sharing_nobody_knows_is_asked_about(make_dialog, answer):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, ("private", []), "internal")
+    assert "visibility" not in identity.layer_entry(parks, SERVER)
+    fail_detail(server, PARKS, 404)
+    asked = publish_as_new(dialog, answer=answer, how="box")
+    assert asked == [("parks", "unknown", NOW["internal"])]
+    (sent,) = applies(server)[0]["datasets"]
+    wide = answer == publish_module.WIDEN
+    assert sent["visibility"] == ("internal" if wide else "private")
+
+
 def test_unfinished_new_items_are_saved_with_the_project(make_dialog, tmp_path):
     project = QgsProject.instance()
     items = {"": "qgis-map-1", "layer": "qgis-1"}

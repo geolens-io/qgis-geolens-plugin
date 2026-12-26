@@ -2136,6 +2136,10 @@
         <translation>sin cambios</translation>
     </message>
     <message>
+        <source>unknown</source>
+        <translation>desconocido</translation>
+    </message>
+    <message>
         <source>update</source>
         <translation>actualizar</translation>
     </message>

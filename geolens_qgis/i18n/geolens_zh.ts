@@ -2136,6 +2136,10 @@
         <translation>未更改</translation>
     </message>
     <message>
+        <source>unknown</source>
+        <translation>未知</translation>
+    </message>
+    <message>
         <source>update</source>
         <translation>更新</translation>
     </message>
