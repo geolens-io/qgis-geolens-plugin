@@ -2437,10 +2437,12 @@ def _changes(previous, feature):
     previous = previous or {}
     before = previous.get("properties") or {}
     changes = {}
+    # QGIS exports null for every row of a new, empty field. Only send
+    # null when clearing a value that was present in the baseline.
     properties = {
         key: value
         for key, value in feature["properties"].items()
-        if key not in before or before[key] != value
+        if before.get(key) != value
     }
     if properties:
         changes["properties"] = properties

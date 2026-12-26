@@ -835,7 +835,16 @@ def test_case_variants_share_the_lock_only_if_they_name_the_same_file(loaded):
             other.unlink()
 
 
-def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(loaded):
+def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(
+    loaded, monkeypatch
+):
+    third = {
+        "type": "Feature",
+        "id": 3,
+        "geometry": {"type": "Point", "coordinates": [3, 3]},
+        "properties": {**FEATURES[0]["properties"], "name": "D"},
+    }
+    monkeypatch.setitem(globals(), "FEATURES", [*FEATURES, third])
     dock, layer = loaded(server := _Server())
     layer.rollBack()
     copy = QgsProject.instance().addMapLayer(layer.clone())
@@ -848,15 +857,20 @@ def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(loaded):
     assert layer.commitChanges()
     assert layer.startEditing()
     score = layer.fields().indexOf("score")
-    assert layer.changeAttributeValue(_fid(layer, 2), score, 9.5)
+    assert layer.changeAttributeValue(_fid(layer, 2), score, 12.0)
     assert layer.commitChanges()
-    assert seen("score")[2] == 9.5 and _in_file(layer)[2][1]["score"] == 9.5
+    assert seen("score")[2] == 12.0 and _in_file(layer)[2][1]["score"] == 12.0
     dock.sync_active_layer()
     settle(dock)
-    assert ("PATCH", "2") in [(w[0], w[1][-1]) for w in server.writes]
-    assert [w[3]["properties"]["score"] for w in server.writes if w[1][-1] == "2"] == [
-        9.5
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/2",
+            {"table_id": [TABLE_ID]},
+            {"properties": {"score": 12.0}},
+        )
     ]
+    assert not dock.has_unsynced_edits(layer)
     server.writes.clear()
     assert layer.startEditing()
     assert layer.deleteAttribute(layer.fields().indexOf("name"))
@@ -867,11 +881,35 @@ def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(loaded):
         assert layer.changeAttributeValue(_fid(layer, 1), score, value)
         assert layer.commitChanges()
     assert copy.fields().names() == layer.fields().names()
-    assert seen("score") == {1: 4.5, 2: 9.5}
+    assert seen("score") == {1: 4.5, 2: 12.0, 3: 1.5}
     for _ in range(3):
         dock.sync_active_layer()
         settle(dock)
     assert not [w for w in server.writes if w[0] == "DELETE" or "geometry" in w[3]]
+
+
+def test_clearing_an_existing_value_sends_null(loaded):
+    dock, layer = loaded(server := _Server())
+    _rename(layer, 1, None)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body for *_, body in server.writes] == [{"properties": {"name": None}}]
+
+
+def test_a_populated_new_field_still_reports_the_server_refusal(loaded):
+    dock, layer = loaded(server := _Server())
+    server.answers["PATCH"] = (422, {"detail": "Unknown field: extra."})
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.changeAttributeValue(
+        _fid(layer, 2), layer.fields().indexOf("extra"), "new value"
+    )
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body for *_, body in server.writes] == [
+        {"properties": {"extra": "new value"}}
+    ]
+    assert "Synchronized 0/1; 1 failed." in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
 
 
 def test_a_duplicate_can_be_edited_once_the_first_layer_is_gone(loaded, tmp_path):

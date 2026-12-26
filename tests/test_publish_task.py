@@ -15,7 +15,7 @@ pytest.importorskip("pytest_qgis")
 
 from qgis.core import QgsProject, QgsRasterLayer, QgsVectorTileLayer  # noqa: E402
 from qgis.PyQt.QtCore import Qt  # noqa: E402
-from qgis.PyQt.QtGui import QColor, QImage  # noqa: E402
+from qgis.PyQt.QtGui import QColor, QImage, QTextDocumentFragment  # noqa: E402
 from qgis.PyQt.QtTest import QTest  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 from test_export import add_no_data, save_statistics  # noqa: E402
@@ -599,11 +599,14 @@ INTERNAL = {"error_message": "internal_error"}
         ),
     ],
 )
+@pytest.mark.parametrize("linked", [False, True])
 def test_a_layer_whose_job_ended_badly_says_why_and_what_to_do(
-    make_dialog, status, step, detail, reason, fix
+    make_dialog, status, step, detail, reason, fix, linked
 ):
     point_layer("parks")
     server = PublishServer()
+    if not linked:
+        server.dataset_override = lambda *_: {"links": {}}
     dialog, _ = make_dialog(server)
     dialog.sharing_combo.setCurrentIndex(1)
     run_analyze(dialog)
@@ -619,8 +622,17 @@ def test_a_layer_whose_job_ended_badly_says_why_and_what_to_do(
     assert row.severity == ("warning" if status == "cancelled" else "error")
     waiting = [m.message for m in dialog.messages if m.code == "A052"]
     assert waiting == [dialog.jobs.runs[0].outcome.map_waiting]
-    shown = [label.text() for label in dialog.result_card.findChildren(QLabel)]
-    assert any(t.endswith(f": {status}: {html.escape(reason)}") for t in shown)
+    labels = dialog.result_card.findChildren(QLabel)
+    shown = [label.text() for label in labels]
+    (item,) = [label for label in labels if label.accessibleName().startswith("parks:")]
+    expected = f"parks: {status}: {reason} {row.fix}"
+    assert item.accessibleName() == expected
+    if linked:
+        assert item.textFormat() == Qt.TextFormat.RichText
+        assert QTextDocumentFragment.fromHtml(item.text()).toPlainText() == expected
+    else:
+        assert item.textFormat() == Qt.TextFormat.PlainText
+        assert item.text() == expected
     dock = dialog.jobs
     (run,) = dock.runs
     text = dock.messages_text(run, run.jobs["job-2"])
@@ -1159,11 +1171,13 @@ def test_the_result_card_shows_server_text_as_plain_text(qgis_app):
         title="Parks",
         visibility="private",
         groups=["<b>staff</b>"],
+        datasets=[("<b>O'Brien</b>", None, "failed", "Can't load A & B.")],
         notes=["<img src=x> failed"],
     )
     widget = ResultCard(card)
     shown = {label.text(): label.textFormat() for label in widget.findChildren(QLabel)}
     assert shown["<img src=x> failed"] == Qt.TextFormat.PlainText
+    assert shown["<b>O'Brien</b>: failed: Can't load A & B."] == Qt.TextFormat.PlainText
     assert shown[widget.audience_label.text()] == Qt.TextFormat.PlainText
     assert "<b>staff</b>" in widget.audience_label.text()
 

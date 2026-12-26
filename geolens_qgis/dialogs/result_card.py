@@ -89,7 +89,10 @@ def card_for(
             card.groups = sorted({g for d in outcome.datasets for g in d.groups})
     for dataset in outcome.datasets:
         state = CANCELLED if dataset.cancelled else dataset.state
-        card.datasets.append((dataset.name, dataset.page, state, dataset.reason))
+        reason = dataset.reason
+        if dataset.job_failed:
+            reason = f"{reason} {publish_run.failure_fix(dataset.cancelled)}".strip()
+        card.datasets.append((dataset.name, dataset.page, state, reason))
     card.notes += [
         publish_run.retention_text(dataset.name, dataset.retention_paused)
         for dataset in outcome.datasets
@@ -157,18 +160,20 @@ class ResultCard(QWidget):
         layout.addStretch(1)
 
     def _item_label(self, name, link, text):
-        shown = html.escape(name)
-        if link:
-            shown = f'<a href="{html.escape(link, quote=True)}">{shown}</a>'
-        if text:
-            shown = f"{shown}: {html.escape(text)}"
-        label = QLabel(shown)
+        plain = f"{name}: {text}" if text else name
+        label = QLabel()
         label.setWordWrap(True)
-        label.setOpenExternalLinks(True)
-        label.setAccessibleName(f"{name}: {text}" if text else name)
+        label.setAccessibleName(plain)
         if link:
+            shown = f'<a href="{html.escape(link, quote=True)}">{html.escape(name)}</a>'
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setText(f"{shown}: {html.escape(text)}" if text else shown)
+            label.setOpenExternalLinks(True)
             # Tab reaches the link, and Enter opens it.
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        else:
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setText(plain)
         return label
 
     def _link_row(self, form, caption, value, openable):
