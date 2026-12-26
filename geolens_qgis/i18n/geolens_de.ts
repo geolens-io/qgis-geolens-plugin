@@ -2164,6 +2164,10 @@
         <translation>Ihre Organisation</translation>
     </message>
     <message>
+        <source>{copy} uses the same file as {layer}, so it is read-only. Make your edits in {layer}.</source>
+        <translation>{copy} verwendet dieselbe Datei wie {layer} und ist daher schreibgeschützt. Nehmen Sie Ihre Änderungen in {layer} vor.</translation>
+    </message>
+    <message>
         <source>{count} band</source>
         <translation>{count} Band</translation>
     </message>

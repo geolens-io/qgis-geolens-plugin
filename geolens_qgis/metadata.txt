@@ -27,7 +27,7 @@ changelog=
         - The project remembers the name, description, tags, collection and ticked layers of the last publish to each server. Analyze names fields that are hidden in QGIS but published with the data
         - Before a publish replaces items, you can compare the changes, publish new items instead or cancel. A new copy opens to more people than its original only after you agree. Save the QGIS project after publishing to keep its links to GeoLens
         - If new data pauses a dataset's row retention rule in GeoLens 1.38.0 or later, the GeoLens Jobs dock says so, and so does the result if the publish was still waiting. Later publishes don't report it again while the rule stays paused. No row is deleted, and retention stays off until someone reviews the rule in GeoLens and saves it
-        - Synchronize no longer sends old values back after you edited both an editable GeoLens layer and a duplicate of it in the same project. Saving one layer used to undo what the other had saved
+        - If you duplicate a layer added with Add features, only the first layer can be edited. The duplicate is read-only and shows what you save. Editing both used to undo saved edits, and Synchronize sent the old values
         - Limit: a change someone else makes between Analyze and Publish isn't detected, and Publish replaces it. Run Analyze again just before publishing
         - Limit: Synchronize can overwrite an edit someone else made after you loaded the layer, without a warning
         - Before updating, check your recently synchronized features in GeoLens and save a copy of edits you haven't synchronized. Updating deletes the temporary files of layers added with Add features

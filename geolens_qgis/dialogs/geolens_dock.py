@@ -267,6 +267,10 @@ class GeoLensDock(QDockWidget):
         self.datasets: dict[str, Dataset] = {}
         self.baselines: dict[str, dict[int, dict]] = {}
         self.temp_files: list[str] = []
+        # The id of the one layer that may change each file, by _file_key.
+        self._feature_files: dict[str, str] = {}
+        # Ids of the duplicates that are kept read-only.
+        self._held: set[str] = set()
         self.refresh_timers: dict[str, QTimer] = {}
         self.editing_enabled = False
         # A plain-text key from an older version and its server, kept while
@@ -419,7 +423,8 @@ class GeoLensDock(QDockWidget):
         )
         self.results.itemSelectionChanged.connect(self._update_actions)
         self.iface.currentLayerChanged.connect(self._update_actions)
-        QgsProject.instance().layersAdded.connect(self._follow_saves)
+        QgsProject.instance().layersAdded.connect(self._follow_layers)
+        QgsProject.instance().layersRemoved.connect(self._release_copies)
         self.results.itemDoubleClicked.connect(self._add_item)
         self.results.installEventFilter(self)
         self.results.viewport().installEventFilter(self)
@@ -1364,6 +1369,7 @@ class GeoLensDock(QDockWidget):
                 refusal = self._start_sync_baseline(layer, table_before, table_after)
                 syncable = not refusal
             layer.setCustomProperty("geolens/editable", syncable)
+            self._feature_files[_file_key(layer)] = layer.id()
             QgsProject.instance().addMapLayer(layer)
             self._zoom_to(dataset)
             QSettings().setValue("geolens/feature_limit", limit)
@@ -1687,30 +1693,64 @@ class GeoLensDock(QDockWidget):
         self.baselines.pop(layer.id(), None)
         return refusal
 
-    def _follow_saves(self, layers):
+    def _follow_layers(self, layers):
         for layer in layers:
             if isinstance(layer, QgsVectorLayer):
                 layer.afterCommitChanges.connect(self._refresh_copies)
+        self._hold_copies()
+
+    def _layers_by_file(self) -> dict[str, list]:
+        """The project's layers on each file that Add features made, the one
+        that may change the file first."""
+        found = {}
+        if self._feature_files:
+            for layer in QgsProject.instance().mapLayers().values():
+                key = _file_key(layer)
+                if key in self._feature_files:
+                    found.setdefault(key, []).append(layer)
+        for key, layers in found.items():
+            layers.sort(key=lambda one: one.id() != self._feature_files[key])
+        return found
+
+    def _release_copies(self, _removed):
+        """Let a duplicate be edited once the layer that could be is gone."""
+        for key, layers in self._layers_by_file().items():
+            self._feature_files[key] = layers[0].id()
+        self._hold_copies()
+
+    def _hold_copies(self):
+        """Keep all layers but one read-only on each file that Add features made.
+
+        Saving writes the whole file from the features and fields the layer
+        opened, so two layers that both save undo each other's edits, and the
+        next sync sends what is left.
+        """
+        for key, (editable, *copies) in self._layers_by_file().items():
+            # While a project opens, a duplicate can come before that layer.
+            chosen = editable.id() == self._feature_files[key]
+            if chosen and editable.id() in self._held:
+                self._held.discard(editable.id())
+                editable.setReadOnly(False)
+            for layer in copies:
+                if not layer.setReadOnly(True) or layer.id() in self._held:
+                    continue
+                self._held.add(layer.id())
+                self._message(
+                    tr(
+                        "{copy} uses the same file as {layer}, so it is "
+                        "read-only. Make your edits in {layer}."
+                    ).format(copy=layer.name(), layer=editable.name())
+                )
 
     def _refresh_copies(self):
-        """Make the other layers on a saved layer's file read that file again.
-
-        Saving writes the whole file from the features the layer's provider
-        holds, so a duplicate that opened the file earlier would put the old
-        values back, and the next sync would send them.
-        """
+        """Show a saved layer's edits in the other layers on its file."""
         saved = self.sender()
-        layers = QgsProject.instance().mapLayers()
-        path = _file_path(saved)
-        if path not in {_file_path(layers[i]) for i in self.baselines if i in layers}:
-            return
-        for layer in layers.values():
-            if (
-                layer is not saved
-                and isinstance(layer, QgsVectorLayer)
-                and _file_path(layer) == path
-            ):
-                _read_file_again(layer)
+        for layers in self._layers_by_file().values():
+            if saved in layers:
+                for layer in layers:
+                    if layer is not saved and layer.readOnly():
+                        _read_file_again(layer)
+                        layer.updateFields()
 
     def _stop_replaced_sync(self, layer_id, editing, created_one=False):
         # Feature ids may now name other features, so nothing may be written
@@ -1745,7 +1785,8 @@ class GeoLensDock(QDockWidget):
         everything alive so a reopened dock resumes where it left off.
         """
         self.iface.currentLayerChanged.disconnect(self._update_actions)
-        QgsProject.instance().layersAdded.disconnect(self._follow_saves)
+        QgsProject.instance().layersAdded.disconnect(self._follow_layers)
+        QgsProject.instance().layersRemoved.disconnect(self._release_copies)
         for timer in self.refresh_timers.values():
             timer.stop()
         self.refresh_timers.clear()
@@ -1753,6 +1794,11 @@ class GeoLensDock(QDockWidget):
             with contextlib.suppress(OSError):
                 os.unlink(path)
         self.temp_files.clear()
+        for layer_id in self._held:
+            layer = QgsProject.instance().mapLayer(layer_id)
+            if layer is not None:
+                layer.setReadOnly(False)
+        self._held.clear()
         # A task that finishes later finds nothing pending and does nothing,
         # so a layer locked for a sync is unlocked here.
         pending, self._pending = self._pending, {}
@@ -1910,6 +1956,15 @@ _SENT_DECIMALS = 12
 
 def _file_path(layer):
     return layer.source().split("|")[0]
+
+
+def _file_key(layer) -> str:
+    """The same text for every way to write the path of `layer`'s file, or ""."""
+    if not isinstance(layer, QgsVectorLayer) or layer.providerType() != "ogr":
+        return ""
+    # GDAL also takes the driver's name in front of the path.
+    path = re.sub(r"^geojson:", "", _file_path(layer), flags=re.IGNORECASE)
+    return os.path.normcase(os.path.realpath(path))
 
 
 def _saved_features(layer):

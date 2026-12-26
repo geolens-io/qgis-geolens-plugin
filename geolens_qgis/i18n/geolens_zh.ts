@@ -2164,6 +2164,10 @@
         <translation>您的组织</translation>
     </message>
     <message>
+        <source>{copy} uses the same file as {layer}, so it is read-only. Make your edits in {layer}.</source>
+        <translation>{copy} 与 {layer} 使用同一个文件，因此为只读。请在 {layer} 中进行编辑。</translation>
+    </message>
+    <message>
         <source>{count} band</source>
         <translation>{count} 个波段</translation>
     </message>

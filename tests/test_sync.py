@@ -1,6 +1,7 @@
 """Syncing layer edits: partial writes, and refusal after a table replacement."""
 
 import json
+import os
 import threading
 from io import BytesIO
 from pathlib import Path
@@ -13,14 +14,17 @@ pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
     QgsFeature,
+    QgsField,
     QgsGeometry,
     QgsPointXY,
     QgsProject,
+    QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import (  # noqa: E402
     QCoreApplication,
     QDate,
     QDateTime,
+    QMetaType,
     QSettings,
     QTime,
 )
@@ -364,43 +368,130 @@ def test_an_edit_of_a_layer_showing_old_values_sends_only_that_edit(
     assert (geometry["coordinates"], values["name"]) == ([5, 6], "D")
 
 
-@pytest.mark.parametrize("keep_editing", [False, True])
-@pytest.mark.parametrize("copy_first", [False, True])
-def test_a_duplicated_layer_never_puts_old_values_back(
-    loaded, copy_first, keep_editing
-):
+def _spelled(path, spelling):
+    """Another way to write `path`."""
+    path = Path(path)
+    if spelling == "dot":
+        return f"{path.parent}/./{path.name}"
+    if spelling == "relative":
+        return os.path.relpath(path)
+    if spelling == "link":
+        link = path.with_name(f"link_{path.name}")
+        link.symlink_to(path)
+        return str(link)
+    return {"driver": f"GeoJSON:{path}", "sublayer": f"{path}|layername={path.stem}"}[
+        spelling
+    ]
+
+
+@pytest.mark.parametrize(
+    "spelling", ["duplicate", "dot", "relative", "link", "driver", "sublayer"]
+)
+def test_only_one_layer_on_a_file_can_be_edited(loaded, spelling):
+    dock, layer = loaded(server := _Server())
+    layer.rollBack()
+    if spelling == "duplicate":
+        copy = layer.clone()
+    else:
+        copy = QgsVectorLayer(_spelled(layer.source(), spelling), "Roads", "ogr")
+    copy.setName("Roads copy")
+    before = _shown(dock)
+    assert QgsProject.instance().addMapLayer(copy).isValid()
+    assert not copy.startEditing()
+    assert _new(dock, before, "Roads copy uses the same file as Roads, so it is read")
+    assert layer.startEditing()
+    copy.selectByIds([_fid(copy, 1)])
+    _rename(layer, 2, "D")
+    assert layer.commitChanges()
+    assert copy.selectedFeatureIds() == [_fid(copy, 1)]
+    assert {f["_geolens_gid"]: f["name"] for f in copy.getFeatures()} == {
+        1: "A",
+        2: "D",
+    }
+    dock.sync_active_layer()
+    settle(dock)
+    assert [(w[0], w[1][-1], w[3]) for w in server.writes] == [
+        ("PATCH", "2", {"properties": {"name": "D"}})
+    ]
+    assert not copy.startEditing() and layer.startEditing()
+
+
+def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(loaded):
     dock, layer = loaded(server := _Server())
     layer.rollBack()
     copy = QgsProject.instance().addMapLayer(layer.clone())
-    first, second = (copy, layer) if copy_first else (layer, copy)
-    second.selectByIds([_fid(second, 1)])
-    if keep_editing:
-        # An edit that is still unsaved when the other layer is saved.
-        assert second.startEditing()
-        _rename(second, 1, "B")
-    assert first.startEditing()
-    _rename(first, 2, "D")
-    assert first.commitChanges(not keep_editing)
-    assert second.selectedFeatureIds() == [_fid(second, 1)]
-    if not keep_editing:
-        dock.sync_active_layer()
-        settle(dock)
-        assert second.startEditing()
-        _rename(second, 1, "B")
-    assert second.commitChanges(not keep_editing)
-    if not keep_editing:
-        assert first.startEditing()
-    score = first.fields().indexOf("score")
-    first.changeAttributeValue(_fid(first, 1), score, 9.5)
-    assert first.commitChanges(not keep_editing)
+
+    def seen(name):
+        return {f["_geolens_gid"]: f[name] for f in copy.getFeatures()}
+
+    assert layer.startEditing()
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    score = layer.fields().indexOf("score")
+    assert layer.changeAttributeValue(_fid(layer, 2), score, 9.5)
+    assert layer.commitChanges()
+    assert seen("score")[2] == 9.5 and _in_file(layer)[2][1]["score"] == 9.5
     dock.sync_active_layer()
     settle(dock)
-    saved = {gid: (f["name"], f["score"]) for gid, (_, f) in _in_file(layer).items()}
-    assert saved == {1: ("B", 9.5), 2: ("D", 1.5)}
-    assert sorted((w[0], w[1][-1], w[3]) for w in server.writes) == [
-        ("PATCH", "1", {"properties": {"name": "B", "score": 9.5}}),
-        ("PATCH", "2", {"properties": {"name": "D"}}),
+    assert ("PATCH", "2") in [(w[0], w[1][-1]) for w in server.writes]
+    assert [w[3]["properties"]["score"] for w in server.writes if w[1][-1] == "2"] == [
+        9.5
     ]
+    server.writes.clear()
+    assert layer.startEditing()
+    assert layer.deleteAttribute(layer.fields().indexOf("name"))
+    assert layer.commitChanges()
+    for value in (3.5, 4.5):
+        assert layer.startEditing()
+        score = layer.fields().indexOf("score")
+        assert layer.changeAttributeValue(_fid(layer, 1), score, value)
+        assert layer.commitChanges()
+    assert copy.fields().names() == layer.fields().names()
+    assert seen("score") == {1: 4.5, 2: 9.5}
+    for _ in range(3):
+        dock.sync_active_layer()
+        settle(dock)
+    assert not [w for w in server.writes if w[0] == "DELETE" or "geometry" in w[3]]
+
+
+def test_a_duplicate_can_be_edited_once_the_first_layer_is_gone(loaded, tmp_path):
+    dock, layer = loaded(_Server())
+    layer.rollBack()
+    project = QgsProject.instance()
+    ids = [project.addMapLayer(layer.clone()).id() for _ in range(6)]
+    path = str(tmp_path / "roads.qgz")
+    assert project.write(path)
+    first = layer.id()
+    before = _shown(dock)
+    project.clear()
+    assert project.read(path)
+    # Read again, the project still has one layer to edit, and no new message.
+    assert not any(project.mapLayer(i).startEditing() for i in ids)
+    assert project.mapLayer(first).startEditing()
+    assert project.mapLayer(first).rollBack()
+    assert _shown(dock) == before
+    project.removeMapLayer(first)
+    editable = [i for i in ids if project.mapLayer(i).startEditing()]
+    assert len(editable) == 1
+    # A layer pasted later doesn't take over.
+    assert not project.addMapLayer(project.mapLayer(ids[0]).clone()).startEditing()
+    assert project.mapLayer(editable[0]).isEditable()
+    dock.cleanup()
+    assert not any(project.mapLayer(i).readOnly() for i in ids)
+    dock.cleanup = lambda: None
+
+
+def test_a_duplicate_made_during_a_sync_stays_read_only(loaded):
+    dock, layer = loaded(server := _Server())
+    _rename(layer, 1, "B")
+    server.gate = threading.Event()
+    dock.sync_active_layer()
+    copy = QgsProject.instance().addMapLayer(layer.clone())
+    assert layer.readOnly() and copy.readOnly()
+    server.gate.set()
+    settle(dock)
+    assert not layer.readOnly() and copy.readOnly()
 
 
 def _new(dock, before, text):
