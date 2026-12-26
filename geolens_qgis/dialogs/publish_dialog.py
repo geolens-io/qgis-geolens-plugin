@@ -667,8 +667,8 @@ class OverwriteDialog(QDialog):
             empty = QTreeWidgetItem([tr("Run Analyze to compare.")])
             self.changes.addTopLevelItem(empty)
             empty.setFirstColumnSpanned(True)
-        # Both columns keep their width: a list wider than the dialog scrolls.
-        self.changes.header().setStretchLastSection(False)
+        # Let the spanned prompt fill the row, but scroll long item names.
+        self.changes.header().setStretchLastSection(not info.changes)
         self.changes.header().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
