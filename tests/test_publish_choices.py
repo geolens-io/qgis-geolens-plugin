@@ -1893,13 +1893,36 @@ def test_a_refused_layer_is_published_as_a_new_dataset_by_its_fix(
     assert not dialog.publish_allowed()
     run_fix(dialog, "A054" if why == "changed raster" else "A050")
     assert dialog.publish_allowed(), codes(dialog)
-    (row,) = [m for m in dialog.messages if m.layer == "parks"]
-    assert "published as a new dataset" in row.message
-    assert "published before stays in GeoLens" in row.message
+    warnings = [
+        "This layer is published as a new dataset. The dataset published "
+        "before stays in GeoLens."
+    ]
+    expected_prompts = []
+    if why == "someone else's":
+        warnings.append(
+            "The original's groups are unavailable. By default, only the owner "
+            "and administrators can open the new copy. Publish asks before "
+            "sharing it with more people (your organization)."
+        )
+        before = f"last known access ({NOW['internal']})"
+        expected_prompts.append([("parks", before, NOW["internal"])])
+    rows = [m for m in dialog.messages if m.layer == "parks"]
+    assert sorted(m.message for m in rows) == sorted(warnings)
+    assert all(m.code == "A035" and m.severity == analyze.WARNING for m in rows)
+    draft = sent_entries(server.manifests[-1])
+    (new_key,) = set(draft) - {"lakes-key"}
+    expected_level = "private" if why == "someone else's" else "internal"
+    assert draft[new_key]["visibility"] == expected_level
+    assert draft[new_key]["groups"] == []
+    asked = []
+    dialog.wider_prompt = lambda copies: asked.append(copies) or publish_module.WIDEN
     publish(dialog)
+    assert asked == expected_prompts
     entries = sent_entries(applies(server)[0])
-    (new_key,) = set(entries) - {"lakes-key"}
+    assert set(entries) == {new_key, "lakes-key"}
     assert new_key != "parks-key" and "publication" in entries[new_key]
+    assert entries[new_key]["visibility"] == "internal"
+    assert entries[new_key]["groups"] == []
     stored = identity.layer_entry(parks, SERVER)
     assert stored["manifest_key"] == new_key
     assert stored["dataset_id"] != "id-parks-key"
