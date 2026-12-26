@@ -428,6 +428,10 @@
         <translation>Cree una clave con el ámbito Publicar en Configuración &gt; Claves de API</translation>
     </message>
     <message>
+        <source>Created (QGIS ID → server ID) {ids}.</source>
+        <translation>Creados (ID de QGIS → ID de servidor) {ids}.</translation>
+    </message>
+    <message>
         <source>Data replaced or sharing updated</source>
         <translation>Datos reemplazados o uso compartido actualizado</translation>
     </message>
@@ -450,6 +454,10 @@
     <message>
         <source>Delete GeoLens features</source>
         <translation>Eliminar objetos espaciales de GeoLens</translation>
+    </message>
+    <message>
+        <source>Deleted (server ID) {ids}.</source>
+        <translation>Eliminados (ID de servidor) {ids}.</translation>
     </message>
     <message>
         <source>Documentation</source>
@@ -948,6 +956,10 @@
         <translation>Solo se publican los objetos espaciales que cumplen el filtro de esta capa.</translation>
     </message>
     <message>
+        <source>Only the last new feature went into the replacement dataset. Earlier server IDs may now refer to different features.</source>
+        <translation>Solo se añadió el último objeto espacial nuevo al conjunto de datos de reemplazo. Los ID de servidor anteriores ahora pueden corresponder a otros objetos espaciales.</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>Abrir</translation>
     </message>
@@ -1408,6 +1420,10 @@
         <translation>Primero sincronice sus ediciones con GeoLens</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Do not save either layer. Export your edits separately and use Add features to check the server before reapplying any edits.</source>
+        <translation>Se detuvo la sincronización. {changes} No guarde ninguna de las dos capas. Exporte sus cambios por separado y use «Añadir objetos espaciales» para comprobar los datos del servidor antes de volver a aplicar cualquier cambio.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>Se sincronizó {count} cambio con GeoLens.</translation>
     </message>
@@ -1490,6 +1506,10 @@
     <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>El conjunto de datos se reemplazó en el servidor mientras se cargaba, por lo que la sincronización queda desactivada para esta capa. Vuelva a añadirlo para editarlo.</translation>
+    </message>
+    <message>
+        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>Se reemplazó el conjunto de datos. Todos los cambios indicados aquí se hicieron antes del reemplazo. Los ID de servidor ahora pueden corresponder a otros objetos espaciales.</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>
@@ -1660,6 +1680,10 @@
         <translation>Se omitirá este GeoTIFF porque tiene archivos auxiliares.</translation>
     </message>
     <message>
+        <source>This dataset was replaced on the GeoLens server after some edits were accepted. Server IDs may now refer to different features. Load the dataset again with Add features and check the changes before reapplying any edits.</source>
+        <translation>Este conjunto de datos se reemplazó en el servidor de GeoLens después de que se aceptaran algunos cambios. Los ID de servidor ahora pueden corresponder a otros objetos espaciales. Vuelva a cargar el conjunto de datos con «Añadir objetos espaciales» y revise los cambios antes de volver a aplicar cualquier edición.</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>Este conjunto de datos se reemplazó en el servidor de GeoLens después de cargar la capa, por lo que sus ediciones no se enviaron. Vuelva a cargar el conjunto de datos con Añadir objetos espaciales y rehaga allí sus ediciones. Esta capa las conserva como referencia.</translation>
     </message>
@@ -1778,6 +1802,10 @@
     <message>
         <source>Update a GeoLens job</source>
         <translation>Actualizar un trabajo de GeoLens</translation>
+    </message>
+    <message>
+        <source>Updated (server ID) {ids}.</source>
+        <translation>Actualizados (ID de servidor) {ids}.</translation>
     </message>
     <message>
         <source>Upgrade GeoLens</source>

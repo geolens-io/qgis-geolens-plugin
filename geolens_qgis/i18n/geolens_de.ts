@@ -428,6 +428,10 @@
         <translation>Erstellen Sie unter Einstellungen &gt; API-Schlüssel einen Schlüssel mit dem Bereich Veröffentlichen</translation>
     </message>
     <message>
+        <source>Created (QGIS ID → server ID) {ids}.</source>
+        <translation>Angelegt (QGIS-ID → Server-ID) {ids}.</translation>
+    </message>
+    <message>
         <source>Data replaced or sharing updated</source>
         <translation>Daten ersetzt oder Freigabe aktualisiert</translation>
     </message>
@@ -450,6 +454,10 @@
     <message>
         <source>Delete GeoLens features</source>
         <translation>GeoLens-Objekte löschen</translation>
+    </message>
+    <message>
+        <source>Deleted (server ID) {ids}.</source>
+        <translation>Gelöscht (Server-ID) {ids}.</translation>
     </message>
     <message>
         <source>Documentation</source>
@@ -948,6 +956,10 @@
         <translation>Es werden nur die Objekte veröffentlicht, die dem Filter dieses Layers entsprechen.</translation>
     </message>
     <message>
+        <source>Only the last new feature went into the replacement dataset. Earlier server IDs may now refer to different features.</source>
+        <translation>Nur das letzte neue Objekt wurde dem Ersatzdatensatz hinzugefügt. Frühere Server-IDs können jetzt auf andere Objekte verweisen.</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>Öffnen</translation>
     </message>
@@ -1408,6 +1420,10 @@
         <translation>Synchronisieren Sie zuerst Ihre Bearbeitungen mit GeoLens</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Do not save either layer. Export your edits separately and use Add features to check the server before reapplying any edits.</source>
+        <translation>Synchronisierung gestoppt. {changes} Speichern Sie keinen der beiden Layer. Exportieren Sie Ihre Änderungen separat und prüfen Sie mit „Objekte hinzufügen“ die Daten auf dem Server, bevor Sie Änderungen erneut anwenden.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>{count} Änderung mit GeoLens synchronisiert.</translation>
     </message>
@@ -1490,6 +1506,10 @@
     <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>Der Datensatz wurde auf dem Server ersetzt, während er geladen wurde, daher ist die Synchronisierung für diese Ebene deaktiviert. Fügen Sie ihn erneut hinzu, um ihn zu bearbeiten.</translation>
+    </message>
+    <message>
+        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>Der Datensatz wurde ersetzt. Alle hier aufgeführten Änderungen erfolgten vor dem Ersetzen. Server-IDs können jetzt auf andere Objekte verweisen.</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>
@@ -1660,6 +1680,10 @@
         <translation>Dieses GeoTIFF wird übersprungen, weil es Begleitdateien hat.</translation>
     </message>
     <message>
+        <source>This dataset was replaced on the GeoLens server after some edits were accepted. Server IDs may now refer to different features. Load the dataset again with Add features and check the changes before reapplying any edits.</source>
+        <translation>Nachdem der GeoLens-Server einige Änderungen angenommen hatte, wurde dieser Datensatz auf dem Server ersetzt. Server-IDs können jetzt auf andere Objekte verweisen. Laden Sie den Datensatz mit „Objekte hinzufügen“ neu und prüfen Sie die Änderungen, bevor Sie Änderungen erneut anwenden.</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>Dieser Datensatz wurde auf dem GeoLens-Server ersetzt, nachdem die Ebene geladen wurde, daher wurden Ihre Änderungen nicht gesendet. Laden Sie den Datensatz mit „Objekte hinzufügen“ neu und wiederholen Sie Ihre Änderungen dort. Diese Ebene behält sie als Referenz.</translation>
     </message>
@@ -1778,6 +1802,10 @@
     <message>
         <source>Update a GeoLens job</source>
         <translation>Einen GeoLens-Auftrag aktualisieren</translation>
+    </message>
+    <message>
+        <source>Updated (server ID) {ids}.</source>
+        <translation>Aktualisiert (Server-ID) {ids}.</translation>
     </message>
     <message>
         <source>Upgrade GeoLens</source>

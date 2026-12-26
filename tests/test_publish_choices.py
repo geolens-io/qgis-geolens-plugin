@@ -3008,10 +3008,19 @@ def test_a_dataset_still_held_for_review_leaves_the_publish_unfinished():
 
 
 @pytest.mark.parametrize(
-    "reorder, include", [(False, True), (True, True), (True, False)]
+    "reorder, include, original_only",
+    [
+        (False, True, None),
+        (True, True, None),
+        (True, False, None),
+        (False, True, "map"),
+        (True, True, "map"),
+        (True, True, "layer"),
+        (True, True, "same dialog"),
+    ],
 )
 def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
-    make_dialog, monkeypatch, reorder, include
+    make_dialog, monkeypatch, reorder, include, original_only
 ):
     dialog, server, (parks, copy) = as_new_dialog(
         make_dialog, ("private", []), "internal", names=("parks", "copy")
@@ -3034,7 +3043,24 @@ def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
     if not include:
         sent[original.name()] = "parks-key"
     assert sent[original.name()] == "parks-key"
-    dialog.done(0)
+    if original_only == "same dialog":
+        run_analyze(dialog)
+        assert keys(server.manifests[-1]) == sent
+    else:
+        dialog.done(0)
+    if original_only:
+        if original_only == "map":
+            dialog, _ = make_dialog(server)
+        if original_only == "layer":
+            dialog, _ = make_dialog(server, mode="layer", layers=[original])
+        else:
+            dialog.in_map[duplicate.id()].setChecked(False)
+        for _ in range(2 if original_only == "same dialog" else 1):
+            before = len(applies(server))
+            assert go_on(dialog, "private", publish_module.KEEP) == []
+            assert dialog.jobs.runs[0].outcome.finished
+            assert keys(applies(server)[before]) == {original.name(): "parks-key"}
+        dialog.done(0)
     if reorder:
         root = QgsProject.instance().layerTreeRoot()
         node = root.findLayer(duplicate.id())
@@ -3044,6 +3070,7 @@ def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
     if reorder:
         assert again.layers[0] == duplicate
     again.in_map[original.id()].setChecked(True)
+    again.in_map[duplicate.id()].setChecked(True)
     before = len(applies(server))
     asked = go_on(again, "internal", publish_module.KEEP)
     assert keys(applies(server)[before]) == sent

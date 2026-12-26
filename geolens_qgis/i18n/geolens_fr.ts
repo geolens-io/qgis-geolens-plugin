@@ -428,6 +428,10 @@
         <translation>Créez une clé avec la portée Publier dans Paramètres &gt; Clés d'API</translation>
     </message>
     <message>
+        <source>Created (QGIS ID → server ID) {ids}.</source>
+        <translation>Entités créées (ID QGIS → ID serveur) {ids}.</translation>
+    </message>
+    <message>
         <source>Data replaced or sharing updated</source>
         <translation>Données remplacées ou partage mis à jour</translation>
     </message>
@@ -450,6 +454,10 @@
     <message>
         <source>Delete GeoLens features</source>
         <translation>Supprimer des entités GeoLens</translation>
+    </message>
+    <message>
+        <source>Deleted (server ID) {ids}.</source>
+        <translation>Entités supprimées (ID serveur) {ids}.</translation>
     </message>
     <message>
         <source>Documentation</source>
@@ -948,6 +956,10 @@
         <translation>Seules les entités qui correspondent au filtre de cette couche sont publiées.</translation>
     </message>
     <message>
+        <source>Only the last new feature went into the replacement dataset. Earlier server IDs may now refer to different features.</source>
+        <translation>Seule la dernière nouvelle entité a été ajoutée au jeu de données de remplacement. Les anciens ID serveur peuvent désormais désigner d’autres entités.</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>Ouvrir</translation>
     </message>
@@ -1408,6 +1420,10 @@
         <translation>Synchronisez d'abord vos modifications avec GeoLens</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Do not save either layer. Export your edits separately and use Add features to check the server before reapplying any edits.</source>
+        <translation>Synchronisation arrêtée. {changes} N’enregistrez aucune des deux couches. Exportez vos modifications séparément et utilisez « Ajouter des entités » pour vérifier les données sur le serveur avant de réappliquer la moindre modification.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>{count} modification synchronisée avec GeoLens.</translation>
     </message>
@@ -1490,6 +1506,10 @@
     <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>Le jeu de données a été remplacé sur le serveur pendant son chargement, la synchronisation est donc désactivée pour cette couche. Ajoutez-le de nouveau pour le modifier.</translation>
+    </message>
+    <message>
+        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>Le jeu de données a été remplacé. Toutes les modifications indiquées ici ont été effectuées avant le remplacement. Les ID serveur peuvent désormais désigner d’autres entités.</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>
@@ -1660,6 +1680,10 @@
         <translation>Ce GeoTIFF sera ignoré car il est accompagné de fichiers annexes.</translation>
     </message>
     <message>
+        <source>This dataset was replaced on the GeoLens server after some edits were accepted. Server IDs may now refer to different features. Load the dataset again with Add features and check the changes before reapplying any edits.</source>
+        <translation>Ce jeu de données a été remplacé sur le serveur GeoLens après l’acceptation de certaines modifications. Les ID serveur peuvent désormais désigner d’autres entités. Rechargez le jeu de données avec « Ajouter des entités » et vérifiez les changements avant de réappliquer la moindre modification.</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>Ce jeu de données a été remplacé sur le serveur GeoLens après le chargement de la couche, vos modifications n'ont donc pas été envoyées. Rechargez le jeu de données avec Ajouter des entités et refaites vos modifications dans la nouvelle couche. Cette couche les conserve pour référence.</translation>
     </message>
@@ -1778,6 +1802,10 @@
     <message>
         <source>Update a GeoLens job</source>
         <translation>Mettre à jour une tâche GeoLens</translation>
+    </message>
+    <message>
+        <source>Updated (server ID) {ids}.</source>
+        <translation>Entités mises à jour (ID serveur) {ids}.</translation>
     </message>
     <message>
         <source>Upgrade GeoLens</source>

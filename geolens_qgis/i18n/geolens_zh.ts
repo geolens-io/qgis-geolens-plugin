@@ -428,6 +428,10 @@
         <translation>在“设置 &gt; API 密钥”中创建具有发布范围的密钥</translation>
     </message>
     <message>
+        <source>Created (QGIS ID → server ID) {ids}.</source>
+        <translation>已创建（QGIS ID → 服务器 ID）{ids}。</translation>
+    </message>
+    <message>
         <source>Data replaced or sharing updated</source>
         <translation>数据已替换或共享设置已更新</translation>
     </message>
@@ -450,6 +454,10 @@
     <message>
         <source>Delete GeoLens features</source>
         <translation>删除 GeoLens 要素</translation>
+    </message>
+    <message>
+        <source>Deleted (server ID) {ids}.</source>
+        <translation>已删除（服务器 ID）{ids}。</translation>
     </message>
     <message>
         <source>Documentation</source>
@@ -948,6 +956,10 @@
         <translation>只发布符合此图层过滤条件的要素。</translation>
     </message>
     <message>
+        <source>Only the last new feature went into the replacement dataset. Earlier server IDs may now refer to different features.</source>
+        <translation>只有最后一个新要素被添加到了替换后的数据集中。之前的服务器 ID 现在可能指向其他要素。</translation>
+    </message>
+    <message>
         <source>Open</source>
         <translation>打开</translation>
     </message>
@@ -1408,6 +1420,10 @@
         <translation>请先将您的编辑同步到 GeoLens</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Do not save either layer. Export your edits separately and use Add features to check the server before reapplying any edits.</source>
+        <translation>同步已停止。{changes} 请勿保存这两个图层中的任何一个。请分别导出您的修改，并用“添加要素”核对服务器上的数据，然后再重新应用修改。</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>已将 {count} 项更改同步到 GeoLens。</translation>
     </message>
@@ -1490,6 +1506,10 @@
     <message>
         <source>The dataset was replaced on the server while it was loading, so synchronization is disabled for this layer. Add it again to edit it.</source>
         <translation>数据集在加载期间被服务器上的新数据替换，因此此图层已禁用同步。请重新添加后再编辑。</translation>
+    </message>
+    <message>
+        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>数据集已被替换。此处列出的所有修改均在替换前完成。服务器 ID 现在可能指向其他要素。</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>
@@ -1660,6 +1680,10 @@
         <translation>此 GeoTIFF 带有辅助文件，将被跳过。</translation>
     </message>
     <message>
+        <source>This dataset was replaced on the GeoLens server after some edits were accepted. Server IDs may now refer to different features. Load the dataset again with Add features and check the changes before reapplying any edits.</source>
+        <translation>GeoLens 服务器接受了部分修改后，此数据集被替换。服务器 ID 现在可能指向其他要素。请用“添加要素”重新加载数据集并核对变更，然后再重新应用修改。</translation>
+    </message>
+    <message>
         <source>This dataset was replaced on the GeoLens server after the layer was loaded, so your edits weren't sent. Load the dataset again with Add features and redo your edits there. This layer keeps them for reference.</source>
         <translation>此数据集在图层加载后被 GeoLens 服务器上的新数据替换，因此您的编辑没有发送。请用“添加要素”重新加载数据集，并在新图层中重做编辑。此图层会保留这些编辑以供参考。</translation>
     </message>
@@ -1778,6 +1802,10 @@
     <message>
         <source>Update a GeoLens job</source>
         <translation>更新 GeoLens 作业</translation>
+    </message>
+    <message>
+        <source>Updated (server ID) {ids}.</source>
+        <translation>已更新（服务器 ID）{ids}。</translation>
     </message>
     <message>
         <source>Upgrade GeoLens</source>

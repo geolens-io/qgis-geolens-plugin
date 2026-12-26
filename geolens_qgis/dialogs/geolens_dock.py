@@ -298,7 +298,8 @@ class GeoLensDock(QDockWidget):
         self._query = ""
         self._thumbnails: dict[tuple, bytes] = {}
         self._pending: dict[tuple, QgsTask] = {}
-        self._sync_stops: dict[str, Event] = {}
+        # A request can outlive its layer, even while other layers keep the file.
+        self._syncing: dict[str, _SyncOutcome] = {}
         # Replaced tasks by id until they finish: QGIS calls a task's Python
         # callback only while Python still holds a reference to the task.
         self._dropped: dict[int, QgsTask] = {}
@@ -1592,11 +1593,11 @@ class GeoLensDock(QDockWidget):
         layer_id = layer.id()
         client = self.client
         gids = set(baseline)
-        outcome = _SyncOutcome()
-        self._sync_stops[layer_id] = outcome.stop
+        outcome = _SyncOutcome(self._managed_file(layer))
+        self._syncing[layer_id] = outcome
 
         def finish(_=None, error=None):
-            self._sync_stops.pop(layer_id, None)
+            self._syncing.pop(layer_id, None)
             self._synced(layer_id, layer, editing, total, unsynced, outcome, error)
 
         # Edits made while the writes are in flight would join the edit
@@ -1619,19 +1620,23 @@ class GeoLensDock(QDockWidget):
         """
         # A project opened during the request can reuse the layer ID.
         # Only the original instance was locked while the request ran.
+        conflict = outcome.stop.is_set()
         if QgsProject.instance().mapLayer(layer_id) is not layer:
             layer = None
+        elif self._managed_file(layer) in self._conflicted_files:
+            self._held.add(layer_id)
+            conflict = True
         else:
-            if self._managed_file(layer) in self._conflicted_files:
-                self._held.add(layer_id)
-                return
             layer.setReadOnly(False)
             if layer_id not in self.baselines:
                 layer = None
+        if conflict:
+            if error is not None:
+                self._report(error)
+            self._report_conflicted_sync(outcome)
+            return
         if outcome.replaced:
-            self._stop_replaced_sync(
-                layer_id, layer if editing else None, outcome.created_one
-            )
+            self._stop_replaced_sync(layer_id, layer if editing else None, outcome)
             return
         baseline = self.baselines.get(layer_id, {})
         # Only the PATCH was accepted. The local export may include empty
@@ -1643,14 +1648,16 @@ class GeoLensDock(QDockWidget):
                 feature["geometry"] = changes["geometry"]
         for gid in outcome.deleted:
             baseline.pop(gid, None)
-        for _, gid, feature in outcome.created:
-            baseline[gid] = feature
+        created = []
+        for fid, gid, feature in outcome.created:
+            if gid is not None:
+                baseline[gid] = feature
+                created.append((fid, gid))
         errors = list(outcome.errors)
-        unaddressable = outcome.unaddressable
-        created = [(fid, gid) for fid, gid, _ in outcome.created]
+        unaddressable = len(created) < len(outcome.created)
         if created:
             if layer is None or not _store_created_ids(layer, created):
-                unaddressable += len(created)
+                unaddressable = True
                 errors.append(
                     count_text(
                         len(created),
@@ -1700,6 +1707,47 @@ class GeoLensDock(QDockWidget):
                     tr("Synchronized {count} change to GeoLens."),
                     tr("Synchronized {count} changes to GeoLens."),
                 )
+            )
+
+    def _report_conflicted_sync(self, outcome):
+        """Identify confirmed writes without touching either copy of the file."""
+        changes = []
+        if outcome.written:
+            ids = ", ".join(str(gid) for gid, _ in outcome.written)
+            changes.append(tr("Updated (server ID) {ids}.").format(ids=ids))
+        if outcome.deleted:
+            ids = ", ".join(map(str, outcome.deleted))
+            changes.append(tr("Deleted (server ID) {ids}.").format(ids=ids))
+        if outcome.created:
+            ids = ", ".join(
+                f"{fid} → {gid if gid is not None else '?'}"
+                for fid, gid, _ in outcome.created
+            )
+            changes.append(tr("Created (QGIS ID → server ID) {ids}.").format(ids=ids))
+        if outcome.created_in_replacement:
+            changes.append(
+                tr(
+                    "Only the last new feature went into the replacement dataset. "
+                    "Earlier server IDs may now refer to different features."
+                )
+            )
+        elif outcome.replaced:
+            changes.append(
+                tr(
+                    "The dataset was replaced. Any changes listed here were made "
+                    "before replacement. Server IDs may now refer to different "
+                    "features."
+                )
+            )
+        if changes:
+            self._message(
+                tr(
+                    "Synchronization stopped. {changes} Do not save either "
+                    "layer. Export your edits separately and use Add features to "
+                    "check the server before reapplying any edits."
+                ).format(changes=" ".join(changes)),
+                Qgis.MessageLevel.Critical,
+                duration=0,
             )
 
     def _start_sync_baseline(self, layer, table_before, table_after):
@@ -1857,10 +1905,12 @@ class GeoLensDock(QDockWidget):
             # QGIS can finish a save despite the warning. Even a later reload
             # of a stale provider can overwrite that save.
             self._conflicted_files.add(path)
+            for layer_id, sync in self._syncing.items():
+                if sync.path == path:
+                    sync.stop.set()
+                    self.baselines.pop(layer_id, None)
             for peer in [owner, *copies]:
                 self.baselines.pop(peer.id(), None)
-                if peer.id() in self._sync_stops:
-                    self._sync_stops[peer.id()].set()
                 if peer.isEditable():
                     peer.editingStopped.connect(self._hold_copies)
             self._update_actions()
@@ -1876,6 +1926,9 @@ class GeoLensDock(QDockWidget):
             )
             return
         target_key = _path_key(target)
+        for sync in self._syncing.values():
+            if sync.path == path:
+                sync.path = target_key
         self._feature_files[target_key] = owner.id()
         self._feature_files[path] = layer.id()
         self._held.discard(layer.id())
@@ -1962,20 +2015,27 @@ class GeoLensDock(QDockWidget):
                         _read_file_again(layer)
                         layer.updateFields()
 
-    def _stop_replaced_sync(self, layer_id, layer, created_one=False):
+    def _stop_replaced_sync(self, layer_id, layer, outcome):
         # Feature ids may now name other features, so nothing may be written
         # from this layer again.
         self.baselines.pop(layer_id, None)
         self._update_actions()
         if layer is not None:
             layer.startEditing()
-        if created_one:
+        if outcome.created_in_replacement:
             text = tr(
                 "This dataset was replaced on the GeoLens server after the "
                 "layer was loaded. One new feature was added to the replacement "
                 "before that showed, and nothing more was sent. Load the dataset "
                 "again with Add features, check that feature, and redo your "
                 "other edits there. This layer keeps them for reference."
+            )
+        elif outcome.written or outcome.deleted or outcome.created:
+            text = tr(
+                "This dataset was replaced on the GeoLens server after some edits "
+                "were accepted. Server IDs may now refer to different features. "
+                "Load the dataset again with Add features and check the changes "
+                "before reapplying any edits."
             )
         else:
             text = tr(
@@ -2044,15 +2104,15 @@ class GeoLensDock(QDockWidget):
 class _SyncOutcome:
     """What `_send_edits` got done, for the dock to apply on the GUI thread."""
 
+    path: str | None
     stop: Event = field(default_factory=Event)
     written: list[tuple[int, dict]] = field(default_factory=list)
     deleted: list[int] = field(default_factory=list)
     # (QGIS feature id, server gid, feature)
-    created: list[tuple[int, int, dict]] = field(default_factory=list)
+    created: list[tuple[int, int | None, dict]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    unaddressable: int = 0
     replaced: bool = False
-    created_one: bool = False
+    created_in_replacement: bool = False
 
 
 def _store_created_ids(layer, created):
@@ -2138,24 +2198,25 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
         try:
             gid, created_in = client.create_feature(dataset_id, feature)
         except GeoLensError as error:
+            if _dataset_replaced(error):
+                outcome.replaced = True
+                return outcome
             outcome.errors.append(str(error))
             continue
+        outcome.created.append((fid, gid, feature))
         if created_in and table_id and created_in != table_id:
-            outcome.replaced = outcome.created_one = True
+            outcome.replaced = outcome.created_in_replacement = True
             return outcome
         if gid is None:
             # The feature exists on the server but cannot be addressed, so
             # a second sync would create it again. The dock drops the
             # baseline, and the layer has to be reloaded first.
-            outcome.unaddressable += 1
             outcome.errors.append(
                 tr(
                     "A feature was created, but GeoLens returned no integer "
                     "ID for it. Reload the layer before synchronizing again."
                 )
             )
-            continue
-        outcome.created.append((fid, gid, feature))
     return outcome
 
 

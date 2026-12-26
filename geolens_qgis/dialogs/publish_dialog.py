@@ -1468,7 +1468,7 @@ class PublishDialog(QDialog):
         if saved is not None:
             self._show_server_fields(saved)
             if saved.url not in self._as_new:
-                self._resume_as_new(saved)
+                self._resume_as_new(saved, identity.new_items(self.project, saved.url))
         self._show_as_new()
         self._set_default_includes()
         if saved is None:
@@ -3651,24 +3651,33 @@ class PublishDialog(QDialog):
                 and entries[item].get("dataset_id")
                 and entries[item].get("manifest_key") != fresh[item]
             )
-            # Both layer entries still carry the same key if the jobs stop.
-            # An unticked original still owns its key when the tree moves.
-            if copied:
-                original = entries[item].get("manifest_key")
-                if original in self._key_owners:
-                    items[self._key_owners[original]] = original
             if copied or self._publishes_as_new(item, entries[item], saved):
                 items[item] = fresh[item]
+        # A pending copy still carries its original's key, even if this
+        # publish left the copy unticked or opened only the original.
+        for item in items.keys() - {""}:
+            entry = entries.get(item)
+            if entry is None:
+                layer = self.project.mapLayer(item)
+                if layer is None:
+                    continue
+                entry = identity.layer_entry(layer, saved.url)
+            original = entry.get("manifest_key")
+            if (
+                entry.get("dataset_id")
+                and isinstance(original, str)
+                and original != items[item]
+                and original in self._key_owners
+            ):
+                items[self._key_owners[original]] = original
         identity.remember_new_items(self.project, saved.url, items)
+        # A retry in this dialog needs the same reservations as a reopened one.
+        self._resume_as_new(saved, items)
 
-    def _resume_as_new(self, saved):
+    def _resume_as_new(self, saved, items):
         """Go on with the new items an earlier publish didn't finish."""
         mine = self._items()
-        items = {
-            item: key
-            for item, key in identity.new_items(self.project, saved.url).items()
-            if item in mine
-        }
+        items = {item: key for item, key in items.items() if item in mine}
         self._as_new[saved.url] = set(items)
         self._fresh_keys.setdefault(saved.url, {}).update(items)
 

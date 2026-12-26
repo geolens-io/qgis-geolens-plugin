@@ -768,8 +768,16 @@ def test_a_conflict_at_delete_confirmation_stops_the_send(loaded, monkeypatch):
     assert not server.writes
 
 
-def test_a_reply_cannot_store_new_ids_after_a_split_fails(loaded, monkeypatch):
+@pytest.mark.parametrize(
+    "reply, expected_id",
+    [(b'{"id":99}', "99"), (b"{}", "?"), (b'{"id":88,"table_id":"777"}', "88")],
+)
+def test_a_reply_cannot_store_new_ids_after_a_split_fails(
+    loaded, monkeypatch, reply, expected_id
+):
     dock, layer = loaded(server := _Server())
+    server.answers["POST"] = (200, reply)
+    before = _shown(dock)
     copy = layer.clone()
     assert copy.startEditing()
     _rename(copy, 2, "D")
@@ -779,15 +787,158 @@ def test_a_reply_cannot_store_new_ids_after_a_split_fails(loaded, monkeypatch):
     try:
         dock.sync_active_layer()
         assert server.writing.wait(5)  # test-wait: hold the first POST in flight
-        saved = _in_file(layer)
+        path = Path(layer.source().split("|")[0])
+        saved = path.read_bytes()
+        local_ids = {f["name"]: f.id() for f in layer.getFeatures()}
         _no_storage(monkeypatch)
         QgsProject.instance().addMapLayer(copy)
     finally:
         server.gate.set()
     settle(dock)
-    assert _in_file(layer) == saved
     assert not layer.startEditing()
+    assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert path.read_bytes() == saved
     assert [method for method, *_ in server.writes] == ["POST"]
+    name = server.writes[0][3]["properties"]["name"]
+    assert _new(dock, before, f"{local_ids[name]} → {expected_id}.")
+    assert _new(dock, before, "check the server before reapplying")
+    if expected_id == "88":
+        assert _new(dock, before, "replacement dataset")
+
+
+def test_a_failed_split_reports_the_writes_before_the_last_create(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    gate = threading.Event()
+
+    def serve(request, timeout):
+        if request.get_method() == "POST":
+            server.gate = gate
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    before = _shown(dock)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    assert layer.deleteFeature(_fid(layer, 2))
+    _add(layer)
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: PATCH and DELETE have succeeded
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+        dock.iface.setActiveLayer(copy)
+        QgsProject.instance().removeMapLayer(layer.id())
+    finally:
+        gate.set()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["PATCH", "DELETE", "POST"]
+    assert _new(dock, before, "Updated (server ID) 1.")
+    assert _new(dock, before, "Deleted (server ID) 2.")
+    assert _new(dock, before, "→ 99.")
+
+
+@pytest.mark.parametrize("target", ["unchanged", "moved", "old file"])
+def test_a_failed_split_stops_creates_after_the_owner_leaves(
+    loaded, monkeypatch, target
+):
+    dock, layer = loaded(server := _Server())
+    _add(layer)
+    _add(layer, "another")
+    assert layer.commitChanges()
+    before = _shown(dock)
+    project = QgsProject.instance()
+    view = project.addMapLayer(layer.clone())
+    assert view.readOnly()
+    original = layer.source()
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: remove the owner during POST
+        if target != "unchanged":
+            early = QgsVectorLayer(original, "Early", "ogr")
+            assert early.startEditing()
+            _rename(early, 1, "B")
+            project.addMapLayer(early)
+            assert view.source() == layer.source() != original
+        dock.iface.setActiveLayer(view)
+        project.removeMapLayer(layer.id())
+        late = (
+            QgsVectorLayer(original, "Late", "ogr")
+            if target == "old file"
+            else view.clone()
+        )
+        assert late.startEditing()
+        _rename(late, 2, "D")
+        _no_storage(monkeypatch)
+        project.addMapLayer(late)
+    finally:
+        server.gate.set()
+    settle(dock)
+    assert _new(dock, before, "Do not save either layer")
+    assert late.getFeature(_fid(late, 2))["name"] == "D"
+    if target == "old file":
+        assert [method for method, *_ in server.writes] == ["POST", "POST"]
+        assert not view.readOnly()
+    else:
+        assert [method for method, *_ in server.writes] == ["POST"]
+        assert _new(dock, before, "→ 99.")
+        assert not view.startEditing()
+
+
+@pytest.mark.parametrize("rejected", ["DELETE", "POST"])
+def test_a_failed_split_identifies_writes_before_replacement(
+    loaded, monkeypatch, rejected
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    gate = threading.Event()
+
+    def serve(request, timeout):
+        if request.get_method() == rejected and server.writes:
+            server.gate = gate
+            detail = {"code": "dataset_replaced", "message": "Read it again."}
+            server.answers[rejected] = (409, {"detail": detail})
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    before = _shown(dock)
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    if rejected == "DELETE":
+        _rename(layer, 1, "B")
+        assert layer.deleteFeature(_fid(layer, 2))
+    else:
+        _add(layer)
+        _add(layer, "another")
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: conflict during the rejected write
+        _no_storage(monkeypatch)
+        QgsProject.instance().addMapLayer(copy)
+    finally:
+        gate.set()
+    settle(dock)
+    assert len(server.writes) == 2
+    if rejected == "DELETE":
+        assert _new(dock, before, "Updated (server ID) 1.")
+        assert not _new(dock, before, "Deleted (server ID) 2.")
+    else:
+        assert _new(dock, before, "→ 99.")
+        assert not _new(dock, before, "went into the replacement dataset")
+    assert _new(dock, before, "before replacement")
+    assert _new(dock, before, "Server IDs may now refer to different features")
+    assert not layer.startEditing()
 
 
 def test_a_named_view_follows_the_owner_into_memory(loaded, monkeypatch):
