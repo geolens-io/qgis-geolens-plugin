@@ -1707,6 +1707,36 @@ def test_a_dialog_opened_while_a_publish_runs_waits_and_sends_what_it_shows(
     assert server.prior["visibility"] == "private"
 
 
+def test_a_waiting_dialog_stops_if_the_other_apply_loses_its_reply(make_dialog):
+    first, server = private_map_republish(make_dialog)
+    choose(first, "internal")
+    run_analyze(first)
+    sent, release = threading.Event(), threading.Event()
+
+    def lose_reply(manifest):
+        if manifest["dry_run"]:
+            return server.answer(manifest)
+        sent.set()
+        release.wait(20)  # test-wait: Analyze before the first request reaches its key.
+        raise OSError("Connection reset by peer")
+
+    server.response = lose_reply
+    first.publish()
+    try:
+        wait_for(sent.is_set)
+        second, _ = make_dialog(server, jobs=first.jobs)
+        run_analyze(second)
+        assert "still running" in second.publish_button.toolTip()
+        assert not second.publish_button.isEnabled()
+    finally:
+        release.set()
+    wait_for(lambda: first.jobs.runs[0].status != "running")
+    assert not second.publish_allowed()
+    assert not second.publish_button.isEnabled()
+    assert "Wait and run Analyze again" in second.messages[0].message
+    assert len(applies(server)) == 1
+
+
 def test_sharing_is_sent_after_an_apply_whose_answer_was_lost(make_dialog):
     dialog, server = private_map_republish(make_dialog)
     choose(dialog, "internal")
@@ -1714,21 +1744,47 @@ def test_sharing_is_sent_after_an_apply_whose_answer_was_lost(make_dialog):
     answer = server.response
 
     def applied_then_dropped(manifest):
+        response = answer(manifest)
         if manifest["dry_run"]:
-            return answer(manifest)
-        server.response = answer
+            return response
+        # The upload completed despite the lost reply. The retry finds the
+        # dataset under the same key and can read its current sharing.
+        (created,) = response["results"]
+        key = created["dataset_key"]
+        existing = dataset_id(created["job_id"])
+
+        def update(entry, job_id):
+            if entry["key"] != key:
+                return {}
+            server.extra[job_id] = {"dataset_id": existing}
+            return {"action": "update", "dataset_id": existing}
+
+        def after_create(retry):
+            response = answer(retry)
+            if retry["dry_run"]:
+                for result in response["results"]:
+                    if result["dataset_key"] == key:
+                        result.update(action="update", dataset_id=existing)
+            return response
+
+        server.dataset_override = update
+        server.response = after_create
         server.prior = {**server.prior, "visibility": "internal"}
         raise OSError("Connection reset by peer")
 
     server.response = applied_then_dropped
     publish(dialog)
     assert not dialog.jobs.runs[0].outcome.applied
+    (existing,) = server.details
+    assert server.details[existing]["visibility"] == "internal"
     before = len(applies(server))
     choose(dialog, "private")
     run_analyze(dialog)
     publish(dialog)
     new = applies(server)[before:]
+    assert new[0]["datasets"][0]["key"] == applies(server)[0]["datasets"][0]["key"]
     assert [d.get("visibility") for d in new[0]["datasets"]] == ["private"]
+    assert server.details[existing]["visibility"] == "private"
     assert new[-1]["maps"][0].get("visibility") == "private"
     assert server.prior["visibility"] == "private"
 

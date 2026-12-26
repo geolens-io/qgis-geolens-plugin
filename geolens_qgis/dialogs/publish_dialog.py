@@ -2790,11 +2790,14 @@ class PublishDialog(QDialog):
             self._dry_names = dict(result_draft.names)
             if task.response is not None:
                 response = task.response
-                rows.extend(
-                    self._unconfirmed_creates(
-                        saved, compare.creations(result_draft.manifest, response)
+                # A running task marks its creates provisionally. Check its
+                # outcome once the Jobs dock has recorded the answer.
+                if not self.publish_running():
+                    rows.extend(
+                        self._unconfirmed_creates(
+                            saved, compare.creations(result_draft.manifest, response)
+                        )
                     )
-                )
                 if compare.updated_map_id(response, map_key):
                     new_item_notes.pop(None, None)
                     new_item_notes.pop("", None)
@@ -3257,15 +3260,30 @@ class PublishDialog(QDialog):
 
     @pyqtSlot(object)
     def _run_finished(self, run):
+        server = identity.server_hash(run.server_url)
         if run is not getattr(self, "_publish_run", None):
-            # Another dialog's publish ended: this one may publish again.
+            saved = self._saved()
+            if (
+                saved is not None
+                and server == self._shown_server
+                and self.analyzed
+                and self.last_manifest
+                and self._dry_run
+                and not self.publish_running()
+                and not analyze.blocks_publish(self.messages)
+            ):
+                blocked = self._unconfirmed_creates(
+                    saved, compare.creations(self.last_manifest, self._dry_run)
+                )
+                if blocked:
+                    self._show_messages([*self.messages, *blocked])
+                    return
             self._update_publish()
             return
         self._keep_edits()
         self._publish_task = None
         self._publish_run = None
         outcome = run.outcome
-        server = identity.server_hash(run.server_url)
         if outcome.took_something and not run.record.moved:
             # Pending copies and failed layers still have their old details.
             filled, collection = self._remembered_fields(self._submitted_server)
