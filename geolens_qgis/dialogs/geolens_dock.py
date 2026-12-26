@@ -1826,6 +1826,8 @@ class GeoLensDock(QDockWidget):
                 editable.setReadOnly(False)
             for layer in copies:
                 if layer.readOnly():
+                    # A clone can inherit the sync lock, but a user can also
+                    # set it before layersAdded. Only release locks we set.
                     continue
                 if layer.isEditable():
                     self._isolate_edits(key, editable, layer, copies)

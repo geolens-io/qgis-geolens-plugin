@@ -402,24 +402,30 @@ class Original:
     item: str
     id: str
     label: str
-    # (level, group ids), or None when nobody knows them.
+    # Only current sharing can authorize a copy. The project history is for display.
     state: tuple | None
-    # Whether GeoLens showed the item; else `state` is what the project last knew.
-    seen: bool
+    remembered: tuple | None
     made: bool = False
 
     @property
-    def groups_unavailable(self) -> bool:
+    def seen(self) -> bool:
+        return self.state is not None
+
+    @property
+    def private_default(self) -> bool:
         # A reader can see a restricted dataset without seeing its group grants.
-        return self.state == ("restricted", frozenset())
+        return not self.seen or (
+            not self.made and self.state == ("restricted", frozenset())
+        )
 
     def audience(self, names: dict) -> str:
-        if self.state is None:
+        state = self.state or self.remembered
+        if state is None:
             return tr("unknown")
         audience = (
             tr("restricted (groups unavailable)")
-            if self.groups_unavailable
-            else who_opens(*self.state, names)
+            if state == ("restricted", frozenset())
+            else who_opens(*state, names)
         )
         if not self.seen:
             return tr("last known access ({audience})").format(audience=audience)
@@ -1306,7 +1312,7 @@ class PublishDialog(QDialog):
         """Show `text`, which GeoLens gives a field, unless the user changed it."""
         untouched = self._fields()[field] == self._filled.get(field)
         self._filled[field] = text
-        if untouched:
+        if untouched and field not in self._typed.get(self._shown_server, {}):
             self._show_field(field, text)
 
     def _last_details(self, saved) -> dict:
@@ -1335,10 +1341,8 @@ class PublishDialog(QDialog):
                 details.pop(field, None)
         return details
 
-    def _show_differing(self, saved):
-        """Find the General fields whose remembered values differ between the
-        layers, and say in each that every layer keeps its own."""
-        self._differing = set()
+    def _differing_fields(self, saved) -> set[str]:
+        """The General fields whose remembered values differ between layers."""
         if self.mode == "layer" and len(self.layers) > 1:
             own = [self._own_details(layer, saved) for layer in self.layers]
             parts = {
@@ -1346,7 +1350,7 @@ class PublishDialog(QDialog):
                 "tags": ("tags",),
                 "collection": ("collection", "collection_name"),
             }
-            self._differing = {
+            return {
                 field
                 for field, stored in parts.items()
                 if any(
@@ -1355,11 +1359,21 @@ class PublishDialog(QDialog):
                     for s in stored
                 )
             }
+        return set()
+
+    def _show_differing(self, saved):
+        self._differing = self._differing_fields(saved)
+        typed = self._typed.get(self._shown_server, {})
         for field, box in (
             ("description", self.summary_edit),
             ("tags", self.tags_edit),
             ("collection", self.collection_combo.lineEdit()),
         ):
+            # Clearing a shared value before a partial publish is a draft,
+            # even though the mixed values now have a blank placeholder.
+            if field in self._differing and typed.get(field) == "":
+                self._differing.remove(field)
+                self._filled.pop(field)
             text = tr("Each layer keeps its own") if field in self._differing else ""
             box.setPlaceholderText(text)
 
@@ -1372,30 +1386,43 @@ class PublishDialog(QDialog):
             field
         )
 
-    def _show_server_fields(self, saved):
-        """Fill the General fields for `saved` with what was last published
-        there, or the project's own values, and with what the user typed for it
-        before; what was typed for the server shown until now is kept."""
-        if self._shown_server:
-            now = self._fields()
-            self._typed[self._shown_server] = {
-                field: text
-                for field, text in now.items()
-                if text != self._filled.get(field)
-            }
-        server = identity.server_hash(saved.url)
-        if self._shown_server and server != self._shown_server:
-            self._drop_result()
-        self._shown_server = server
+    def _remembered_fields(self, saved) -> tuple[dict[str, str], dict | None]:
         details = self._last_details(saved)
         collection = details.get("collection")
-        self._sent_collection = collection if isinstance(collection, dict) else None
-        self._filled = {
+        fields = {
             "name": str(details.get("name") or "") or self._default_name(),
             "description": str(details.get("description") or ""),
             "tags": str(details.get("tags") or ""),
             "collection": str(details.get("collection_name") or ""),
         }
+        return fields, collection if isinstance(collection, dict) else None
+
+    def _keep_edits(self):
+        if self._shown_server:
+            # Until the publish finishes, either baseline could apply. Even
+            # clearing a submitted field back to its old value can be an edit.
+            run = self._publish_run
+            pending = (
+                self._submitted_fields
+                if run and identity.server_hash(run.server_url) == self._shown_server
+                else self._filled
+            )
+            self._typed[self._shown_server] = {
+                field: text
+                for field, text in self._fields().items()
+                if text != self._filled.get(field) or text != pending.get(field)
+            }
+
+    def _show_server_fields(self, saved):
+        """Fill the General fields for `saved` with what was last published
+        there, or the project's own values, and with what the user typed for it
+        before; what was typed for the server shown until now is kept."""
+        self._keep_edits()
+        server = identity.server_hash(saved.url)
+        if self._shown_server and server != self._shown_server:
+            self._drop_result()
+        self._shown_server = server
+        self._filled, self._sent_collection = self._remembered_fields(saved)
         self._show_differing(saved)
         for field, text in {**self._filled, **self._typed.get(server, {})}.items():
             self._show_field(field, text)
@@ -2285,7 +2312,7 @@ class PublishDialog(QDialog):
             self._kept_copies |= kept_copies
         for item, original in originals.items():
             if item in kept_copies:
-                if original.groups_unavailable and not original.made:
+                if original.private_default:
                     warning = tr(
                         "The original's groups are unavailable. By default, only "
                         "the owner and administrators can open the new copy. "
@@ -2742,9 +2769,7 @@ class PublishDialog(QDialog):
             choice = WiderCopiesDialog(
                 copies,
                 self,
-                groups_unavailable=any(
-                    o.groups_unavailable and not o.made for o in wider
-                ),
+                groups_unavailable=any(o.private_default for o in wider),
             ).ask()
         else:
             choice = self.wider_prompt(copies)
@@ -2792,9 +2817,9 @@ class PublishDialog(QDialog):
 
     def _originals(self, saved) -> list[Original]:
         """The published items this publish makes new copies of, hidden layers
-        first and the map last. One that GeoLens creates again after it was
-        deleted has no original. A copy made by a publish that didn't finish
-        is listed itself while this one would open it to more people."""
+        first and the map last. Recreating a deleted item under its stored key
+        has no original. Choosing a new key after Analyze makes it a copy.
+        An unfinished copy is listed if this publish would widen its audience."""
         shown_sharing = self.sharing()
 
         def wider_copy(entry, state) -> bool:
@@ -2806,11 +2831,15 @@ class PublishDialog(QDialog):
             entry = identity.layer_entry(layer, saved.url)
             dataset_id = self._analyzed_copies.get(layer.id())
             if self._publishes_as_new(layer.id(), entry, saved):
-                dataset_id = dataset_id or self._analyzed_updates.get(layer.id())
+                dataset_id = (
+                    dataset_id
+                    or self._analyzed_updates.get(layer.id())
+                    or self._analyzed_gone.get(layer.id())
+                )
             groups = (entry.get("sent") or {}).get("groups")
             known = last_known(entry.get("visibility"), groups)
             made = not dataset_id and wider_copy(
-                entry, self._dataset_states.get(entry.get("dataset_id")) or known
+                entry, self._dataset_states.get(entry.get("dataset_id"))
             )
             if made:
                 dataset_id = entry["dataset_id"]
@@ -2827,16 +2856,13 @@ class PublishDialog(QDialog):
                         if shown
                         else tr("{layer} (hidden)").format(layer=layer.name())
                     ),
-                    state=state or known,
-                    seen=state is not None,
+                    state=state,
+                    remembered=known,
                     made=made,
                 )
             )
         entry = identity.map_entry(self.project, saved.url)
-        state = self._map_state or last_known(
-            entry.get("visibility"), entry.get("groups")
-        )
-        made = bool(self._linked_map(saved)) and wider_copy(entry, state)
+        made = bool(self._linked_map(saved)) and wider_copy(entry, self._map_state)
         if (
             self.mode == "map"
             and entry.get("map_id")
@@ -2848,8 +2874,8 @@ class PublishDialog(QDialog):
                     item="",
                     id=entry["map_id"],
                     label=tr("Map: {name}").format(name=name),
-                    state=state,
-                    seen=self._map_state is not None,
+                    state=self._map_state,
+                    remembered=last_known(entry.get("visibility"), entry.get("groups")),
                     made=made,
                 )
             )
@@ -2941,6 +2967,8 @@ class PublishDialog(QDialog):
         manifest = result_draft.manifest
         has_map = bool(manifest.get("maps"))
         details, layer_details = self._details()
+        self._submitted_fields = self._fields()
+        self._submitted_server = saved
         record = publish_run.Record(
             project=self.project,
             server_url=saved.url,
@@ -3053,12 +3081,29 @@ class PublishDialog(QDialog):
             # Another dialog's publish ended: this one may publish again.
             self._update_publish()
             return
+        self._keep_edits()
         self._publish_task = None
         self._publish_run = None
         outcome = run.outcome
-        if identity.server_hash(run.server_url) != self._shown_server:
-            # The user chose another server meanwhile, which this isn't about.
-            self._typed.pop(identity.server_hash(run.server_url), None)
+        server = identity.server_hash(run.server_url)
+        if outcome.took_something and not run.record.moved:
+            # Pending copies and failed layers still have their old details.
+            filled, collection = self._remembered_fields(self._submitted_server)
+            if self.mode == "map" and not outcome.map_written:
+                # Keep the last remote values as the baseline for the map itself.
+                del filled["name"], filled["description"]
+            if server == self._shown_server:
+                self._filled.update(filled)
+                self._sent_collection = collection
+                self._show_differing(self._submitted_server)
+            else:
+                differing = self._differing_fields(self._submitted_server)
+                self._typed[server] = {
+                    field: text
+                    for field, text in self._typed.get(server, {}).items()
+                    if text != filled.get(field) or field in differing
+                }
+        if server != self._shown_server:
             self._set_busy(False)
             self.status.setText(
                 tr("The publish to {server} ended. See GeoLens Jobs.").format(
@@ -3091,11 +3136,6 @@ class PublishDialog(QDialog):
         # What Analyze found no longer describes the server.
         self.analyzed = False
         self._dry_run = None
-        if outcome.took_something:
-            # What was typed is now what this server has.
-            self._differing = {f for f in self._differing if self._keeps_own(f)}
-            self._sent_collection = self.collection()
-            self._filled = self._fields()
         self._show_as_new()
         if run.card is not None and outcome.applied:
             self._show_result(run.card)

@@ -1511,7 +1511,7 @@ def test_an_original_that_opens_up_does_not_stop_the_other_copies(
         assert bool(applies(server)) != other_narrowed
     else:
         # The question shows the sharing read once Publish as new was chosen.
-        assert names == {"parks", "trails"} if other_narrowed else {"parks"}
+        assert names == ({"parks", "trails"} if other_narrowed else {"parks"})
         assert applies(server)
 
 
@@ -1531,23 +1531,46 @@ def test_an_unread_original_stops_its_copy(make_dialog):
     assert "couldn't be read" in dialog.messages[0].message
 
 
-def test_an_original_deleted_before_analyze_does_not_stop_a_copy(make_dialog):
+@pytest.mark.parametrize("how", ["question", "box"])
+@pytest.mark.parametrize("answer", [publish_module.KEEP, publish_module.WIDEN])
+def test_a_dataset_deleted_before_analyze_needs_consent_for_a_wider_copy(
+    make_dialog, how, answer
+):
     dialog, server, _ = as_new_dialog(
         make_dialog, ("private", []), "internal", names=("parks", "lakes")
     )
     fail_detail(server, PARKS, 404)
-    assert [copy[0] for copy in publish_as_new(dialog)] == ["lakes"]
-    assert applies(server)
+    asked = publish_as_new(dialog, answer=answer, how=how)
+    assert set(asked) == {
+        ("parks", "unknown", NOW["internal"]),
+        ("lakes", NOW["private"], NOW["internal"]),
+    }
+    (parks,) = [d for d in applies(server)[0]["datasets"] if d["title"] == "parks"]
+    assert parks["key"] != "parks-key"
+    expected = "internal" if answer == publish_module.WIDEN else "private"
+    assert parks["visibility"] == expected
 
 
-def test_an_original_geolens_no_longer_shows_counts_as_last_published(make_dialog):
+@pytest.mark.parametrize("known", ["internal", "public"])
+@pytest.mark.parametrize("answer", [publish_module.KEEP, publish_module.WIDEN])
+def test_last_known_access_does_not_authorize_sharing_copies(
+    make_dialog, known, answer
+):
     dialog, server, (parks,) = as_new_dialog(make_dialog, ("private", []), "public")
     entry = identity.layer_entry(parks, SERVER)
-    identity.record_layer(parks, SERVER, {**entry, "visibility": "internal"})
+    identity.record_layer(parks, SERVER, {**entry, "visibility": known})
+    project = QgsProject.instance()
+    entry = identity.map_entry(project, SERVER)
+    identity.record_map(project, SERVER, {**entry, "visibility": known})
     fail_detail(server, PARKS, 404)
-    asked = publish_as_new(dialog, answer=publish_module.KEEP, how="box")
-    assert asked == [("parks", "last known access (your organization)", "everyone")]
-    assert applies(server)[0]["datasets"][0]["visibility"] == "internal"
+    fail_detail(server, TOWN, 404)
+    asked = publish_as_new(dialog, answer=answer, how="box")
+    before = f"last known access ({NOW[known]})"
+    assert asked == [("parks", before, "everyone"), ("Map: Town", before, "everyone")]
+    expected = "public" if answer == publish_module.WIDEN else "private"
+    first = applies(server)[0]
+    assert first["datasets"][0]["visibility"] == expected
+    assert first["maps"][0]["visibility"] == expected
 
 
 @pytest.mark.parametrize("change", ["narrowed", 503])
@@ -1927,14 +1950,11 @@ def test_a_transferred_dataset_distinguishes_unavailable_groups_from_last_access
         else "last known access (Parks staff)"
     )
     assert asked == [[("parks", before, "Rangers")]]
-    if visible:
-        assert any("only the owner and administrators" in text for text in warnings)
-    else:
-        assert any(before in text for text in warnings)
+    assert any("only the owner and administrators" in text for text in warnings)
     (sent,) = applies(server)[0]["datasets"]
     assert sent["key"] != "parks-key"
     assert sent["visibility"] == "private"
-    assert sent["groups"] == ([] if visible else [GROUP])
+    assert sent["groups"] == []
 
 
 @pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
@@ -2287,6 +2307,223 @@ def test_a_publish_that_ends_on_another_server_is_not_shown_here(make_dialog):
     combo.setCurrentIndex(combo.findText("work"))
     settle(dialog)
     assert dialog._fields() == TYPED
+
+
+def test_a_failed_upload_keeps_the_other_servers_draft(make_dialog):
+    save_connection(SavedConnection("staging", STAGING, ""))
+    point_layer("parks")
+    dialog, server = make_dialog(CatalogServer({}))
+    fill(dialog, **TYPED)
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    reached, resume = threading.Event(), threading.Event()
+
+    def fail_upload():
+        reached.set()
+        resume.wait(20)  # test-wait: switch servers before the upload fails
+        raise URLError("connection reset")
+
+    server.on_upload = fail_upload
+    dialog.publish()
+    combo = dialog.connection_combo
+    try:
+        wait_for(reached.is_set)
+        combo.setCurrentIndex(combo.findText("staging"))
+    finally:
+        resume.set()
+    settle(dialog)
+    assert not applies(server)
+    assert not identity.remembered_details(QgsProject.instance(), SERVER)
+    assert dialog.tags_edit.text() == ""
+    combo.setCurrentIndex(combo.findText("work"))
+    settle(dialog)
+    assert dialog._fields() == TYPED
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize("during", ["stay", "away", "back"])
+def test_edits_during_publish_stay_in_the_dialog(make_dialog, mode, during):
+    save_connection(SavedConnection("staging", STAGING, ""))
+    parks = point_layer("parks")
+    layers = [parks] if mode == "layer" else None
+    dialog, server = make_dialog(CatalogServer({}), mode=mode, layers=layers)
+    fill(dialog, **TYPED)
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    dialog.publish()
+    combo = dialog.connection_combo
+    # Clearing a field restores its pre-publish value, but is still an edit.
+    later = {**TYPED, "tags": "later", "description": "", "collection": "Parks"}
+    try:
+        wait_for(lambda: dialog.jobs.runs and dialog.jobs.runs[0].jobs)
+        fill(dialog, **later)
+        if during != "stay":
+            combo.setCurrentIndex(combo.findText("staging"))
+            if during == "back":
+                combo.setCurrentIndex(combo.findText("work"))
+    finally:
+        server.stuck.clear()
+    settle(dialog)
+    combo.setCurrentIndex(combo.findText("staging"))
+    settle(dialog)
+    assert dialog.tags_edit.text() == ""
+    combo.setCurrentIndex(combo.findText("work"))
+    settle(dialog)
+    assert dialog._fields() == later
+    again, _ = make_dialog(server, mode=mode, layers=layers)
+    assert again._fields() == TYPED
+
+
+def interrupt_layer_copy(dialog, server, *, away, partial):
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    reached, resume = threading.Event(), threading.Event()
+    answer = server.response
+
+    def during_apply(manifest):
+        if not manifest["dry_run"]:
+            reached.set()
+            resume.wait(20)  # test-wait: choose the server shown at completion
+            if not partial:
+                dialog._publish_task.cancel()
+        return answer(manifest)
+
+    server.response = during_apply
+    if partial:
+        server.job_status["job-4"] = "failed"
+    combo = dialog.connection_combo
+    dialog.publish()
+    try:
+        wait_for(reached.is_set)
+        if away:
+            combo.setCurrentIndex(combo.findText("staging"))
+    finally:
+        resume.set()
+    settle(dialog)
+    outcome = dialog.jobs.runs[0].outcome
+    server.response = answer
+    assert outcome.took_something
+    assert outcome.datasets[-1].state == (
+        publish_run.FAILED if partial else publish_run.PENDING
+    )
+
+
+@pytest.mark.parametrize("away", [True, False])
+@pytest.mark.parametrize("partial", [False, True])
+def test_a_layer_copy_keeps_details_missing_from_the_project(
+    make_dialog, away, partial
+):
+    save_connection(SavedConnection("staging", STAGING, ""))
+    names = ("parks", "lakes") if partial else ("parks",)
+    dialog, server, layers = catalog_dialog(make_dialog, names, mode="layer")
+    expected = {**TYPED, "name": ""} if partial else TYPED
+    fill(dialog, **expected)
+    interrupt_layer_copy(dialog, server, away=away, partial=partial)
+    combo = dialog.connection_combo
+    remembered = [
+        identity.layer_entry(layer, SERVER).get("details") for layer in layers
+    ]
+    assert sum(bool(details) for details in remembered) == (1 if partial else 0)
+    combo.setCurrentIndex(combo.findText("staging"))
+    settle(dialog)
+    assert dialog.tags_edit.text() == ""
+    combo.setCurrentIndex(combo.findText("work"))
+    settle(dialog)
+    assert dialog._fields() == expected
+
+
+@pytest.mark.parametrize("switch", ["stay", "during", "after"])
+def test_a_partial_copy_retries_explicitly_cleared_fields(make_dialog, switch):
+    save_connection(SavedConnection("staging", STAGING, ""))
+    dialog, server, layers = catalog_dialog(make_dialog, ("parks", "lakes"), "layer")
+    for layer in layers:
+        details = {
+            "tags": "old",
+            "description": "Old description",
+            "collection": {"id": "c1"},
+            "collection_name": "Parks",
+            "of": publish_module.layer_words(layer),
+        }
+        entry = identity.layer_entry(layer, SERVER)
+        identity.record_layer(layer, SERVER, {**entry, "details": details})
+    dialog._connection_chosen()
+    settle(dialog)
+    assert dialog.tags_edit.text() == "old"
+    fill(dialog, name="")
+    interrupt_layer_copy(dialog, server, away=switch == "during", partial=True)
+    for layer in layers:
+        entry = identity.layer_entry(layer, SERVER)
+        server.live[entry["manifest_key"]] = entry["dataset_id"]
+    combo = dialog.connection_combo
+    if switch == "after":
+        combo.setCurrentIndex(combo.findText("staging"))
+        settle(dialog)
+    combo.setCurrentIndex(combo.findText("work"))
+    settle(dialog)
+
+    # A new dialog has no draft. Its untouched mixed fields keep each layer's values.
+    fresh, _ = make_dialog(server, mode="layer", layers=layers)
+    run_analyze(fresh)
+    own = [told(entry)[1:] for entry in server.manifests[-1]["datasets"]]
+    assert (None, None, None) in own
+    assert ("Old description", ["old"], {"id": "c1"}) in own
+    fresh.done(0)
+
+    go_on(dialog, "internal", publish_module.KEEP)
+    _, retry = applies(server)
+    retried = [told(entry)[1:] for entry in retry["datasets"]]
+    assert retried == [(None, None, None)] * 2
+
+
+@pytest.mark.parametrize("case", ["during", "after", "stay", "untouched", "revert"])
+def test_a_cancelled_update_keeps_the_unwritten_map_draft(make_dialog, case):
+    save_connection(SavedConnection("staging", STAGING, ""))
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    project = QgsProject.instance()
+    previous = {"name": "Town", "description": ""}
+    identity.remember_details(project, SERVER, previous)
+    server.prior.update(name="Town online", description="Online description")
+    dialog._connection_chosen()
+    settle(dialog)
+    expected = (
+        previous
+        if case == "revert"
+        else {
+            "name": "Proposed plan",
+            "description": "For review",
+        }
+    )
+    if case != "untouched":
+        fill(dialog, **expected)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    server.stuck.add("job-2")
+    dialog.publish()
+    combo = dialog.connection_combo
+    try:
+        wait_for(lambda: dialog.jobs.runs and dialog.jobs.runs[0].jobs)
+        if case == "during":
+            combo.setCurrentIndex(combo.findText("staging"))
+        dialog.cancel_running()
+        settle(dialog)
+    finally:
+        server.stuck.clear()
+    outcome = dialog.jobs.runs[0].outcome
+    assert outcome.cancelled and outcome.took_something and not outcome.map_written
+    if case == "untouched":
+        expected = {"name": "Renamed online", "description": "Edited online"}
+        server.prior.update(expected)
+    if case != "stay":
+        combo.setCurrentIndex(combo.findText("staging"))
+        settle(dialog)
+        combo.setCurrentIndex(combo.findText("work"))
+        settle(dialog)
+    run_analyze(dialog)
+    (entry,) = server.manifests[-1]["maps"]
+    assert {key: entry.get(key, "") for key in expected} == expected
+    remembered = identity.remembered_details(project, SERVER)
+    assert {key: remembered[key] for key in previous} == previous
 
 
 def test_a_collection_renamed_in_geolens_is_still_the_one_sent(make_dialog):

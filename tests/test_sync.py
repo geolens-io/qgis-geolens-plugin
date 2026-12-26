@@ -1080,16 +1080,32 @@ def test_a_duplicate_can_be_edited_once_the_first_layer_is_gone(loaded, tmp_path
     dock.cleanup = lambda: None
 
 
-def test_a_duplicate_made_during_a_sync_stays_read_only(loaded):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_a_duplicate_made_during_a_sync_stays_read_only(loaded, explicit):
     dock, layer = loaded(server := _Server())
     _rename(layer, 1, "B")
     server.gate = threading.Event()
-    dock.sync_active_layer()
-    copy = QgsProject.instance().addMapLayer(layer.clone())
-    assert layer.readOnly() and copy.readOnly()
-    server.gate.set()
+    project = QgsProject.instance()
+    try:
+        dock.sync_active_layer()
+        copy = layer.clone()
+        if explicit:
+            if copy.readOnly():
+                assert copy.setReadOnly(False)
+            assert copy.setReadOnly(True)
+        project.addMapLayer(copy)
+        assert layer.readOnly() and copy.readOnly()
+    finally:
+        server.gate.set()
     settle(dock)
     assert not layer.readOnly() and copy.readOnly()
+    project.removeMapLayer(layer.id())
+    if explicit:
+        assert not copy.startEditing()
+    if copy.readOnly():
+        assert copy.setReadOnly(False)
+    assert copy.startEditing()
+    assert copy.rollBack()
 
 
 def _new(dock, before, text):

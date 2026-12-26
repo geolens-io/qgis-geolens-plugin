@@ -351,6 +351,19 @@ def test_a_duplicated_layer_gets_a_fresh_key(make_dialog):
     assert "parks-key" in keys
 
 
+def test_a_copy_moved_first_cannot_reclaim_a_key_after_an_interrupted_fix(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    copy = parks.clone()
+    fresh = {parks.id(): "retry-key"}
+    keys, copies = identity.assign_keys(
+        [copy, parks], SERVER, fresh, unlinked={parks.id()}
+    )
+    assert keys[parks.id()] == "retry-key"
+    assert keys[copy.id()] not in {"parks-key", "retry-key"}
+    assert copies == {copy.id()}
+
+
 def test_first_publish_has_no_sharing_level_and_publish_waits_for_one(make_dialog):
     parks = point_layer("parks")
     published(parks, "parks-key")

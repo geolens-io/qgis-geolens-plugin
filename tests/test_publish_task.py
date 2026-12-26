@@ -419,6 +419,37 @@ def run_alone(server, manifest, names=None):
     return run.execute(lambda: False, lambda _value: None, lambda _jobs: None)
 
 
+def test_cancel_during_a_failure_detail_read_stops_the_next_request():
+    from geolens_qgis.client import GeoLensClient
+
+    reads = []
+    server = PublishServer()
+    server.job_status.update({"parks": "failed", "lakes": "failed"})
+    manifest = {
+        "dry_run": False,
+        "datasets": [
+            {"key": key, "sources": [{"uri": f"upload:{key}"}]}
+            for key in server.job_status
+        ],
+    }
+
+    def transport(request, timeout=0):
+        path = urlparse(request.full_url).path
+        if path in ("/api/jobs/parks", "/api/jobs/lakes"):
+            reads.append(path)
+            return BytesIO(b'{"error_message":"Missing geometry."}')
+        return server(request, timeout)
+
+    client = GeoLensClient(SERVER, "", transport)
+    run = publish_run.PublishRun(client, manifest, [], {})
+    outcome = run.execute(lambda: bool(reads), lambda _: None, lambda _: None)
+    assert reads == ["/api/jobs/parks"]
+    assert outcome.cancelled
+    parks, lakes = outcome.datasets
+    assert parks.state == publish_run.FAILED and "Missing geometry." in parks.reason
+    assert lakes.state == publish_run.PENDING
+
+
 def test_a_pending_job_from_an_earlier_apply_is_waited_on():
     server = PublishServer(runs=2)
 

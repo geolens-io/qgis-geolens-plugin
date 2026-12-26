@@ -293,8 +293,18 @@ class Record:
                     "details": self.layer_details.get(dataset.key, {}),
                 },
             )
+        before = identity.map_entry(self.project, url) if self.map_key else {}
+        same = before.get("manifest_key") == self.map_key
         if self.details and outcome.took_something:
-            identity.remember_details(self.project, url, self.details)
+            details = self.details
+            if self.map_key and same and not outcome.map_written:
+                # An unwritten update leaves the linked map's details alone.
+                # A new copy needs its proposed name and description to resume.
+                details = dict(details)
+                details.pop("name", None)
+                details.pop("description", None)
+                details = {**identity.remembered_details(self.project, url), **details}
+            identity.remember_details(self.project, url, details)
         if self.sharing_level and outcome.took_something:
             identity.remember_sharing(
                 self.project, url, self.sharing_level, self.sharing_groups
@@ -311,8 +321,6 @@ class Record:
                 )
         result = outcome.map or {}
         links = result.get("links") if isinstance(result.get("links"), dict) else {}
-        before = identity.map_entry(self.project, url)
-        same = before.get("manifest_key") == self.map_key
         copied = bool(before.get("map_id") and not same)
         # Share and embed links come back once, from the publish that made them.
         identity.record_map(
@@ -622,6 +630,7 @@ class PublishRun:
             else:
                 failures = 0
             for entry in entries:
+                self._check(canceled)
                 self._update_job(entry)
             done = sum(1 for job in self.jobs.values() if job.ended)
             progress(55 + 40 * done / max(1, len(self.jobs)))
