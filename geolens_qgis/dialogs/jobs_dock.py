@@ -64,6 +64,15 @@ class Run:
     # Consecutive failed status requests since its publish ended.
     poll_failures: int = 0
 
+    @property
+    def polling_stopped(self) -> bool:
+        return self.poll_failures >= publish_run.MAX_POLL_FAILURES
+
+    def job_status(self, job: publish_run.JobState) -> str:
+        if self.polling_stopped and not job.ended:
+            return tr("unknown")
+        return status_text("held" if job.held else job.status)
+
 
 def status_text(status: str) -> str:
     return {
@@ -232,7 +241,9 @@ class JobsDock(QDockWidget):
                     for d in run.outcome.datasets
                 )
             ):
-                status = tr("still being written")
+                status = (
+                    tr("unknown") if run.polling_stopped else tr("still being written")
+                )
             # QGIS reports 100 before it signals the task's final status.
             show_progress = run.status == RUNNING and run.progress < 100
             top = QTreeWidgetItem(
@@ -245,13 +256,14 @@ class JobsDock(QDockWidget):
             top.setData(0, Qt.ItemDataRole.UserRole, (id(run), ""))
             self.tree.addTopLevelItem(top)
             for job in run.jobs.values():
-                status = "held" if job.held else job.status
                 progress = (
                     f"{int(job.progress * 100)} %"
-                    if isinstance(job.progress, (int, float)) and not job.ended
+                    if isinstance(job.progress, (int, float))
+                    and not job.ended
+                    and not run.polling_stopped
                     else ""
                 )
-                text = status_text(status)
+                text = run.job_status(job)
                 if job.retention_paused:
                     text = tr("{status}, row retention paused").format(status=text)
                 child = QTreeWidgetItem([job.name, text, progress])
@@ -367,7 +379,7 @@ class JobsDock(QDockWidget):
         return [
             (run, job)
             for run in self.runs
-            if run.task is None and run.poll_failures < publish_run.MAX_POLL_FAILURES
+            if run.task is None and not run.polling_stopped
             for job in run.jobs.values()
             if not job.ended
         ]
@@ -445,7 +457,7 @@ class JobsDock(QDockWidget):
 
     def messages_text(self, run: Run, job=None) -> str:
         if job is not None:
-            lines = [f"{job.name}: {status_text('held' if job.held else job.status)}"]
+            lines = [f"{job.name}: {run.job_status(job)}"]
             reason = publish_run.job_reason(job)
             if reason:
                 lines += [reason, publish_run.failure_fix(job.status == "cancelled")]

@@ -1277,12 +1277,30 @@ def test_the_dock_stops_polling_a_server_that_never_answers(real_qgis, qgis_ifac
     server = PublishServer()
     server.status_error = True
     dock, run = failed_job_dock(qgis_iface, server)
-    run.jobs["job-9"].status = "running"
+    job = run.jobs["job-9"]
+    job.status, job.progress = "running", 0.5
+    run.jobs["job-10"] = publish_run.JobState("job-10", "lakes", "lakes", "complete")
+    run.outcome = publish_run.Outcome(
+        applied=True,
+        datasets=[
+            publish_run.DatasetOutcome(
+                "parks", "parks", "create", publish_run.PENDING, job_id="job-9"
+            )
+        ],
+    )
+    dock._refresh()
+    assert dock.tree.topLevelItem(0).text(1) == "still being written"
+    assert dock.tree.topLevelItem(0).child(0).text(2) == "50 %"
     dock.timer.setInterval(10)
     dock._start_polling()
     wait_for(lambda: not dock.timer.isActive())
     assert run.poll_failures == publish_run.MAX_POLL_FAILURES
     assert any("didn't answer" in m for m in run.messages)
+    top = dock.tree.topLevelItem(0)
+    assert top.text(1) == top.child(0).text(1) == "unknown"
+    assert top.child(0).text(2) == ""
+    assert top.child(1).text(1) == "complete"
+    assert dock.messages_text(run, job) == "parks: unknown"
     dock.cleanup()
 
 
