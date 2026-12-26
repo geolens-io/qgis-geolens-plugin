@@ -426,19 +426,31 @@ class Original:
         return audience
 
 
-def copies_check(client, originals, sent: dict, agreed: dict, text: str):
-    """A function for the publish task to call right before each apply that
-    makes new copies. It reads who can open the `originals` again and raises
-    `text` when a copy would open to more people than its original does now,
-    unless the user agreed to that for the original as it still is.
+def layers_changed_text() -> str:
+    return tr(
+        "The layers changed after Analyze, so nothing was published. "
+        "Run Analyze again."
+    )
+
+
+def apply_check(client, originals, sent, agreed, skipped, datasets):
+    """Check the refreshed entries against the dry run before applying them.
+
+    Recheck who can open the originals and refuse a copy that opens to more
+    people unless the user agreed to that for the original as it still is.
 
     `sent` holds what each copy is shared as, and `agreed` the originals' states
     the user was shown, both by item. An original that can't be read raises too,
     except one that GeoLens didn't show before either. The check ends without
-    an answer once `canceled` says so; the caller stops the publish then.
+    an answer once `canceled` says so. The caller stops the publish then.
     """
 
+    text = copies_changed_text(originals=True)
+    changed = layers_changed_text()
+
     def check(canceled):
+        if compare.changed_skips(skipped, datasets):
+            raise GeoLensError(changed)
         for original in originals:
             if canceled():
                 return
@@ -836,6 +848,8 @@ class PublishDialog(QDialog):
         self._analyze_edits = 0
         self._analyzed_layout: tuple = ()
         self._analyzed_details: tuple = ()
+        self._analyzed_fields: dict[str, dict] = {}
+        self._check_wider: set[str] = set()
         # The keys the project linked to GeoLens when Analyze built its draft.
         self._analyzed_keys: tuple | None = None
         self._analyzed_selection: tuple | None = None
@@ -1421,6 +1435,7 @@ class PublishDialog(QDialog):
         self._loaded_states = {}
         self._loaded_id = None
         self._kept_copies = set()
+        self._check_wider.clear()
         self.analyzed = False
         saved = self._saved()
         if saved is not None:
@@ -1592,6 +1607,7 @@ class PublishDialog(QDialog):
 
     def _sharing_changed(self, *_):
         self._kept_copies.clear()
+        self._check_wider.clear()
         rank = LEVEL_RANK.get(self.sharing().level, 0)
         if self._analyzed_hidden_fields and rank and not self._analyzed_level_rank():
             # Analyze has to warn that others could now read hidden fields.
@@ -2033,6 +2049,7 @@ class PublishDialog(QDialog):
         if publish is None:
             self._analyzed_keys = self._linked_keys(saved)
             self._analyzed_level = self.sharing().level
+            self._analyzed_fields.clear()
         fresh = self._fresh_keys.setdefault(saved.url, {})
         unlinked = {
             layer.id()
@@ -2051,31 +2068,30 @@ class PublishDialog(QDialog):
         self._key_owners = {key: item for item, key in keys.items()}
         shown = self.sharing()
         group_names = self._group_names()
+        # A dry run can contradict the note for all items (None), the map ("")
+        # or a particular dataset key when an earlier publish finished unseen.
+        new_item_notes = {}
         if self.as_new_box.isChecked():
-            rows.append(
-                analyze.Message(
-                    "A035",
-                    analyze.WARNING,
-                    tr(
-                        "This publishes new items. The ones published before "
-                        "stay in GeoLens."
-                    ),
-                )
+            new_item_notes[None] = analyze.Message(
+                "A035",
+                analyze.WARNING,
+                tr(
+                    "This publishes new items. The ones published before "
+                    "stay in GeoLens."
+                ),
             )
         elif (
             self.mode == "map"
             and identity.map_entry(self.project, saved.url).get("map_id")
             and not self._linked_map(saved)
         ):
-            rows.append(
-                analyze.Message(
-                    "A035",
-                    analyze.WARNING,
-                    tr(
-                        "This publish makes a new map. The map published before "
-                        "stays in GeoLens."
-                    ),
-                )
+            new_item_notes[""] = analyze.Message(
+                "A035",
+                analyze.WARNING,
+                tr(
+                    "This publish makes a new map. The map published before "
+                    "stays in GeoLens."
+                ),
             )
         choices = []
         gone: dict[str, str] = {}
@@ -2103,17 +2119,15 @@ class PublishDialog(QDialog):
                 and identity.layer_entry(layer, saved.url).get("dataset_id")
                 and not self.as_new_box.isChecked()
             ):
-                rows.append(
-                    analyze.Message(
-                        "A035",
-                        analyze.WARNING,
-                        tr(
-                            "This layer is published as a new dataset. The "
-                            "dataset published before stays in GeoLens."
-                        ),
-                        layer=layer.name(),
-                        layer_id=layer.id(),
-                    )
+                new_item_notes[keys[layer.id()]] = analyze.Message(
+                    "A035",
+                    analyze.WARNING,
+                    tr(
+                        "This layer is published as a new dataset. The "
+                        "dataset published before stays in GeoLens."
+                    ),
+                    layer=layer.name(),
+                    layer_id=layer.id(),
                 )
             choices.append(
                 LayerChoice(
@@ -2255,7 +2269,9 @@ class PublishDialog(QDialog):
         agreed = publish["agreed"] if publish else {}
         copies_sent = {}
         for item, original in originals.items():
-            if item in agreed:
+            if item in agreed or (
+                publish is None and keys.get(item) in self._check_wider
+            ):
                 copies_sent[item] = shown
             elif original.made and original.seen:
                 # Sent without sharing, a copy that is there keeps what it has.
@@ -2371,18 +2387,17 @@ class PublishDialog(QDialog):
                 and (state is None or state[0] != "public")
             ):
                 hidden_public += 1
-            typed = self._details_for(choice.layer, saved)
+            fields = self._dataset_fields(choice.layer, saved)
+            if publish is None:
+                self._analyzed_fields[choice.layer.id()] = fields
             entry = dataset_entry(
                 choice,
                 item,
                 "",
                 project=self.project,
                 intent=update_intent if choice.published else intent,
-                tags=[t.strip() for t in typed["tags"].split(",") if t.strip()],
-                collection=typed["collection"],
                 sharing=entry_sharing,
-                title=typed["name"],
-                description=typed["description"],
+                **fields,
             )
             datasets.append(entry)
             uploads.append((entry, item.path))
@@ -2512,9 +2527,11 @@ class PublishDialog(QDialog):
         )
         if publish is None:
             self._analyzed_selection = selection
+            self._check_wider.clear()
         elif self._stale(
             saved,
             selection=selection,
+            datasets=datasets,
             rows=rows,
             publish=publish,
         ):
@@ -2532,6 +2549,7 @@ class PublishDialog(QDialog):
             result_draft.manifest.get("maps") or result_draft.manifest.get("datasets")
         ):
             self._remove_export()
+            rows.extend(new_item_notes.values())
             self._finish(rows, choices, map_key, {}, sizes)
             return
         if publish is not None:
@@ -2552,13 +2570,14 @@ class PublishDialog(QDialog):
                 analyzed_rows,
             )
             confirm = None
-            if originals:
-                confirm = copies_check(
+            if originals or publish["skipped"]:
+                confirm = apply_check(
                     self.connection.client,
                     list(originals.values()),
                     copies_sent,
                     agreed,
-                    copies_changed_text(originals=True),
+                    publish["skipped"],
+                    datasets,
                 )
             self._send_publish(
                 saved,
@@ -2619,6 +2638,21 @@ class PublishDialog(QDialog):
             self._dry_names = dict(result_draft.names)
             if task.response is not None:
                 response = task.response
+                if compare.updated_map_id(response, map_key):
+                    new_item_notes.pop(None, None)
+                    new_item_notes.pop("", None)
+                for key in compare.updated_keys(response):
+                    if layer_ids.get(key) not in unlinked:
+                        continue
+                    new_item_notes.pop(None, None)
+                    new_item_notes[key] = analyze.Message(
+                        "A035",
+                        analyze.WARNING,
+                        change_text(compare.REPLACED),
+                        layer=result_draft.names.get(key, key),
+                        layer_id=layer_ids[key],
+                    )
+                rows.extend(new_item_notes.values())
                 self._finish(
                     rows
                     + analyze.explain_gone(
@@ -2638,6 +2672,7 @@ class PublishDialog(QDialog):
                     sizes,
                 )
             elif task.error is not None:
+                rows.extend(new_item_notes.values())
                 self._finish(
                     rows + [analyze.error_message(task.error)],
                     choices,
@@ -2681,7 +2716,8 @@ class PublishDialog(QDialog):
                 )
                 self._put_up_as_new(saved)
                 self._show_as_new()
-        self._start({"agreed": {}, "shown": None})
+        skipped = compare.skipped_datasets(self.last_manifest, self._dry_run)
+        self._start({"agreed": {}, "shown": None, "skipped": skipped})
 
     def _forget_as_new(self):
         """Take back the overwrite warning's Publish as new when the publish is
@@ -2819,21 +2855,34 @@ class PublishDialog(QDialog):
             )
         return hidden + items
 
-    def _stale(self, saved, *, selection=None, rows=(), publish=None) -> bool:
+    def _stale(
+        self, saved, *, selection=None, datasets=(), rows=(), publish=None
+    ) -> bool:
         """Whether what Analyze compared no longer describes the publish, so
         Analyze must run again; says why in Messages. `publish` holds what the
         user agreed to about copies."""
         shown = self.sharing()
+        changed = (
+            compare.changed_skips(publish["skipped"], datasets) if publish else set()
+        )
+        if changed:
+            # Analyze the wider choice next time. Publish still asks for consent.
+            self._check_wider = {
+                key for key in changed if self._key_owners[key] in publish["agreed"]
+            }
         if (
-            self._layer_edits != self._analyze_edits
+            changed
+            or self._layer_edits != self._analyze_edits
             or self._map_layout() != self._analyzed_layout
             or self._layer_details() != self._analyzed_details
+            or any(
+                self._dataset_fields(layer, saved) != self._analyzed_fields[layer.id()]
+                for layer in self._included()
+                if layer.id() in self._analyzed_fields
+            )
             or (selection is not None and selection != self._analyzed_selection)
         ):
-            text = tr(
-                "The layers changed after Analyze, so nothing was published. "
-                "Run Analyze again."
-            )
+            text = layers_changed_text()
         elif self._linked_keys(saved) != self._analyzed_keys:
             text = tr(
                 "Another publish linked these layers or this map to GeoLens after "
@@ -2868,7 +2917,6 @@ class PublishDialog(QDialog):
             manifest=self.last_manifest,
             response=self._dry_run,
             names=self._dry_names or self._choice_names,
-            # GeoLens replaces no map where the linked one was deleted.
             map_entry=(
                 self._linked_map(saved)
                 if self.mode == "map" and self._map_state is not None
@@ -3150,6 +3198,16 @@ class PublishDialog(QDialog):
                 sent = {"name": name} if name else None
             found.update(collection=sent, collection_name=name)
         return found
+
+    def _dataset_fields(self, layer, saved) -> dict:
+        """General fields that can turn an unchanged upload into a replacement."""
+        typed = self._details_for(layer, saved)
+        return {
+            "title": typed["name"],
+            "description": typed["description"],
+            "tags": [t.strip() for t in typed["tags"].split(",") if t.strip()],
+            "collection": typed["collection"],
+        }
 
     def _details(self) -> tuple[dict, dict]:
         """What the dialog holds now, to remember: for the project, {} when it

@@ -48,7 +48,13 @@ from test_publish_dialog import (  # noqa: E402
     settle,
     tab_titles,
 )
-from test_publish_task import PublishServer, applies, publish, wait_for  # noqa: E402
+from test_publish_task import (  # noqa: E402
+    EDITED,
+    PublishServer,
+    applies,
+    publish,
+    wait_for,
+)
 
 from geolens_qgis.connections import (  # noqa: E402
     SavedConnection,
@@ -1061,6 +1067,19 @@ def as_new_dialog(
         dataset_action="update",
         prior={"id": MAP_ID, "visibility": map_level or level, "groups": []},
     )
+    known = {f"{name}-key" for name in names}
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        for result in response["results"]:
+            key = result["dataset_key"]
+            if key not in known:
+                result["action"] = "create"
+            if not manifest["dry_run"]:
+                known.add(key)
+        return response
+
+    server.response = answer
     for layer in layers:
         published(layer, f"{layer.name()}-key")
         server.details[f"id-{layer.name()}-key"] = {
@@ -2456,6 +2475,136 @@ def test_a_pending_layer_copy_points_to_jobs_before_retrying(
     assert top.child(0).text(1) == "queued"
 
 
+@pytest.mark.parametrize(
+    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
+)
+def test_a_copy_finished_after_cancellation_warns_before_overwrite(
+    make_dialog, monkeypatch, choice
+):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",), mode="layer")
+    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+    choose_level(dialog, "private")
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    stop_publish(dialog, server, 1, monkeypatch)
+    (sent,) = applies(server)[0]["datasets"]
+    key = sent["key"]
+    assert key != "parks-key" and sent["visibility"] == "private"
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
+
+    # GeoLens finished writing the copy after QGIS stopped waiting.
+    server.live[key] = "ds-job-2"
+    assert parks.startEditing()
+    change_value(parks)
+    assert parks.commitChanges()
+    run_analyze(dialog)
+    assert "A053" not in codes(dialog)
+    notes = [(m.layer, m.message) for m in dialog.messages if m.code == "A035"]
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or choice
+    publish(dialog)
+    assert [info.datasets for info in asked] == [["parks"]]
+    assert notes == [("parks", "Data replaced or sharing updated")]
+    if choice == publish_module.CANCEL:
+        assert len(applies(server)) == 1
+        assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
+        assert identity.new_items(QgsProject.instance(), SERVER)[parks.id()] == key
+        return
+    (again,) = applies(server)[1]["datasets"]
+    assert again["visibility"] == "private"
+    if choice == publish_module.CONTINUE:
+        assert again["key"] == key
+    else:
+        assert again["key"] not in {"parks-key", key}
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == again["key"]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize(
+    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
+)
+def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
+    make_dialog, mixed, choice
+):
+    roads = point_layer("roads")
+    roads.setCustomProperty("geolens/dataset_id", "roads-id")
+    roads.setCustomProperty("geolens/server", SERVER)
+    dialog, server, _ = catalog_dialog(make_dialog, ())
+    server.prior.update(name="Original", visibility="private", groups=[])
+    copy_id = "3c6227ea-b31d-48db-97f3-d5c12525b384"
+    fresh_id = "7f0b3607-95b1-41f9-9f64-83c487b2b369"
+    maps = {"map-key": MAP_ID}
+
+    def answer(manifest):
+        original = server.prior
+        response = server.answer(manifest)
+        server.prior = original
+        (result,) = response["maps"]
+        if result["action"] == "error":
+            return response
+        key = result["map_key"]
+        result["action"] = "update" if key in maps else "create"
+        result["map_id"] = maps.get(key)
+        if not manifest["dry_run"]:
+            if len(maps) == 1:
+                maps[key] = copy_id
+                raise URLError("connection reset")
+            result["map_id"] = maps.setdefault(key, fresh_id)
+        return response
+
+    server.response = answer
+    choose_level(dialog, "private")
+    dialog.as_new_box.setChecked(True)
+    dialog.name_edit.setText("Copy")
+    dialog.summary_edit.setPlainText("First version")
+    dialog.overwrite_prompt = lambda info: pytest.fail("The copy is new")
+    run_analyze(dialog)
+    publish(dialog)
+    (first,) = applies(server)
+    assert not first.get("datasets")
+    (created,) = first["maps"]
+    assert created["visibility"] == "private"
+    assert created["description"] == "First version"
+    key = created["key"]
+    project = QgsProject.instance()
+    assert maps[key] == copy_id and key != "map-key"
+    assert identity.map_entry(project, SERVER)["map_id"] == MAP_ID
+    assert identity.new_items(project, SERVER)[""] == key
+    dialog.done(0)
+
+    if mixed:
+        published(point_layer("parks"), "parks-key")
+        server.live["parks-key"] = "id-parks-key"
+        server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+    again, _ = make_dialog(server)
+    choose_level(again, "private")
+    again.name_edit.setText("Copy")
+    again.summary_edit.setPlainText("Edited description")
+    run_analyze(again)
+    notes = [m.message for m in again.messages if m.code == "A035"]
+    asked = []
+    again.overwrite_prompt = lambda info: asked.append(info) or choice
+    publish(again)
+    assert [info.map_name for info in asked] == [copy_id]
+    assert not asked[0].created_map
+    assert "Original" not in summary_of(asked) and copy_id in summary_of(asked)
+    assert asked[0].datasets == (["parks"] if mixed else [])
+    assert not any("new items" in text or "new map" in text for text in notes)
+    if choice == publish_module.CANCEL:
+        assert applies(server) == [first]
+        assert identity.map_entry(project, SERVER)["map_id"] == MAP_ID
+        assert identity.new_items(project, SERVER)[""] == key
+        return
+    (sent,) = applies(server)[-1]["maps"]
+    assert sent["description"] == "Edited description"
+    assert sent["visibility"] == "private"
+    if choice == publish_module.CONTINUE:
+        assert sent["key"] == key
+    else:
+        assert sent["key"] not in {"map-key", key}
+    assert identity.map_entry(project, SERVER)["map_id"] == maps[sent["key"]]
+
+
 def go_on(dialog, level, answer):
     """Publish again at `level` and return what the dialog asked about copies."""
     asked = []
@@ -2785,6 +2934,173 @@ def test_share_as_web_layer_uses_the_name_typed(make_dialog):
     parks.setName("Libraries and museums")
     run_analyze(shared)
     assert server.manifests[-1]["datasets"][0]["title"] == "Libraries and museums"
+
+
+@pytest.mark.parametrize(
+    "resumed, change",
+    [
+        (resumed, change)
+        for resumed in (False, True)
+        for change in ("name", "visibility", "groups", "intent", "source")
+    ]
+    + [(True, "widen")],
+)
+def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
+    make_dialog, monkeypatch, resumed, change
+):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",), mode="layer")
+    level = "internal" if change == "visibility" else "private"
+    server.details["id-parks-key"] = {"visibility": level, "groups": []}
+    choose_level(dialog, level)
+    if change == "groups":
+        server.details["id-parks-key"] = {
+            "visibility": "restricted",
+            "groups": [{"id": GROUP}],
+        }
+        dialog.groups_list.item(0).setCheckState(Qt.CheckState.Checked)
+    if change == "intent":
+        server.document["server"]["version"] = "1.36.0"
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.as_new_box.setChecked(resumed)
+    run_analyze(dialog)
+    if resumed:
+        stop_publish(dialog, server, 1, monkeypatch)
+    else:
+        publish(dialog)
+    (published_entry,) = applies(server)[0]["datasets"]
+    key = published_entry["key"]
+    if resumed:
+        server.live[key] = "ds-job-2"
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
+
+    # An edit in GeoLens is at risk only when the entry changes.
+    def answer(manifest):
+        response = server.answer(manifest)
+        (entry,) = manifest["datasets"]
+        (result,) = response["results"]
+        if without_upload(entry) == without_upload(published_entry) and entry.get(
+            "publication"
+        ) == published_entry.get("publication"):
+            result["action"] = "skip"
+        elif manifest["dry_run"]:
+            result["messages"] = [
+                {"code": "A053", "severity": "warning", "message": EDITED}
+            ]
+        return response
+
+    server.response = answer
+    run_analyze(dialog)
+    assert dialog.content_tree.topLevelItem(0).text(3) == "unchanged"
+    assert dialog.publish_allowed() and "A053" not in codes(dialog)
+    wider = []
+    dialog.wider_prompt = lambda copies: wider.append(copies) or publish_module.WIDEN
+    if change == "name":
+        dialog.name_edit.setText("Town parks")
+    elif change == "visibility":
+        choose_level(dialog, "private")
+    elif change == "groups":
+        dialog.groups_list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    elif change == "widen":
+        choose_level(dialog, "internal")
+    elif change == "source":
+        # A provider write need not emit the layer's editing signals.
+        fid = next(parks.getFeatures()).id()
+        assert parks.dataProvider().changeAttributeValues({fid: {0: "renamed"}})
+    else:
+        server.document["flags"]["require_metadata_for_publish"] = True
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    dialog.publish()
+    settle(dialog)
+    assert len(applies(server)) == 1
+    if change == "name":
+        assert not asked
+    assert not dialog.publish_allowed()
+    assert "Run Analyze again." in dialog.messages[0].message
+
+    run_analyze(dialog)
+    assert "A053" in codes(dialog)
+    asked.clear()
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
+    publish(dialog)
+    assert len(applies(server)) == 1
+    (warning,) = asked
+    assert warning.datasets == ["parks"] and warning.edited == [EDITED]
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    publish(dialog)
+    (sent,) = applies(server)[1]["datasets"]
+    assert sent["key"] == key
+    if change == "name":
+        assert sent["title"] == "Town parks"
+    elif change == "visibility":
+        assert sent["visibility"] == "private"
+    elif change == "groups":
+        assert sent["groups"] == []
+    elif change == "widen":
+        assert len(wider) == 2
+        assert sent["visibility"] == "internal"
+    elif change == "source":
+        assert (
+            sent["sources"][0]["checksum"] != published_entry["sources"][0]["checksum"]
+        )
+    else:
+        assert sent["publication"]["intent"] == "draft"
+
+
+def test_a_sharing_refresh_cannot_turn_a_skip_into_an_update(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",), mode="layer")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        if manifest["dry_run"]:
+            response["results"][0]["action"] = "skip"
+        return response
+
+    server.response = answer
+    run_analyze(dialog)
+    assert "visibility" not in server.manifests[-1]["datasets"][0]
+
+    def widen():
+        server.details["id-parks-key"] = {"visibility": "public", "groups": []}
+
+    server.on_upload = widen
+    publish(dialog)
+    assert not applies(server)
+    assert server.cancelled == server.uploads and len(server.uploads) == 2
+    assert "Run Analyze again." in dialog.messages[0].message
+
+
+@pytest.mark.parametrize(
+    "mode, field",
+    [("layer", "description"), ("map", "tags"), ("map", "collection")],
+)
+def test_changed_dataset_details_need_a_new_analyze(make_dialog, mode, field):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",), mode=mode)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    dialog._show_field(field, TYPED[field])
+    dialog.publish()
+    settle(dialog)
+    assert not applies(server)
+    assert "Run Analyze again." in dialog.messages[0].message
+    run_analyze(dialog)
+    publish(dialog)
+    assert applies(server)
+
+
+def test_editing_only_the_new_maps_name_and_description_keeps_analyze(make_dialog):
+    point_layer("parks")
+    dialog, server = make_dialog(CatalogServer({}))
+    choose_level(dialog, "private")
+    run_analyze(dialog)
+    dialog.name_edit.setText("Town")
+    dialog.summary_edit.setPlainText("Revised")
+    publish(dialog)
+    first = applies(server)[0]
+    assert first["maps"][0]["name"] == "Town"
+    assert first["maps"][0]["description"] == "Revised"
+    assert first["datasets"][0]["title"] == "parks"
 
 
 def test_the_layers_own_title_is_the_name_offered(make_dialog):

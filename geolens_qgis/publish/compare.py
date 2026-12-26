@@ -67,6 +67,57 @@ class Overwrite:
     changes: list[tuple[str, str]] = field(default_factory=list)
 
 
+def _dataset_inputs(entry: dict) -> dict:
+    # Analyze and Publish stage separate uploads. GeoLens compares their checksums.
+    sources = [{**s, "uri": s["checksum"]} for s in entry["sources"]]
+    return {**entry, "sources": sources}
+
+
+def skipped_datasets(manifest, response) -> dict[str, dict]:
+    """The dataset entries GeoLens would leave unchanged in the dry run."""
+    skipped = {
+        r.get("dataset_key")
+        for r in (response or {}).get("results") or ()
+        if isinstance(r, dict) and r.get("action") == "skip"
+    }
+    return {
+        entry["key"]: _dataset_inputs(entry)
+        for entry in (manifest or {}).get("datasets") or ()
+        if entry["key"] in skipped
+    }
+
+
+def changed_skips(skipped, datasets) -> set[str]:
+    """Skips that could now replace data. Publish as new uses different keys."""
+    return {
+        d["key"]
+        for d in datasets
+        if d["key"] in skipped and _dataset_inputs(d) != skipped[d["key"]]
+    }
+
+
+def updated_keys(response: dict[str, Any]) -> list[str]:
+    """Datasets the dry run would update, including copies finished after a cancel."""
+    return [
+        str(r["dataset_key"])
+        for r in response.get("results") or ()
+        if isinstance(r, dict) and r.get("action") == "update" and r.get("dataset_key")
+    ]
+
+
+def updated_map_id(response: dict[str, Any], key: str | None) -> str:
+    """The map GeoLens would update under this manifest key, if any."""
+    for result in response.get("maps") or ():
+        if (
+            isinstance(result, dict)
+            and key
+            and result.get("map_key") == key
+            and result.get("action") == "update"
+        ):
+            return str(result.get("map_id") or "")
+    return ""
+
+
 def overwrite(
     *,
     manifest: dict[str, Any] | None,
@@ -79,10 +130,9 @@ def overwrite(
 ) -> Overwrite | None:
     """What publishing `manifest` replaces, or None when it replaces nothing.
 
-    `response` is the dry run of `manifest`; `map_entry` is what the project
-    last published to the server, {} for a map GeoLens creates; `map_name` is
-    the map's name there; `published_keys` are the dataset keys the
-    project already published there.
+    `response` is the dry run of `manifest`. `map_entry` records the linked map
+    or is empty for an unlinked map. `map_name` is the linked map's name on the
+    server. `published_keys` are the dataset keys the project published there.
     """
     response = response or {}
     results = [r for r in response.get("results") or () if isinstance(r, dict)]
@@ -95,23 +145,25 @@ def overwrite(
         and m.get("severity") != "info"
     ]
     maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
+    sent = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
+    map_id = updated_map_id(response, sent[0].get("key")) if sent else ""
+    if map_id and map_id != map_entry.get("map_id"):
+        # A lost reply leaves the original linked, so its name cannot identify the copy.
+        map_entry = {"map_id": map_id}
+        map_name = map_id
     replaces_map = bool(map_entry.get("map_id")) and bool(map_layers(manifest))
-    if not (replaces_map or published_keys or edited):
+    updated = updated_keys(response)
+    if not (replaces_map or published_keys or updated or edited):
         return None
     found = Overwrite(edited=edited, styling=styling if replaces_map else "")
-    sent = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
     if sent and not replaces_map:
         found.created_map = str(sent[0].get("name") or "")
     if replaces_map:
         name = str(sent[0].get("name") or "")
         found.map_name = map_name or str(map_entry.get("name") or "") or name
         found.new_name = name if name != found.map_name else ""
-    updated = {
-        str(r.get("dataset_key")) for r in results if r.get("action") == "update"
-    }
-    found.datasets = [
-        names.get(key, key) for key in published_keys if key in updated or not results
-    ]
+    keys = updated if results else published_keys
+    found.datasets = [names.get(key, key) for key in keys]
     found.changes = changes(manifest, results, maps, names, map_entry)
     return found
 
