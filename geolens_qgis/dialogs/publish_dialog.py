@@ -1827,6 +1827,8 @@ class PublishDialog(QDialog):
             return
         self._show_layer_names()
         if publish is None:
+            # An Analyze that is cancelled takes nothing back.
+            self._before_as_new = None
             self.analyzed = False
             self._analyze_edits = self._layer_edits
             self._analyzed_layout = self._map_layout()

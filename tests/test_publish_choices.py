@@ -2321,6 +2321,25 @@ def test_an_unfinished_publish_as_new_goes_on_with_the_same_new_items(
     assert server.manifests[-1]["maps"][0]["key"] == done
 
 
+def test_cancelling_analyze_keeps_publish_as_new(make_dialog):
+    dialog, server, (parks,) = as_new_dialog(make_dialog, ("private", []), "internal")
+    run_analyze(dialog)
+    dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+
+    def change(copies):
+        add_feature(parks)
+        return publish_module.KEEP
+
+    dialog.wider_prompt = change
+    publish(dialog)
+    assert not applies(server) and dialog.as_new_box.isChecked()
+    dialog.analyze()
+    dialog.cancel_running()
+    settle(dialog)
+    assert "Analyze was cancelled" in dialog.status.text()
+    assert dialog.as_new_box.isChecked()
+
+
 def test_unfinished_new_items_are_saved_with_the_project(make_dialog, tmp_path):
     project = QgsProject.instance()
     items = {"": "qgis-map-1", "layer": "qgis-1"}
