@@ -281,6 +281,7 @@ class GeoLensDock(QDockWidget):
         self._copy_dirs: list[tempfile.TemporaryDirectory] = []
         self._edit_copies: list[str] = []
         self._moved_files: dict[tuple[str, str], str] = {}
+        self._temporary_copies: set[tuple[str, str]] = set()
         self._moving = None
         self.refresh_timers: dict[str, QTimer] = {}
         self.editing_enabled = False
@@ -1745,6 +1746,8 @@ class GeoLensDock(QDockWidget):
                         target = self._moved_files[layer.id(), key]
                         self._move_layer(layer, target)
                         key = _path_key(target)
+                    if (layer.id(), key) in self._temporary_copies:
+                        self._mark_temporary_copy(layer)
                 layer.dataSourceChanged.connect(self._source_changed)
                 layer.readOnlyChanged.connect(self._check_lock)
                 layer.beforeCommitChanges.connect(self._hold_copies)
@@ -1870,18 +1873,17 @@ class GeoLensDock(QDockWidget):
                 duration=0,
             )
             return
-        self._feature_files[_path_key(target)] = owner.id()
+        target_key = _path_key(target)
+        self._feature_files[target_key] = owner.id()
         self._feature_files[path] = layer.id()
         self._held.discard(layer.id())
         self.baselines.pop(layer.id(), None)
-        layer.setCustomProperty("geolens/temporary_copy", True)
-        layer.removeCustomProperty("geolens/dataset_id")
-        name = tr("{layer} (temporary copy, export before closing)").format(
-            layer=layer.name()
-        )
-        layer.setName(name)
+        self._temporary_copies.add((layer.id(), path))
+        self._mark_temporary_copy(layer)
         for peer in moving:
             self._moved_files[peer.id(), path] = target
+            if (peer.id(), path) in self._temporary_copies:
+                self._temporary_copies.add((peer.id(), target_key))
             self._move_layer(peer, target)
         self._message(
             tr(
@@ -1889,10 +1891,20 @@ class GeoLensDock(QDockWidget):
                 "show the wrong values until you save. Save your edits before "
                 "making more changes. Export this copy before closing QGIS or "
                 "unloading GeoLens. You cannot synchronize or publish it."
-            ).format(layer=name),
+            ).format(layer=layer.name()),
             Qgis.MessageLevel.Warning,
             duration=0,
         )
+
+    @staticmethod
+    def _mark_temporary_copy(layer):
+        layer.removeCustomProperty("geolens/dataset_id")
+        if layer.customProperty("geolens/temporary_copy") is not True:
+            layer.setCustomProperty("geolens/temporary_copy", True)
+            name = tr("{layer} (temporary copy, export before closing)").format(
+                layer=layer.name()
+            )
+            layer.setName(name)
 
     def _move_layer(self, layer, target):
         self._moving = layer
@@ -1996,6 +2008,7 @@ class GeoLensDock(QDockWidget):
                 folder.cleanup()
         self._copy_dirs.clear()
         self._moved_files.clear()
+        self._temporary_copies.clear()
         if self._edit_copies:
             from osgeo import gdal
 

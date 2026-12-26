@@ -492,9 +492,18 @@ def test_an_editing_duplicate_keeps_its_own_edits_without_reverting_saves(
     assert gdal.VSIStatL(target) is None
 
 
-def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(loaded):
-    _, layer = loaded(_Server())
-    copy = QgsProject.instance().addMapLayer(layer.clone())
+def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(
+    loaded, tmp_path
+):
+    from geolens_qgis.publish.export import plan_export
+
+    dock, layer = loaded(server := _Server())
+    project = QgsProject.instance()
+    copy = project.addMapLayer(layer.clone())
+    original, duplicate = layer.id(), copy.id()
+    before = str(tmp_path / "before.qgz")
+    after = str(tmp_path / "after.qgz")
+    assert project.write(before)
     copy.blockSignals(True)
     assert copy.setReadOnly(False)
     assert copy.startEditing()
@@ -505,6 +514,27 @@ def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(loaded)
     assert copy.commitChanges()
     assert _in_file(layer)[1][1]["name"] == "B"
     assert geolens_dock._saved_features(copy)[0][2][1]["name"] == "D"
+    assert project.write(after)
+    for path in (after, before):
+        project.clear()
+        assert project.read(path)
+        layer, copy = project.mapLayer(original), project.mapLayer(duplicate)
+        assert layer.getFeature(_fid(layer, 1))["name"] == "B"
+        assert layer.getFeature(_fid(layer, 2))["name"] == "C"
+        assert copy.getFeature(_fid(copy, 1))["name"] == "A"
+        assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+        assert layer.customProperty("geolens/dataset_id") == "roads"
+        assert copy.customProperty("geolens/temporary_copy") is True
+        assert not copy.customProperty("geolens/dataset_id")
+        assert copy.name().count("temporary copy") == 1
+        for target in ("https://gis.example.org", "https://other.example.org"):
+            plan = plan_export([copy], target)
+            assert not plan.references and not plan.to_export
+            assert [issue.code for issue in plan.issues] == ["A030"]
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [w[3] for w in server.writes] == [{"properties": {"name": "B"}}]
 
 
 @pytest.mark.parametrize("copy_first", [False, True])
