@@ -835,8 +835,9 @@ def test_case_variants_share_the_lock_only_if_they_name_the_same_file(loaded):
             other.unlink()
 
 
+@pytest.mark.parametrize("reopen", [False, True])
 def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(
-    loaded, monkeypatch
+    loaded, monkeypatch, tmp_path, reopen
 ):
     third = {
         "type": "Feature",
@@ -871,6 +872,25 @@ def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(
         )
     ]
     assert not dock.has_unsynced_edits(layer)
+    if reopen:
+        project = QgsProject.instance()
+        ids = layer.id(), copy.id()
+        path = str(tmp_path / "roads.qgz")
+        assert project.write(path)
+        project.clear()
+        assert project.read(path)
+        layer, copy = map(project.mapLayer, ids)
+        dock.iface.setActiveLayer(layer)
+        assert not dock.has_unsynced_edits(layer)
+    server.writes.clear()
+    assert layer.startEditing()
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [body for *_, body in server.writes] == [{"properties": {"name": "B"}}]
+    assert not dock.has_unsynced_edits(layer)
     server.writes.clear()
     assert layer.startEditing()
     assert layer.deleteAttribute(layer.fields().indexOf("name"))
@@ -886,6 +906,97 @@ def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(
         dock.sync_active_layer()
         settle(dock)
     assert not [w for w in server.writes if w[0] == "DELETE" or "geometry" in w[3]]
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("patch", [False, True])
+def test_creates_omit_empty_local_fields_but_keep_known_nulls(loaded, patch):
+    dock, layer = loaded(server := _Server())
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    if patch:
+        assert layer.changeAttributeValue(
+            _fid(layer, 2), layer.fields().indexOf("score"), 12.0
+        )
+    _add(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == (
+        ["PATCH", "POST"] if patch else ["POST"]
+    )
+    properties = server.writes[-1][3]["properties"]
+    assert "extra" not in properties
+    assert properties["score"] is None and properties["name"] == "new"
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.startEditing()
+    _rename(layer, 99, "changed")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes[-1][0:2] == ("PATCH", "/api/datasets/roads/features/99")
+    assert server.writes[-1][3] == {"properties": {"name": "changed"}}
+    assert not dock.has_unsynced_edits(layer)
+
+
+def test_create_with_a_populated_local_field_can_be_corrected_and_retried(loaded):
+    dock, layer = loaded(server := _Server())
+    server.answers["POST"] = (422, {"detail": "Unknown field: extra."})
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    _add(layer)
+    index = layer.fields().indexOf("extra")
+    fid = next(f.id() for f in layer.getFeatures() if f["name"] == "new")
+    assert layer.changeAttributeValue(fid, index, "keep me")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes[-1][3]["properties"]["extra"] == "keep me"
+    assert "Synchronized 0/1; 1 failed." in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
+    assert layer.startEditing()
+    row = next(f for f in layer.getFeatures() if f["name"] == "new")
+    assert row["extra"] == "keep me"
+    assert layer.changeAttributeValue(row.id(), layer.fields().indexOf("extra"), None)
+    del server.answers["POST"]
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST", "POST"]
+    assert "extra" not in server.writes[-1][3]["properties"]
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize(
+    "fail", [None, "addAttribute", "changeAttributeValue", "commitChanges"]
+)
+def test_first_create_on_an_empty_layer_is_never_repeated(loaded, monkeypatch, fail):
+    monkeypatch.setitem(globals(), "FEATURES", [])
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    assert layer.addAttribute(QgsField("name", QMetaType.Type.QString))
+    assert layer.addAttribute(QgsField("extra", QMetaType.Type.QString))
+    # OGR loads an empty collection as a table.
+    feature = QgsFeature(layer.fields())
+    feature.setAttribute("name", "new")
+    assert layer.addFeature(feature)
+    assert layer.commitChanges()
+    if fail:
+        monkeypatch.setattr(layer, fail, lambda *args: False)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    if fail:
+        assert "could not be stored locally" in _shown(dock)
+        assert dock.has_unsynced_edits(layer)
+        return
+    assert server.writes[0][3]["properties"] == {"name": "new"}
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.startEditing()
+    _rename(layer, 99, "changed")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes[-1][0:2] == ("PATCH", "/api/datasets/roads/features/99")
 
 
 def test_clearing_an_existing_value_sends_null(loaded):

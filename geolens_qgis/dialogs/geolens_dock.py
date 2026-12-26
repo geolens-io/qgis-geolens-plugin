@@ -25,6 +25,7 @@ from qgis.PyQt.QtCore import (
     QDateTime,
     QEvent,
     QLocale,
+    QMetaType,
     QPoint,
     QRectF,
     Qt,
@@ -66,6 +67,7 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDataSourceUri,
+    QgsField,
     QgsJsonExporter,
     QgsMessageLog,
     QgsProject,
@@ -1519,7 +1521,7 @@ class GeoLensDock(QDockWidget):
         for gid, feature in current.items():
             changes = _changes(baseline.get(gid), feature)
             if changes:
-                updates.append((gid, changes, feature))
+                updates.append((gid, changes))
         deletes = sorted(set(baseline) - set(current))
         saved = _saved_features(layer)
         if saved is None:
@@ -1542,11 +1544,18 @@ class GeoLensDock(QDockWidget):
             )
             return
         total = len(creates) + len(updates) + len(deletes)
+        known = set().union(*(feature["properties"] for feature in baseline.values()))
+        # Compare the full file first. A new field can be empty on just
+        # some rows, while null on a server field overrides its default.
+        for _, feature in creates:
+            feature["properties"] = {
+                key: value
+                for key, value in feature["properties"].items()
+                if value is not None or key in known
+            }
         # The feature API can't drop a column, and sending nulls would wipe
         # the column on every feature, so a removed field is only reported.
-        removed = set().union(
-            *(feature["properties"] for feature in baseline.values())
-        ) - set(layer.fields().names())
+        removed = known - set(layer.fields().names())
         unsynced = (
             tr(
                 "Removed fields aren't synchronized, and GeoLens keeps their "
@@ -1619,8 +1628,13 @@ class GeoLensDock(QDockWidget):
             self._stop_replaced_sync(layer_id, editing, outcome.created_one)
             return
         baseline = self.baselines.get(layer_id, {})
-        for gid, feature in outcome.written:
-            baseline[gid] = feature
+        # Only the PATCH was accepted. The local export may include empty
+        # fields never sent, or omit fields still present on the server.
+        for gid, changes in outcome.written:
+            feature = baseline.setdefault(gid, {"type": "Feature", "properties": {}})
+            feature["properties"].update(changes.get("properties", {}))
+            if "geometry" in changes:
+                feature["geometry"] = changes["geometry"]
         for gid in outcome.deleted:
             baseline.pop(gid, None)
         for _, gid, feature in outcome.created:
@@ -1628,13 +1642,8 @@ class GeoLensDock(QDockWidget):
         errors = list(outcome.errors)
         unaddressable = outcome.unaddressable
         created = [(fid, gid) for fid, gid, _ in outcome.created]
-        # One edit session for every new ID: each commit rewrites the layer file.
-        gid_index = layer.fields().indexOf("_geolens_gid") if layer else -1
-        if created and gid_index >= 0:
-            layer.startEditing()
-            for fid, gid in created:
-                layer.changeAttributeValue(fid, gid_index, gid)
-            if not layer.commitChanges():
+        if created and layer is not None:
+            if not _store_created_ids(layer, created):
                 unaddressable += len(created)
                 errors.append(
                     count_text(
@@ -2027,6 +2036,22 @@ class _SyncOutcome:
     created_one: bool = False
 
 
+def _store_created_ids(layer, created):
+    """Save all new IDs together, as each commit rewrites the layer file."""
+    if not layer.startEditing():
+        return False
+    # An initially empty GeoJSON collection has no fields, even for IDs.
+    index = layer.fields().indexOf("_geolens_gid")
+    if index < 0:
+        if not layer.addAttribute(QgsField("_geolens_gid", QMetaType.Type.LongLong)):
+            return False
+        index = layer.fields().indexOf("_geolens_gid")
+    for fid, gid in created:
+        if not layer.changeAttributeValue(fid, index, gid):
+            return False
+    return layer.commitChanges()
+
+
 def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates, gids):
     """Send a sync's writes, recording in `outcome` what each one did.
 
@@ -2036,7 +2061,7 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
     read has shown the table is still the one loaded.
     """
     confirmed = False
-    for gid, changes, feature in updates:
+    for gid, changes in updates:
         if outcome.stop.is_set():
             return outcome
         if "geometry" in changes and changes["geometry"] is None:
@@ -2055,7 +2080,7 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
                 return outcome
             outcome.errors.append(str(error))
             continue
-        outcome.written.append((gid, feature))
+        outcome.written.append((gid, changes))
         confirmed = True
     for gid in deletes:
         if outcome.stop.is_set():
