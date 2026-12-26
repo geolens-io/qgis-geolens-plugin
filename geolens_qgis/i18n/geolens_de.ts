@@ -604,6 +604,10 @@
         <translation>GeoLens-Verbindung</translation>
     </message>
     <message>
+        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Export your edits to separate files before closing QGIS.</source>
+        <translation>GeoLens konnte {layer} nicht vom Original trennen. Speichern Sie keinen der beiden Layer. Exportieren Sie Ihre Änderungen vor dem Schließen von QGIS in separate Dateien.</translation>
+    </message>
+    <message>
         <source>GeoLens couldn't confirm that the dataset is still the one this layer was loaded from, so new features weren't sent. Try again, or load the dataset again with Add features.</source>
         <translation>GeoLens konnte nicht bestätigen, dass der Datensatz noch derselbe ist, aus dem diese Ebene geladen wurde, daher wurden keine neuen Objekte gesendet. Versuchen Sie es erneut oder laden Sie den Datensatz mit „Objekte hinzufügen“ neu.</translation>
     </message>
@@ -1732,6 +1736,10 @@
         <translation>Führen Sie die Analyse erneut aus.</translation>
     </message>
     <message>
+        <source>Two layers were editing the same file. GeoLens kept your edits in {layer}. Export this copy before closing QGIS or unloading GeoLens, even if you save your edits. You cannot synchronize or publish this copy.</source>
+        <translation>Zwei Layer haben dieselbe Datei bearbeitet. GeoLens hat Ihre Änderungen in {layer} behalten. Exportieren Sie diese Kopie, bevor Sie QGIS schließen oder GeoLens entladen, auch wenn Sie Ihre Änderungen speichern. Diese Kopie lässt sich weder synchronisieren noch veröffentlichen.</translation>
+    </message>
+    <message>
         <source>Type</source>
         <translation>Typ</translation>
     </message>
@@ -2226,6 +2234,10 @@
     <message>
         <source>{layer} (hidden)</source>
         <translation>{layer} (ausgeblendet)</translation>
+    </message>
+    <message>
+        <source>{layer} (temporary copy, export before closing)</source>
+        <translation>{layer} (temporäre Kopie, vor dem Schließen exportieren)</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

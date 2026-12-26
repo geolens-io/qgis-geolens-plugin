@@ -604,6 +604,10 @@
         <translation>GeoLens 连接</translation>
     </message>
     <message>
+        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Export your edits to separate files before closing QGIS.</source>
+        <translation>GeoLens 无法将 {layer} 与原图层分离。请勿保存这两个图层。关闭 QGIS 前，请将修改分别导出到不同的文件。</translation>
+    </message>
+    <message>
         <source>GeoLens couldn't confirm that the dataset is still the one this layer was loaded from, so new features weren't sent. Try again, or load the dataset again with Add features.</source>
         <translation>GeoLens 无法确认该数据集仍是加载此图层时所用的数据集，因此未发送新要素。请重试，或用“添加要素”重新加载该数据集。</translation>
     </message>
@@ -1732,6 +1736,10 @@
         <translation>请重新运行分析。</translation>
     </message>
     <message>
+        <source>Two layers were editing the same file. GeoLens kept your edits in {layer}. Export this copy before closing QGIS or unloading GeoLens, even if you save your edits. You cannot synchronize or publish this copy.</source>
+        <translation>两个图层正在编辑同一文件。GeoLens 已将您的修改保留在 {layer} 中。即使保存了修改，也请在关闭 QGIS 或停用 GeoLens 前导出此副本。此副本无法同步或发布。</translation>
+    </message>
+    <message>
         <source>Type</source>
         <translation>类型</translation>
     </message>
@@ -2226,6 +2234,10 @@
     <message>
         <source>{layer} (hidden)</source>
         <translation>{layer}（已隐藏）</translation>
+    </message>
+    <message>
+        <source>{layer} (temporary copy, export before closing)</source>
+        <translation>{layer}（临时副本，请在关闭前导出）</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

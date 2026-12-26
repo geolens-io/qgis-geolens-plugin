@@ -2503,8 +2503,9 @@ def test_a_dataset_still_held_for_review_leaves_the_publish_unfinished():
     assert outcome.finished
 
 
+@pytest.mark.parametrize("reorder", [False, True])
 def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
-    make_dialog, monkeypatch
+    make_dialog, monkeypatch, reorder
 ):
     dialog, server, (parks, copy) = as_new_dialog(
         make_dialog, ("private", []), "internal", names=("parks", "copy")
@@ -2515,13 +2516,26 @@ def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
     dialog.wider_prompt = lambda copies: first.append(copies) or publish_module.KEEP
     run_analyze(dialog)
     stop_publish(dialog, server, 2, monkeypatch)
-    keys = {entry["key"] for entry in applies(server)[0]["datasets"]}
+
+    def keys(manifest):
+        return {entry["title"]: entry["key"] for entry in manifest["datasets"]}
+
+    original, duplicate = dialog.layers
+    sent = keys(applies(server)[0])
+    assert sent[original.name()] == "parks-key"
     dialog.done(0)
+    if reorder:
+        root = QgsProject.instance().layerTreeRoot()
+        node = root.findLayer(duplicate.id())
+        root.insertChildNode(0, node.clone())
+        root.removeChildNode(node)
     again, _ = make_dialog(server)
+    if reorder:
+        assert again.layers[0] == duplicate
     before = len(applies(server))
     asked = go_on(again, "internal", publish_module.KEEP)
+    assert keys(applies(server)[before]) == sent
     assert len(first[0]) == 1 and asked == first
-    assert {entry["key"] for entry in applies(server)[before]["datasets"]} == keys
 
 
 def test_an_unfinished_new_map_keeps_the_name_typed_for_it(make_dialog, monkeypatch):

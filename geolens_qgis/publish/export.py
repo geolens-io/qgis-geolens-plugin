@@ -152,6 +152,19 @@ def plan_export(
     target = _server_key(server_url)
     for layer in layers:
         layer_id, name = layer.id(), layer.name()
+        if layer.customProperty("geolens/temporary_copy") is True:
+            plan.issues.append(
+                Issue(
+                    "A030",
+                    "warning",
+                    layer_id,
+                    name,
+                    "This temporary copy cannot be published.",
+                    "unsupported_layer",
+                    "temporary copy",
+                )
+            )
+            continue
         dataset_id = layer.customProperty("geolens/dataset_id")
         loaded_from = layer.customProperty("geolens/server")
         # A selection-only request must export those features, not the dataset.

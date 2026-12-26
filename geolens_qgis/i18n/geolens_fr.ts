@@ -604,6 +604,10 @@
         <translation>Connexion GeoLens</translation>
     </message>
     <message>
+        <source>GeoLens could not separate {layer} from its original. Do not save either layer. Export your edits to separate files before closing QGIS.</source>
+        <translation>GeoLens n’a pas pu séparer {layer} de l’original. N’enregistrez aucune des deux couches. Exportez vos modifications dans des fichiers distincts avant de fermer QGIS.</translation>
+    </message>
+    <message>
         <source>GeoLens couldn't confirm that the dataset is still the one this layer was loaded from, so new features weren't sent. Try again, or load the dataset again with Add features.</source>
         <translation>GeoLens n'a pas pu confirmer que le jeu de données est toujours celui dont cette couche a été chargée, les nouvelles entités n'ont donc pas été envoyées. Réessayez ou rechargez le jeu de données avec Ajouter des entités.</translation>
     </message>
@@ -1732,6 +1736,10 @@
         <translation>Relancez l'analyse.</translation>
     </message>
     <message>
+        <source>Two layers were editing the same file. GeoLens kept your edits in {layer}. Export this copy before closing QGIS or unloading GeoLens, even if you save your edits. You cannot synchronize or publish this copy.</source>
+        <translation>Deux couches modifiaient le même fichier. GeoLens a conservé vos modifications dans {layer}. Exportez cette copie avant de fermer QGIS ou de désactiver GeoLens, même si vous enregistrez vos modifications. Vous ne pouvez ni synchroniser ni publier cette copie.</translation>
+    </message>
+    <message>
         <source>Type</source>
         <translation>Type</translation>
     </message>
@@ -2226,6 +2234,10 @@
     <message>
         <source>{layer} (hidden)</source>
         <translation>{layer} (masquée)</translation>
+    </message>
+    <message>
+        <source>{layer} (temporary copy, export before closing)</source>
+        <translation>{layer} (copie temporaire, à exporter avant de fermer)</translation>
     </message>
     <message>
         <source>{message} QGIS will ask for its master password.</source>

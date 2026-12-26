@@ -416,6 +416,143 @@ def test_only_one_layer_on_a_file_can_be_edited(loaded, spelling):
     assert not copy.startEditing() and layer.startEditing()
 
 
+def test_a_layer_repointed_to_a_download_cannot_overwrite_it(loaded, tmp_path):
+    other = tmp_path / "other.geojson"
+    other.write_text(json.dumps({"type": "FeatureCollection", "features": FEATURES}))
+    copy = QgsVectorLayer(str(other), "Other", "ogr")
+    QgsProject.instance().addMapLayer(copy)
+    _, layer = loaded(_Server())
+    copy.setDataSource(layer.source(), "Other", "ogr")
+    assert not copy.startEditing()
+    copy.setReadOnly(False)
+    assert not copy.startEditing()
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert copy.getFeature(_fid(copy, 1))["name"] == "B"
+    copy.setDataSource(str(other), "Other", "ogr")
+    assert copy.startEditing()
+
+
+def test_an_editing_duplicate_keeps_its_own_edits_without_reverting_saves(
+    loaded, tmp_path
+):
+    from osgeo import gdal
+    from geolens_qgis.publish.export import plan_export
+
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    copy.setName("Other")
+    assert copy.startEditing()
+    score = copy.fields().indexOf("score")
+    assert copy.changeAttributeValue(_fid(copy, 2), score, 1.0)
+    assert layer.deleteAttribute(layer.fields().indexOf("name"))
+    QgsProject.instance().addMapLayer(copy)
+    assert copy.isModified() and layer.isModified()
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    score = layer.fields().indexOf("score")
+    assert layer.changeAttributeValue(_fid(layer, 1), score, 3.5)
+    assert layer.commitChanges()
+    copy.undoStack().undo()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.5
+    copy.undoStack().redo()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    assert copy.commitChanges()
+    assert _in_file(layer)[1][1]["score"] == 3.5
+    assert "name" not in _in_file(layer)[1][1]
+    assert geolens_dock._saved_features(copy)[0][2][1]["score"] == 1.0
+    assert "Other" in _shown(dock) and "Export this copy" in _shown(dock)
+    assert "temporary copy" in copy.name()
+    dock.iface.setActiveLayer(copy)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+
+    project = QgsProject.instance()
+    copy_id = copy.id()
+    path = str(tmp_path / "roads.qgz")
+    assert project.write(path)
+    project.clear()
+    assert project.read(path)
+    copy = project.mapLayer(copy_id)
+    assert "temporary copy" in copy.name()
+    assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
+    for server_url in ("https://gis.example.org", "https://other.example.org"):
+        plan = plan_export([copy], server_url)
+        assert not plan.references and not plan.to_export
+        assert [issue.code for issue in plan.issues] == ["A030"]
+    target = copy.source().split("|")[0]
+    assert gdal.VSIStatL(target) is not None
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert gdal.VSIStatL(target) is None
+
+
+def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(loaded):
+    _, layer = loaded(_Server())
+    copy = QgsProject.instance().addMapLayer(layer.clone())
+    copy.blockSignals(True)
+    assert copy.setReadOnly(False)
+    assert copy.startEditing()
+    copy.blockSignals(False)
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    assert copy.commitChanges()
+    assert _in_file(layer)[1][1]["name"] == "B"
+    assert geolens_dock._saved_features(copy)[0][2][1]["name"] == "D"
+
+
+def test_a_failed_copy_keeps_both_edits_and_stops_synchronization(loaded, monkeypatch):
+    from osgeo import gdal
+
+    dock, layer = loaded(server := _Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _rename(copy, 2, "D")
+    _rename(layer, 1, "B")
+    monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+    QgsProject.instance().addMapLayer(copy)
+    assert "Do not save either layer" in _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert copy.isModified() and layer.isModified()
+    assert copy.getFeature(_fid(copy, 2))["name"] == "D"
+    assert layer.getFeature(_fid(layer, 1))["name"] == "B"
+
+
+def test_a_copy_already_read_only_stays_that_way(loaded):
+    dock, layer = loaded(_Server())
+    copy = layer.clone()
+    assert copy.setReadOnly(True)
+    project = QgsProject.instance()
+    project.addMapLayer(copy)
+    project.removeMapLayer(layer.id())
+    assert not copy.startEditing()
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert not copy.startEditing()
+
+
+def test_case_variants_share_the_lock_only_if_they_name_the_same_file(loaded):
+    _, layer = loaded(_Server())
+    path = Path(layer.source())
+    other = path.with_name(path.name.swapcase())
+    if not other.exists():
+        other.write_bytes(path.read_bytes())
+    try:
+        copy = QgsVectorLayer(str(other), "Other", "ogr")
+        QgsProject.instance().addMapLayer(copy)
+        assert copy.isValid()
+        assert copy.startEditing() != path.samefile(other)
+        QgsProject.instance().removeMapLayer(copy.id())
+    finally:
+        if not path.samefile(other):
+            other.unlink()
+
+
 def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(loaded):
     dock, layer = loaded(server := _Server())
     layer.rollBack()

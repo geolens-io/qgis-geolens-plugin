@@ -1139,7 +1139,9 @@ class PublishDialog(QDialog):
         saved = self._saved()
         visible = self._tree_visibility()
         copies = (
-            identity.assign_keys(self.layers, saved.url)[1]
+            identity.assign_keys(
+                self.layers, saved.url, dict(self._fresh_keys.get(saved.url, {}))
+            )[1]
             if saved is not None
             else set()
         )
@@ -3504,6 +3506,12 @@ class PublishDialog(QDialog):
                 and entries[item].get("dataset_id")
                 and entries[item].get("manifest_key") != fresh[item]
             )
+            # Both layer entries still carry the same key if the jobs stop.
+            # Remember which layer actually used it, even if the tree moves.
+            if copied:
+                original = entries[item].get("manifest_key")
+                if original in sent:
+                    items[sent[original]] = original
             if copied or self._publishes_as_new(item, entries[item], saved):
                 items[item] = fresh[item]
         identity.remember_new_items(self.project, saved.url, items)

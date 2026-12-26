@@ -90,7 +90,9 @@ def overwrite(
         str(m.get("message") or "")
         for r in results
         for m in r.get("messages") or ()
-        if isinstance(m, dict) and m.get("code") == EDITED_SINCE_PUBLISH
+        if isinstance(m, dict)
+        and m.get("code") == EDITED_SINCE_PUBLISH
+        and m.get("severity") != "info"
     ]
     maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
     replaces_map = bool(map_entry.get("map_id")) and bool(map_layers(manifest))

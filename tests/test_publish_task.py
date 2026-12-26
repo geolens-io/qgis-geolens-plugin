@@ -651,7 +651,7 @@ def test_a_job_that_fails_after_its_publish_says_why_too(real_qgis, qgis_iface):
     dock.deleteLater()
 
 
-def overwrite_setup(make_dialog, choice, stuck=()):
+def overwrite_setup(make_dialog, choice, stuck=(), severity="warning"):
     parks = point_layer("parks")
     published(parks, "parks-key")
     project = QgsProject.instance()
@@ -670,7 +670,7 @@ def overwrite_setup(make_dialog, choice, stuck=()):
     )
     server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
     server.dry_run_messages["parks-key"] = [
-        {"code": "A053", "severity": "warning", "message": EDITED, "fix": ""}
+        {"code": "A053", "severity": severity, "message": EDITED, "fix": ""}
     ]
     dialog, _ = make_dialog(server)
     asked = []
@@ -682,19 +682,21 @@ def overwrite_setup(make_dialog, choice, stuck=()):
     dialog.overwrite_prompt = prompt
     run_analyze(dialog)
     assert "A053" in [m.code for m in dialog.messages]
-    # A053 is a warning: it blocks nothing.
     assert dialog.publish_allowed()
     server.stuck.update(stuck)
     publish(dialog)
     return parks, server, asked
 
 
+@pytest.mark.parametrize("severity", ["info", "warning"])
 def test_an_overwrite_warns_with_what_it_replaces_and_continue_keeps_the_keys(
-    make_dialog,
+    make_dialog, severity
 ):
-    parks, server, asked = overwrite_setup(make_dialog, publish_module.CONTINUE)
+    parks, server, asked = overwrite_setup(
+        make_dialog, publish_module.CONTINUE, severity=severity
+    )
     (info,) = asked
-    assert info.edited == [EDITED]
+    assert info.edited == ([] if severity == "info" else [EDITED])
     assert info.map_name
     assert info.datasets == ["parks"]
     assert info.styling == "replace_if_unedited"

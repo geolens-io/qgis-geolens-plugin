@@ -12,6 +12,7 @@ import re
 import struct
 import tempfile
 import traceback
+import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
@@ -271,6 +272,7 @@ class GeoLensDock(QDockWidget):
         self._feature_files: dict[str, str] = {}
         # Ids of the duplicates that are kept read-only.
         self._held: set[str] = set()
+        self._edit_copies: list[str] = []
         self.refresh_timers: dict[str, QTimer] = {}
         self.editing_enabled = False
         # A plain-text key from an older version and its server, kept while
@@ -423,6 +425,7 @@ class GeoLensDock(QDockWidget):
         )
         self.results.itemSelectionChanged.connect(self._update_actions)
         self.iface.currentLayerChanged.connect(self._update_actions)
+        self._follow_layers(QgsProject.instance().mapLayers().values())
         QgsProject.instance().layersAdded.connect(self._follow_layers)
         QgsProject.instance().layersRemoved.connect(self._release_copies)
         self.results.itemDoubleClicked.connect(self._add_item)
@@ -1443,6 +1446,8 @@ class GeoLensDock(QDockWidget):
                 Qgis.MessageLevel.Warning,
             )
             return
+        if layer.id() in self._hold_copies():
+            return
         dataset_id = layer.customProperty("geolens/dataset_id", "")
         baseline = self.baselines.get(layer.id())
         if not dataset_id or baseline is None:
@@ -1696,8 +1701,40 @@ class GeoLensDock(QDockWidget):
     def _follow_layers(self, layers):
         for layer in layers:
             if isinstance(layer, QgsVectorLayer):
+                layer.dataSourceChanged.connect(self._source_changed)
+                layer.readOnlyChanged.connect(self._check_lock)
+                layer.beforeCommitChanges.connect(self._hold_copies)
                 layer.afterCommitChanges.connect(self._refresh_copies)
         self._hold_copies()
+
+    def _source_changed(self):
+        layer = self.sender()
+        if _file_path(layer) in self._edit_copies:
+            return
+        key = self._managed_file(layer)
+        if layer.id() in self.baselines and self._feature_files.get(key) != layer.id():
+            self.baselines.pop(layer.id())
+            self._update_actions()
+        if layer.id() in self._held and key is None:
+            self._held.remove(layer.id())
+            layer.setReadOnly(False)
+        self._release_copies()
+
+    def _check_lock(self):
+        if not self.sender().readOnly():
+            self._hold_copies()
+
+    def _managed_file(self, layer):
+        key = _file_key(layer)
+        if not key:
+            return None
+        if key in self._feature_files:
+            return key
+        for path in self._feature_files:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(key, path):
+                    return path
+        return None
 
     def _layers_by_file(self) -> dict[str, list]:
         """The project's layers on each file that Add features made, the one
@@ -1705,26 +1742,27 @@ class GeoLensDock(QDockWidget):
         found = {}
         if self._feature_files:
             for layer in QgsProject.instance().mapLayers().values():
-                key = _file_key(layer)
-                if key in self._feature_files:
+                key = self._managed_file(layer)
+                if key:
                     found.setdefault(key, []).append(layer)
         for key, layers in found.items():
             layers.sort(key=lambda one: one.id() != self._feature_files[key])
         return found
 
-    def _release_copies(self, _removed):
+    def _release_copies(self):
         """Let a duplicate be edited once the layer that could be is gone."""
         for key, layers in self._layers_by_file().items():
             self._feature_files[key] = layers[0].id()
         self._hold_copies()
 
-    def _hold_copies(self):
+    def _hold_copies(self) -> set[str]:
         """Keep all layers but one read-only on each file that Add features made.
 
         Saving writes the whole file from the features and fields the layer
         opened, so two layers that both save undo each other's edits, and the
-        next sync sends what is left.
+        next sync sends what is left. Return layer IDs that still conflict.
         """
+        conflicts = set()
         for key, (editable, *copies) in self._layers_by_file().items():
             # While a project opens, a duplicate can come before that layer.
             chosen = editable.id() == self._feature_files[key]
@@ -1732,6 +1770,12 @@ class GeoLensDock(QDockWidget):
                 self._held.discard(editable.id())
                 editable.setReadOnly(False)
             for layer in copies:
+                if layer.readOnly():
+                    continue
+                if layer.isEditable():
+                    if not self._isolate_edits(key, layer):
+                        conflicts.update((editable.id(), layer.id()))
+                    continue
                 if not layer.setReadOnly(True) or layer.id() in self._held:
                     continue
                 self._held.add(layer.id())
@@ -1741,6 +1785,49 @@ class GeoLensDock(QDockWidget):
                         "read-only. Make your edits in {layer}."
                     ).format(copy=layer.name(), layer=editable.name())
                 )
+        return conflicts
+
+    def _isolate_edits(self, path, layer) -> bool:
+        """Keep an editing duplicate's buffer and undo history off the shared file."""
+        from osgeo import gdal
+
+        # QGIS won't lock a layer already being edited. Changing only its
+        # provider keeps the live edit buffer, including field changes.
+        target = f"/vsimem/geolens_{uuid.uuid4().hex}.geojson"
+        try:
+            with open(path, "rb") as source:
+                gdal.FileFromMemBuffer(target, source.read())
+            if gdal.VSIStatL(target) is None:
+                raise OSError
+        except (OSError, MemoryError, RuntimeError):
+            self._message(
+                tr(
+                    "GeoLens could not separate {layer} from its original. Do not "
+                    "save either layer. Export your edits to separate files "
+                    "before closing QGIS."
+                ).format(layer=layer.name()),
+                Qgis.MessageLevel.Critical,
+            )
+            return False
+        self._edit_copies.append(target)
+        self._held.discard(layer.id())
+        self.baselines.pop(layer.id(), None)
+        layer.setCustomProperty("geolens/temporary_copy", True)
+        layer.removeCustomProperty("geolens/dataset_id")
+        name = tr("{layer} (temporary copy, export before closing)").format(
+            layer=layer.name()
+        )
+        layer.setDataSource(target, name, "ogr")
+        self._message(
+            tr(
+                "Two layers were editing the same file. GeoLens kept your edits "
+                "in {layer}. Export this copy before closing QGIS or unloading "
+                "GeoLens, even if you save your edits. You cannot synchronize "
+                "or publish this copy."
+            ).format(layer=name),
+            Qgis.MessageLevel.Warning,
+        )
+        return True
 
     def _refresh_copies(self):
         """Show a saved layer's edits in the other layers on its file."""
@@ -1794,6 +1881,14 @@ class GeoLensDock(QDockWidget):
             with contextlib.suppress(OSError):
                 os.unlink(path)
         self.temp_files.clear()
+        self._feature_files.clear()
+        if self._edit_copies:
+            from osgeo import gdal
+
+            for target in self._edit_copies:
+                if gdal.VSIStatL(target) is not None:
+                    gdal.Unlink(target)
+            self._edit_copies.clear()
         for layer_id in self._held:
             layer = QgsProject.instance().mapLayer(layer_id)
             if layer is not None:

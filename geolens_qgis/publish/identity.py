@@ -150,8 +150,12 @@ def assign_keys(
     keys: dict[str, str] = {}
     copies: set[str] = set()
     taken: set[str] = set()
-    for layer in layers:
-        key = layer_entry(layer, server_url).get("manifest_key")
+    # A resumed original keeps precedence over duplicates in any tree order.
+    entries = [
+        (layer, layer_entry(layer, server_url).get("manifest_key")) for layer in layers
+    ]
+    entries.sort(key=lambda pair: fresh.get(pair[0].id()) != pair[1])
+    for layer, key in entries:
         if key and layer.id() in unlinked:
             keys[layer.id()] = fresh.setdefault(layer.id(), new_key())
             taken.add(key)
