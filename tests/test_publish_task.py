@@ -844,6 +844,56 @@ def test_a_first_publish_asks_nothing(make_dialog):
     assert len(applies(server)) == 2
 
 
+def test_compare_shows_the_published_layer_added_to_a_new_map(make_dialog):
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server = PublishServer(dataset_action="skip")
+    server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
+    dialog, _ = make_dialog(server)
+    dialog.name_edit.setText("Atlas")
+    dialog.sharing_combo.setCurrentIndex(1)
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
+    run_analyze(dialog)
+    publish(dialog)
+    assert not applies(server)
+    (info,) = asked
+    assert info.created_map == "Atlas" and not info.datasets
+    prompt = publish_module.OverwriteDialog(info, SERVER)
+    prompt.compare_button.click()
+    row = prompt.changes.topLevelItem(0)
+    assert (row.text(0), row.text(1)) == ("Layer added to the map", "parks")
+    prompt.close()
+
+
+def test_compare_needs_a_confirmed_new_map_to_count_every_layer_as_added():
+    entry = {"key": "atlas", "name": "Atlas", "layers": [{"key": "parks"}]}
+    created = {"map_key": "atlas", "action": "create", "messages": []}
+
+    def changes(maps, **response):
+        return compare.overwrite(
+            manifest={"maps": [entry]},
+            response={"accepted": True, "dry_run": True, "maps": maps, **response},
+            names={"parks": "Parks"},
+            map_entry={},
+            published_keys=["parks"],
+            styling="",
+        ).changes
+
+    assert changes([created]) == [(compare.ADDED, "Parks")]
+    assert not changes([])
+    assert not changes([created], accepted=False)
+    assert not changes([created], dry_run=False)
+    assert not changes([dict(created, map_key="other")])
+    assert not changes([dict(created, map_id=MAP_ID)])
+    assert not changes([dict(created, action="update", map_id=MAP_ID)])
+    assert not changes([created, dict(created, action="update")])
+    assert not changes([created, None])
+    assert changes([dict(created, removed_layers=[{"key": "roads"}])]) == [
+        (compare.REMOVED, "roads")
+    ]
+
+
 def test_compare_lists_layers_added_removed_restyled_and_data_replaced():
     manifest = {
         "maps": [

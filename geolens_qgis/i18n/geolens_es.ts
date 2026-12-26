@@ -884,6 +884,10 @@
         <translation>Ningún conjunto de datos coincide con este filtro.</translation>
     </message>
     <message>
+        <source>No layer comparison available.</source>
+        <translation>No hay una comparación de capas disponible.</translation>
+    </message>
+    <message>
         <source>No local changes to synchronize.</source>
         <translation>No hay cambios locales que sincronizar.</translation>
     </message>
@@ -1218,10 +1222,6 @@
     <message>
         <source>Run Analyze first.</source>
         <translation>Primero ejecute Analizar.</translation>
-    </message>
-    <message>
-        <source>Run Analyze to compare.</source>
-        <translation>Ejecute Analizar para comparar.</translation>
     </message>
     <message>
         <source>Run Analyze to list what would be published.</source>

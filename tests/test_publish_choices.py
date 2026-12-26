@@ -3352,14 +3352,16 @@ def test_ticking_publish_as_new_after_a_publish_makes_new_items_again(make_dialo
     assert len(set(sent)) == 4 and "parks-key" not in sent and "map-key" not in sent
 
 
-def test_the_compare_prompt_fits_when_there_are_no_changes(qgis_app):
-    info = publish_module.compare.Overwrite(map_name="Town")
+def test_compare_fits_and_keeps_the_rename_warning_without_layer_changes(qgis_app):
+    info = publish_module.compare.Overwrite(map_name="Town", new_name="Atlas")
     dialog = publish_module.OverwriteDialog(info, SERVER)
     dialog.show()
     dialog.compare_button.setChecked(True)
     QgsApplication.processEvents()
     changes = dialog.changes
     item = changes.topLevelItem(0)
+    assert 'Map: Town, which will be called "Atlas"' in dialog.summary.text()
+    assert item.text(0) == "No layer comparison available."
     needed = changes.sizeHintForIndex(changes.indexFromItem(item)).width()
     assert changes.visualItemRect(item).width() >= needed
     dialog.close()

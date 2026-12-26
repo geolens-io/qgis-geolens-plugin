@@ -884,6 +884,10 @@
         <translation>没有数据集符合此筛选条件。</translation>
     </message>
     <message>
+        <source>No layer comparison available.</source>
+        <translation>暂无可用的图层对比。</translation>
+    </message>
+    <message>
         <source>No local changes to synchronize.</source>
         <translation>没有需要同步的本地更改。</translation>
     </message>
@@ -1218,10 +1222,6 @@
     <message>
         <source>Run Analyze first.</source>
         <translation>请先运行分析。</translation>
-    </message>
-    <message>
-        <source>Run Analyze to compare.</source>
-        <translation>运行分析以进行对比。</translation>
     </message>
     <message>
         <source>Run Analyze to list what would be published.</source>

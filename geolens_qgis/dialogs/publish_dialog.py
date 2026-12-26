@@ -676,7 +676,7 @@ class OverwriteDialog(QDialog):
                 item.setToolTip(column, item.text(column))
             self.changes.addTopLevelItem(item)
         if not info.changes:
-            empty = QTreeWidgetItem([tr("Run Analyze to compare.")])
+            empty = QTreeWidgetItem([tr("No layer comparison available.")])
             self.changes.addTopLevelItem(empty)
             empty.setFirstColumnSpanned(True)
         # Let the spanned prompt fill the row, but scroll long item names.

@@ -186,7 +186,8 @@ def overwrite(
     ]
     maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
     sent = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
-    map_id = updated_map_id(response, sent[0].get("key")) if sent else ""
+    map_key = sent[0].get("key") if sent else None
+    map_id = updated_map_id(response, map_key)
     if map_id and map_id != map_entry.get("map_id"):
         # A lost reply leaves the original linked, so its name cannot identify the copy.
         map_entry = {"map_id": map_id}
@@ -206,11 +207,24 @@ def overwrite(
         found.new_name = name if name != found.map_name else ""
     keys = updated if results else published_keys
     found.datasets = [names.get(key, key) for key in keys]
-    found.changes = changes(manifest, results, maps, names, map_entry)
+    new_map = (
+        not map_entry
+        and response.get("accepted") is True
+        and response.get("dry_run") is True
+        and len(sent) == len(maps) == 1
+        and response.get("maps") == maps
+        and bool(map_key)
+        and maps[0].get("map_key") == map_key
+        and maps[0].get("action") == "create"
+        and maps[0].get("map_id") is None
+    )
+    found.changes = changes(manifest, results, maps, names, map_entry, new_map=new_map)
     return found
 
 
-def changes(manifest, results, maps, names, map_entry) -> list[tuple[str, str]]:
+def changes(
+    manifest, results, maps, names, map_entry, *, new_map=False
+) -> list[tuple[str, str]]:
     """(kind, name) for each layer added, removed, restyled or moved and data
     changed."""
     found: list[tuple[str, str]] = []
@@ -234,6 +248,8 @@ def changes(manifest, results, maps, names, map_entry) -> list[tuple[str, str]]:
         for layer in result.get("removed_layers") or ():
             if isinstance(layer, dict) and layer.get("key"):
                 removed.setdefault(layer["key"], _name(before, layer["key"]))
+    if new_map and not removed:
+        before = {}
     if before is not None:
         for key, layer in current.items():
             if key not in before:

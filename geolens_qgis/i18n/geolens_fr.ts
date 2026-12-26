@@ -884,6 +884,10 @@
         <translation>Aucun jeu de données ne correspond à ce filtre.</translation>
     </message>
     <message>
+        <source>No layer comparison available.</source>
+        <translation>Aucune comparaison de couches disponible.</translation>
+    </message>
+    <message>
         <source>No local changes to synchronize.</source>
         <translation>Aucune modification locale à synchroniser.</translation>
     </message>
@@ -1218,10 +1222,6 @@
     <message>
         <source>Run Analyze first.</source>
         <translation>Lancez d'abord Analyser.</translation>
-    </message>
-    <message>
-        <source>Run Analyze to compare.</source>
-        <translation>Lancez l'analyse pour comparer.</translation>
     </message>
     <message>
         <source>Run Analyze to list what would be published.</source>
