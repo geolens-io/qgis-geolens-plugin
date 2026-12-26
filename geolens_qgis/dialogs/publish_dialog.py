@@ -47,7 +47,7 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
-from ..client import GeoLensError
+from ..client import GeoLensError, same_server
 from ..connection import GeoLensConnection, own_client
 from ..connections import current_connection_name, saved_connections
 from ..i18n import tr
@@ -395,8 +395,7 @@ def copies_changed_text(originals: bool) -> str:
 
 @dataclass(frozen=True)
 class Original:
-    """An item this project published that the next publish makes a copy of,
-    or with `made` such a copy itself, from a publish that didn't finish."""
+    """An item being copied, or with `made` an existing copy being updated."""
 
     # The layer it came from, "" for the map.
     item: str
@@ -945,6 +944,8 @@ class PublishDialog(QDialog):
         self._analyzed_gone: dict[str, str] = {}
         # The published dataset each included layer gets a new copy of.
         self._analyzed_copies: dict[str, str] = {}
+        # A selection copies its source even on the layer's first publish.
+        self._analyzed_sources: dict[str, str] = {}
         self._loaded_groups: frozenset = frozenset()
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
@@ -1962,6 +1963,16 @@ class PublishDialog(QDialog):
     def analyze(self):
         self._start()
 
+    def _selection_source(self, layer, saved):
+        """The same-server dataset being uploaded as a selection, if any."""
+        if saved is None or not self.selected_only[layer.id()].isChecked():
+            return None
+        dataset_id = layer.customProperty("geolens/dataset_id")
+        server = layer.customProperty("geolens/server")
+        if dataset_id and same_server(str(server), saved.url):
+            return str(dataset_id)
+        return None
+
     def _start(self, publish=None):
         """Check the connection and export; then a dry run, or with `publish`
         (a dict its steps keep their answers in) the publish itself."""
@@ -2009,6 +2020,10 @@ class PublishDialog(QDialog):
             for key, target in self._check_kept.items():
                 if resumed.get(("dataset", key)) == target.item:
                     layer_entries.append({"dataset_id": target.id})
+        for layer in included:
+            source = self._selection_source(layer, saved)
+            if source:
+                layer_entries.append({"dataset_id": source})
         response = self._dry_run or {}
 
         def read():
@@ -2222,6 +2237,7 @@ class PublishDialog(QDialog):
                 continue
             published = (
                 bool(entry.get("dataset_id"))
+                and not entry.get("reference")
                 and layer.id() not in copies
                 and reference is None
             )
@@ -2381,11 +2397,18 @@ class PublishDialog(QDialog):
                 and not entry.get("reference")
                 and layer_id not in gone
             }
+            self._analyzed_sources = {
+                c.layer.id(): source
+                for c in choices
+                if c.dataset_id is None
+                and (source := self._selection_source(c.layer, saved))
+            }
             self._analyzed_hidden_fields = hidden_found
-        originals = {original.item: original for original in self._originals(saved)}
+        originals = self._originals(saved)
         agreed = publish["agreed"] if publish else {}
         copies_sent = {}
-        for item, original in originals.items():
+        for original in originals:
+            item = original.item
             if original.made and not opens_wider(original.state, shown):
                 # Keep the normal update, but check the chosen audience again
                 # before Apply in case someone narrows access during upload.
@@ -2395,12 +2418,18 @@ class PublishDialog(QDialog):
             ):
                 copies_sent[item] = shown
             elif original.made and original.seen:
-                # Sent without sharing, a copy that is there keeps what it has.
-                copies_sent[item] = Sharing()
+                # Preserve a narrower target, but still narrow a wider one
+                # when the selection comes from a more private source.
+                if opens_wider(original.state, copies_sent.get(item, shown)):
+                    copies_sent[item] = Sharing()
             else:
-                copies_sent[item] = copy_sharing(
-                    original.state, shown, frozenset(group_names)
-                )
+                # A new copy of an earlier selection must respect both the
+                # source dataset and the subset already published.
+                proposed = copies_sent.get(item, shown)
+                groups = frozenset(group_names)
+                if proposed is not shown and proposed.level == "private":
+                    groups &= frozenset(proposed.groups or ())
+                copies_sent[item] = copy_sharing(original.state, proposed, groups)
         if publish is None:
             self._check_kept = {
                 key: target
@@ -2422,8 +2451,11 @@ class PublishDialog(QDialog):
         kept_copies = {i for i, sent in copies_sent.items() if sent is not shown}
         if publish is not None:
             self._kept_copies |= kept_copies
-        for item, original in originals.items():
+        for original in originals:
+            item = original.item
             if item in kept_copies:
+                if item not in targets and not opens_wider(original.state, shown):
+                    continue
                 if item in targets and not copies_sent[item].changed:
                     rows.append(
                         kept_message(
@@ -2724,7 +2756,7 @@ class PublishDialog(QDialog):
             if originals or targets or publish["skipped"]:
                 confirm = apply_check(
                     self.connection.client,
-                    [*originals.values(), *targets.values()],
+                    [*originals, *targets.values()],
                     self._key_owners,
                     datasets,
                     shown,
@@ -2955,9 +2987,9 @@ class PublishDialog(QDialog):
         )
 
     def _originals(self, saved) -> list[Original]:
-        """The published items this publish makes new copies of, hidden layers
-        first and the map last. Recreating a deleted item under its stored key
-        has no original. Choosing a new key after Analyze makes it a copy.
+        """Items to check before copying, hidden layers first and the map last.
+        A selection can have both a source and a previously published subset.
+        Recreating a deleted item under its stored key has no original.
         Unfinished copies stay listed for the sharing check on their writes."""
         visible = self._tree_visibility()
         hidden, items = [], []
@@ -2972,27 +3004,32 @@ class PublishDialog(QDialog):
                 )
             groups = (entry.get("sent") or {}).get("groups")
             known = last_known(entry.get("visibility"), groups)
-            made = not dataset_id and bool(entry.get("unfinished"))
+            source = self._analyzed_sources.get(layer.id())
+            made = not dataset_id and bool(
+                entry.get("unfinished")
+                or (source and layer.id() in self._analyzed_updates)
+            )
             if made:
                 dataset_id = entry.get("dataset_id")
-            if not dataset_id:
-                continue
-            state = self._dataset_states.get(dataset_id)
             shown = visible.get(layer.id(), True)
-            (items if shown else hidden).append(
-                Original(
-                    item=layer.id(),
-                    id=dataset_id,
-                    label=(
-                        layer.name()
-                        if shown
-                        else tr("{layer} (hidden)").format(layer=layer.name())
-                    ),
-                    state=state,
-                    remembered=known,
-                    made=made,
-                )
+            label = (
+                layer.name()
+                if shown
+                else tr("{layer} (hidden)").format(layer=layer.name())
             )
+            for origin in dict.fromkeys((source, dataset_id)):
+                if not origin:
+                    continue
+                (items if shown else hidden).append(
+                    Original(
+                        item=layer.id(),
+                        id=origin,
+                        label=label,
+                        state=self._dataset_states.get(origin),
+                        remembered=known if origin == dataset_id else None,
+                        made=made and origin == dataset_id,
+                    )
+                )
         entry = identity.map_entry(self.project, saved.url)
         made = bool(self._linked_map(saved) and entry.get("unfinished"))
         if (
@@ -3490,6 +3527,7 @@ class PublishDialog(QDialog):
         virtual fields come from. A join added to a joined table changes the
         fields without a signal from the layer."""
         details = []
+        saved = self._saved()
         for layer in self._included():
             fields = joins = ()
             if isinstance(layer, QgsVectorLayer):
@@ -3503,7 +3541,8 @@ class PublishDialog(QDialog):
                     for join in source.vectorJoins()
                 )
             metadata = dataset_metadata(layer, self.project.metadata())
-            details.append((layer.id(), metadata, fields, joins))
+            source = self._selection_source(layer, saved)
+            details.append((layer.id(), metadata, fields, joins, source))
         return tuple(details)
 
     def _map_layout(self):

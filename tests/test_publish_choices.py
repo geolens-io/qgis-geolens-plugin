@@ -45,6 +45,7 @@ from test_publish_dialog import (  # noqa: E402
     point_layer,
     published,
     run_analyze,
+    selected_parks,
     settle,
     tab_titles,
 )
@@ -1139,6 +1140,96 @@ NOW = {
     "internal": "your organization",
     "public": "everyone",
 }
+
+
+def selection_dialog(open_dialog, *, referenced=False, hidden=False):
+    parks, _ = selected_parks()
+    parks.setCustomProperty("geolens/server", SERVER + "/")
+    parks.setCustomProperty("geolens/dataset_id", "source-id")
+    if referenced:
+        identity.record_layer(
+            parks,
+            SERVER,
+            {"manifest_key": "link", "dataset_id": "source-id", "reference": True},
+        )
+    if hidden:
+        hide(parks)
+    identity.record_map(
+        QgsProject.instance(), SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+    )
+    server = RecordingServer(
+        prior={"id": MAP_ID, "name": "Town", "visibility": "internal", "groups": []}
+    )
+    server.details["source-id"] = {"visibility": "private", "groups": []}
+    dialog, _ = open_dialog(server)
+    assert dialog.sharing().level == "internal"
+    dialog.in_map[parks.id()].setChecked(True)
+    dialog.selected_only[parks.id()].setChecked(True)
+    return dialog, server, parks
+
+
+@pytest.mark.parametrize("referenced", [False, True])
+@pytest.mark.parametrize("answer", [publish_module.KEEP, publish_module.WIDEN])
+def test_a_selection_needs_consent_to_open_wider_than_its_source(
+    make_dialog, referenced, answer
+):
+    dialog, server, _ = selection_dialog(make_dialog, referenced=referenced)
+    asked = publish_as_new(dialog, answer=answer, how="box")
+    assert asked == [("parks", NOW["private"], NOW["internal"])]
+    assert server.manifests[0]["datasets"][0]["visibility"] == "private"
+    (sent,) = applies(server)[0]["datasets"]
+    expected = "internal" if answer == publish_module.WIDEN else "private"
+    assert sent["visibility"] == expected
+    assert sent["key"] != "link"
+
+
+@pytest.mark.parametrize("private", ["source-id", "subset-id"])
+def test_copying_an_earlier_selection_preserves_both_limits(make_dialog, private):
+    dialog, server, parks = selection_dialog(make_dialog)
+    identity.record_layer(
+        parks, SERVER, {"manifest_key": "subset", "dataset_id": "subset-id"}
+    )
+    for dataset in ("source-id", "subset-id"):
+        level = "private" if dataset == private else "internal"
+        server.details[dataset] = {"visibility": level, "groups": []}
+    asked = publish_as_new(dialog, answer=publish_module.KEEP)
+    assert asked == [("parks", NOW["private"], NOW["internal"])]
+    assert applies(server)[0]["datasets"][0]["visibility"] == "private"
+
+
+def test_cancel_and_retry_a_hidden_selection_with_an_unknown_source(make_dialog):
+    dialog, server, _ = selection_dialog(make_dialog, referenced=True, hidden=True)
+    del server.details["source-id"]
+    asked = publish_as_new(dialog, answer=publish_module.CANCEL)
+    assert asked == [("parks (hidden)", "unknown", NOW["internal"])]
+    assert server.manifests[0]["datasets"][0]["visibility"] == "private"
+    assert not applies(server) and not dialog.jobs.runs
+    again = []
+    dialog.wider_prompt = lambda copies: again.extend(copies) or publish_module.KEEP
+    publish(dialog)
+    assert again == asked
+    assert applies(server)[0]["datasets"][0]["visibility"] == "private"
+
+
+def test_a_selection_checks_source_access_again_after_upload(make_dialog):
+    dialog, server, _ = selection_dialog(make_dialog, referenced=True)
+    server.details["source-id"]["visibility"] = "internal"
+
+    def narrow():
+        server.details["source-id"]["visibility"] = "private"
+
+    assert publish_as_new(dialog, uploading(server, narrow)) == []
+    assert not applies(server)
+    assert "Who can open the original items changed" in dialog.messages[0].message
+
+
+def test_a_whole_layer_stays_a_reference_without_a_copy_question(make_dialog):
+    dialog, server, parks = selection_dialog(make_dialog, referenced=True)
+    dialog.selected_only[parks.id()].setChecked(False)
+    assert publish_as_new(dialog, how="box") == []
+    assert not server.uploads and not server.received("/api/datasets/source-id")
+    (layer,) = applies(server)[0]["maps"][0]["layers"]
+    assert layer["dataset_id"] == "source-id"
 
 
 @pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
