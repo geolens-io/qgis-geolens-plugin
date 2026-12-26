@@ -273,12 +273,24 @@ def sharing_refresh(
     entry key (None for the map). An existing item the read can't see or
     parse keeps the decision made before and its row; so does every item
     when the read fails. With `hold_unread`, as for a map sent again after
-    its data's jobs, an unread map raises `SharingUnread` instead. Nothing
-    changes unless every decision succeeds.
+    its data's jobs, an unread map raises `SharingUnread` instead. Sharing
+    changes only if every decision succeeds. A preview needs readable grants.
     """
 
     def refresh(manifest, hold_unread=False):
         datasets = manifest.get("datasets") or ()
+        # The task keeps the previous sharing decision on a failed refresh.
+        # Leave the image out unless all its visible layers still allow it.
+        maps = manifest.get("maps") or ()
+        image = maps[0].pop("thumbnail", None) if maps else None
+        visible = {
+            layer.get("dataset_key")
+            for layer in compare.map_layers(manifest)
+            if layer.get("visible", True)
+        }
+        if hold_unread and any(k not in specs or specs[k][0] for k in visible):
+            # A map-only retry does not reread existing datasets.
+            image = None
         try:
             prior, states = read_sharing(
                 client, mode, map_entry, layer_entries if datasets else []
@@ -300,6 +312,8 @@ def sharing_refresh(
             dataset_id, known, sent, known_groups, name, layer_id = spec
             current = states.get(dataset_id) if dataset_id else None
             if dataset_id and (current is None or current is UNREAD):
+                if entry["key"] in visible:
+                    image = None
                 if entry.get("key") in analyzed:
                     rows.append(analyzed[entry["key"]])
                 continue
@@ -308,6 +322,8 @@ def sharing_refresh(
             )
             decisions.append((entry, decided))
             if kept:
+                if entry["key"] in visible:
+                    image = None
                 rows.append(
                     kept_message(name, current, shown, decided, names, layer_id)
                 )
@@ -317,6 +333,7 @@ def sharing_refresh(
             if map_entry.get("map_id") and (current is None or current is UNREAD):
                 if hold_unread:
                     raise SharingUnread()
+                image = None
                 if None in analyzed:
                     rows.append(analyzed[None])
             else:
@@ -329,6 +346,8 @@ def sharing_refresh(
         for entry, decided in decisions:
             set_sharing(entry, decided)
         set_public_fallback(manifest, shown.public_fallback)
+        if image:
+            maps[0]["thumbnail"] = image
         return rows
 
     return refresh
@@ -960,6 +979,7 @@ class PublishDialog(QDialog):
         # A selection copies its source even on the layer's first publish.
         self._analyzed_sources: dict[str, str] = {}
         self._loaded_groups: frozenset = frozenset()
+        self._prefilled_groups: frozenset = frozenset()
         self._loaded_states: dict[str, tuple] = {}
         self._loaded_id: str | None = None
         self._tasks: list[QgsTask] = []
@@ -1602,8 +1622,6 @@ class PublishDialog(QDialog):
     def _loaded(self, value):
         document, collections, prior, states = value
         self.document = document
-        # The level the dialog showed: choosing another is deliberate.
-        self._loaded_level = prior.get("visibility") if prior else None
         self._loaded_states = {k: v for k, v in states.items() if v is not UNREAD}
         loaded = raw_sharing(prior)
         self._loaded_groups = frozenset() if loaded in (None, UNREAD) else loaded[1]
@@ -1693,6 +1711,8 @@ class PublishDialog(QDialog):
                 Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
             )
         self.groups_list.blockSignals(False)
+        self._loaded_level = self.sharing_combo.currentData()
+        self._prefilled_groups = frozenset(self.chosen_groups())
 
     def chosen_groups(self) -> list[str]:
         return [
@@ -1714,6 +1734,8 @@ class PublishDialog(QDialog):
         )
 
     def _sharing_changed(self, *_):
+        # Unticking and ticking a prefilled group is an explicit addition.
+        self._prefilled_groups &= frozenset(self.chosen_groups())
         self._kept_copies.clear()
         self._check_wider.clear()
         self._check_kept.clear()
@@ -1986,6 +2008,15 @@ class PublishDialog(QDialog):
             return str(dataset_id)
         return None
 
+    def _upload_id(self, layer, stored, saved):
+        """A source id cannot identify the dataset holding an uploaded subset."""
+        dataset_id = stored.get("dataset_id")
+        if stored.get("reference") or dataset_id == self._selection_source(
+            layer, saved
+        ):
+            return None
+        return dataset_id
+
     def _start(self, publish=None):
         """Check the connection and export; then a dry run, or with `publish`
         (a dict its steps keep their answers in) the publish itself."""
@@ -2025,15 +2056,22 @@ class PublishDialog(QDialog):
             for layer, stored in zip(included, layer_entries)
             if layer.id() in fresh and self._publishes_as_new(layer.id(), stored, saved)
         }
-        # A whole-layer reference records the source id over a previous
-        # selection's id. The same key can still update that subset.
+        # A stopped upload can leave just the key or a reference's source
+        # id in the project. The dry run identifies what the key now updates.
+        response = self._dry_run or {}
+        found = {
+            r["dataset_key"]: r.get("dataset_id")
+            for r in response.get("results") or ()
+            if isinstance(r, dict) and isinstance(r.get("dataset_key"), str)
+        }
         for layer, stored in zip(included, layer_entries):
             key = stored.get("manifest_key")
-            if (
-                stored.get("reference")
-                and self._key_owners.get(key) == layer.id()
-                and not self._publishes_as_new(layer.id(), stored, saved)
+            if self._key_owners.get(key) != layer.id() or self._publishes_as_new(
+                layer.id(), stored, saved
             ):
+                continue
+            linked = self._upload_id(layer, stored, saved)
+            if not linked or (found.get(key) and found[key] != linked):
                 resumed["dataset", key] = layer.id()
         if mode == "map" and "" in fresh and self._publishes_as_new("", entry, saved):
             resumed["map", fresh[""]] = ""
@@ -2047,7 +2085,6 @@ class PublishDialog(QDialog):
             source = self._selection_source(layer, saved)
             if source:
                 layer_entries.append({"dataset_id": source})
-        response = self._dry_run or {}
 
         def read():
             document = client.capabilities(strict=True)["document"]
@@ -2259,8 +2296,7 @@ class PublishDialog(QDialog):
             if reference is None and item is None:
                 continue
             published = (
-                bool(entry.get("dataset_id"))
-                and not entry.get("reference")
+                bool(self._upload_id(layer, entry, saved))
                 and layer.id() not in copies
                 and reference is None
             )
@@ -2556,6 +2592,9 @@ class PublishDialog(QDialog):
             loaded_level, loaded_groups = self._loaded_states.get(
                 dataset_id, (None, frozenset())
             )
+            # Prefill reflects the map or first layer, not permission
+            # to grant its groups access to the other datasets.
+            loaded_groups |= self._prefilled_groups
             shown_here = dataset_id is not None and dataset_id == self._loaded_id
             known = (stored.get("visibility"), loaded_level if shown_here else None)
             if choice.layer.id() in self._kept_copies:
@@ -3663,7 +3702,7 @@ class PublishDialog(QDialog):
             new.difference_update(identity.new_items(self.project, saved.url).values())
             for choice in choices:
                 stored = self._linked_layer(choice.layer, saved)
-                if stored.get("reference"):
+                if not self._upload_id(choice.layer, stored, saved):
                     new.discard(stored.get("manifest_key"))
         else:
             new.difference_update(

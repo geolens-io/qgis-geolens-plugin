@@ -2586,6 +2586,40 @@ def narrower_dataset_kept_at_analyze(make_dialog):
     return dialog, server
 
 
+@pytest.mark.parametrize("when", ["analyze", "upload", "waiting", "unread"])
+def test_a_private_layer_never_reaches_the_map_thumbnail(make_dialog, when):
+    if when == "analyze":
+        dialog, server = narrower_dataset_kept_at_analyze(make_dialog)
+    else:
+        dialog, server = republish_with_dataset(
+            make_dialog,
+            {"visibility": "internal", "groups": []},
+            "internal",
+            {"visibility": "internal"},
+            map_level="internal",
+        )
+        run_analyze(dialog)
+
+    def narrow():
+        server.details["id-parks-key"] = {"visibility": "private"}
+        if when == "unread":
+            server.dataset_detail_error = True
+
+    if when == "waiting":
+        server.stuck.add("job-2")
+        dialog.publish()
+        wait_for(lambda: dialog.jobs.runs and dialog.jobs.runs[0].jobs)
+        narrow()
+        server.stuck.clear()
+        settle(dialog)
+    else:
+        server.on_upload = narrow
+        publish(dialog)
+    first, again = applies(server)
+    assert ("thumbnail" in first["maps"][0]) == (when == "waiting")
+    assert "datasets" not in again and "thumbnail" not in again["maps"][0]
+
+
 def kept_layers(dialog):
     return [m.layer for m in dialog.messages if m.code == "A056"]
 

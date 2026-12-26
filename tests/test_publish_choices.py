@@ -1186,6 +1186,54 @@ def test_a_selection_needs_consent_to_open_wider_than_its_source(
     assert all("thumbnail" not in m["maps"][0] for m in (first, retry))
 
 
+@pytest.mark.parametrize("reference", [True, False])
+@pytest.mark.parametrize("change", ["keep", "missing", "narrow"])
+def test_reopening_a_selection_finished_after_cancel(
+    make_dialog, monkeypatch, reference, change
+):
+    first, server, parks = selection_dialog(make_dialog, referenced=reference)
+    server.details["source-id"]["visibility"] = "internal"
+    choose_level(first, "private")
+    first.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(first)
+    stop_publish(first, server, 1, monkeypatch)
+    first.done(0)
+    (sent,) = applies(server)[0]["datasets"]
+    assert sent["visibility"] == "private"
+    target = server.details["ds-job-2"]
+    if change == "narrow":
+        target["visibility"] = "internal"
+
+    def answer(manifest):
+        result = server.answer(manifest)
+        if manifest["dry_run"]:
+            (dataset,) = result["results"]
+            dataset["action"] = "update"
+            if change != "missing":
+                dataset["dataset_id"] = "ds-job-2"
+        return result
+
+    server.response = answer
+    dialog, _ = make_dialog(server)
+    assert dialog.sharing().level == "internal"
+    dialog.selected_only[parks.id()].setChecked(True)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    asked = []
+    dialog.wider_prompt = lambda copies: asked.extend(copies) or publish_module.KEEP
+    run_analyze(dialog)
+    if change == "narrow":
+        server.on_upload = lambda: target.update(visibility="private")
+    publish(dialog)
+    if change != "keep":
+        assert not asked and len(applies(server)) == 1
+        assert "Who can open the original items changed" in dialog.messages[0].message
+        return
+    assert [q[1:] for q in asked] == [(NOW["private"], NOW["internal"])]
+    (updated,) = applies(server)[1]["datasets"]
+    assert updated["key"] == sent["key"]
+    assert "visibility" not in updated and "groups" not in updated
+
+
 @pytest.mark.parametrize("change", ["cancel", "narrow", "skip"])
 def test_a_selection_rechecks_its_target_after_a_reference(make_dialog, change):
     parks, second = selected_parks()
@@ -2199,6 +2247,33 @@ def test_a_fixed_item_opens_to_more_people_only_when_the_user_says_so(
     assert sent["key"] not in ("parks-key", "map-key")
     wide = answer == publish_module.WIDEN
     assert sent["visibility"] == ("public" if wide else "internal")
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_reopening_a_copy_does_not_grant_prefilled_map_groups(make_dialog, explicit):
+    first, server, _ = as_new_dialog(
+        make_dialog, ("private", []), "private", [GROUP], map_level="internal"
+    )
+    assert publish_as_new(first, answer=publish_module.KEEP)
+    first.done(0)
+    assert applies(server)[0]["datasets"][0]["groups"] == []
+    assert applies(server)[1]["maps"][0]["groups"] == [GROUP]
+    server.prior.update(visibility="restricted", groups=[{"id": GROUP}])
+    dialog, _ = make_dialog(server)
+    assert dialog.chosen_groups() == [GROUP]
+    if explicit:
+        item = dialog.groups_list.item(0)
+        item.setCheckState(Qt.CheckState.Unchecked)
+        item.setCheckState(Qt.CheckState.Checked)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    assert ("A056" in codes(dialog)) != explicit
+    publish(dialog)
+    for manifest in server.manifests[-3:-1]:
+        (dataset,) = manifest["datasets"]
+        assert dataset.get("groups", []) == ([GROUP] if explicit else [])
+        if not explicit:
+            assert "thumbnail" not in manifest["maps"][0]
 
 
 @pytest.mark.parametrize("changed", [False, True])
