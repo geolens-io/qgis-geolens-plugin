@@ -73,6 +73,30 @@ def _dataset_inputs(entry: dict) -> dict:
     return {**entry, "sources": sources}
 
 
+def targets(manifest) -> dict[str, dict]:
+    """Entries by target. Maps and datasets have separate key spaces."""
+    return {
+        f"{kind}:{entry['key']}": entry
+        for kind in ("dataset", "map")
+        for entry in manifest.get(kind + "s") or ()
+    }
+
+
+def creations(manifest, response) -> dict[str, dict]:
+    """Entries Analyze expects to create, including fresh keys chosen afterward."""
+    entries = targets(manifest)
+    for kind, collection in (("dataset", "results"), ("map", "maps")):
+        for result in (response or {}).get(collection) or ():
+            if isinstance(result, dict) and result.get("action") in (
+                "update",
+                "skip",
+                "blocked",
+            ):
+                key = result.get(f"{kind}_key")
+                entries.pop(f"{kind}:{key}", None)
+    return entries
+
+
 def skipped_datasets(manifest, response) -> dict[str, dict]:
     """The dataset entries GeoLens would leave unchanged in the dry run."""
     skipped = {

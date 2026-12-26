@@ -664,6 +664,10 @@
         <translation>GeoLens 没有响应，因此作业面板已停止检查这些作业。请在 GeoLens 中查看。</translation>
     </message>
     <message>
+        <source>GeoLens didn't confirm the earlier publish. Wait and run Analyze again, or publish a new copy. You may get two copies.</source>
+        <translation>GeoLens 未确认上一次发布。请稍后重新点击“分析”，或发布新副本。发布新副本后可能会有两个副本。</translation>
+    </message>
+    <message>
         <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
         <translation>GeoLens 未确认此次发布，可能已接收其中部分内容。请先检查 GeoLens，再重新发布。</translation>
     </message>

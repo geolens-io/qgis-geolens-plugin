@@ -664,6 +664,10 @@
         <translation>GeoLens hat nicht geantwortet, daher prüft das Auftragsfenster diese Aufträge nicht mehr. Sehen Sie sie in GeoLens an.</translation>
     </message>
     <message>
+        <source>GeoLens didn't confirm the earlier publish. Wait and run Analyze again, or publish a new copy. You may get two copies.</source>
+        <translation>GeoLens hat die vorherige Veröffentlichung nicht bestätigt. Warten Sie und wählen Sie erneut „Analysieren“ oder veröffentlichen Sie eine neue Kopie. Dadurch können zwei Kopien entstehen.</translation>
+    </message>
+    <message>
         <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
         <translation>GeoLens hat die Veröffentlichung nicht bestätigt, daher wurde möglicherweise ein Teil davon übernommen. Prüfen Sie GeoLens, bevor Sie erneut veröffentlichen.</translation>
     </message>

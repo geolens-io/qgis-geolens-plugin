@@ -664,6 +664,10 @@
         <translation>GeoLens no respondió, así que el panel de trabajos dejó de comprobar estos trabajos. Consúltelos en GeoLens.</translation>
     </message>
     <message>
+        <source>GeoLens didn't confirm the earlier publish. Wait and run Analyze again, or publish a new copy. You may get two copies.</source>
+        <translation>GeoLens no confirmó la publicación anterior. Espere y vuelva a pulsar «Analizar» o publique una copia nueva. Podrían quedar dos copias.</translation>
+    </message>
+    <message>
         <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
         <translation>GeoLens no confirmó la publicación, así que puede haber recibido parte de ella. Compruebe GeoLens antes de volver a publicar.</translation>
     </message>

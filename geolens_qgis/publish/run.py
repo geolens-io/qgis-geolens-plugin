@@ -21,7 +21,7 @@ from qgis.PyQt.QtCore import pyqtSignal
 
 from ..client import GeoLensError
 from ..i18n import tr
-from . import analyze, identity
+from . import analyze, compare, identity
 
 LOG_TAG = "GeoLens"
 POLL_SECONDS = 2.0
@@ -159,6 +159,8 @@ class Outcome:
     cancelled: bool = False
     # Set once an apply was sent; without `applied` its outcome is unknown.
     apply_sent: bool = False
+    # A map-only follow-up can lose its answer after the first apply succeeded.
+    unconfirmed: set[str] = field(default_factory=set)
     # The keys of the layers a map sent again held, once GeoLens wrote it.
     resent_layers: list[str] | None = None
 
@@ -226,6 +228,13 @@ class Record:
     # Set when the project is cleared, as opening or starting another one
     # does, so keys aren't written into a project the publish didn't start from.
     moved: bool = field(default=False, init=False)
+    started: set[str] = field(default_factory=set, init=False)
+
+    def begin_creates(self, targets: set[str]) -> None:
+        """Keep an interrupted publish safe if the project is saved mid-task."""
+        pending = identity.unconfirmed(self.project, self.server_url)
+        self.started = targets - pending
+        identity.remember_unconfirmed(self.project, self.server_url, pending | targets)
 
     def __post_init__(self):
         self.project.cleared.connect(self._cleared)
@@ -247,6 +256,20 @@ class Record:
             self.project.cleared.disconnect(self._cleared)
         except (TypeError, RuntimeError):
             pass
+        if not self.moved:
+            resolved = self.started - outcome.unconfirmed
+            resolved.update(
+                f"dataset:{d.key}"
+                for d in outcome.datasets
+                if d.dataset_id and d.state != FAILED
+            )
+            if outcome.map_written:
+                resolved.add(f"map:{self.map_key}")
+            if resolved:
+                pending = identity.unconfirmed(self.project, self.server_url)
+                identity.remember_unconfirmed(
+                    self.project, self.server_url, pending - resolved
+                )
         if not outcome.applied:
             return
         if self.moved:
@@ -511,14 +534,30 @@ class PublishRun:
         return outcome
 
     def _apply(self, manifest, canceled) -> dict[str, Any]:
+        targets = compare.targets(manifest)
         with self.lock:
             # Checked under the lock, so a cancel lands either before the
             # apply starts or after its answer.
             self._check(canceled)
             self.applying = True
             self.apply_sent = self.outcome.apply_sent = True
+            self.outcome.unconfirmed.update(targets)
         try:
-            return self.client.apply_manifest(manifest)
+            response = self.client.apply_manifest(manifest)
+            for kind, collection in (("dataset", "results"), ("map", "maps")):
+                for result in response.get(collection) or ():
+                    if isinstance(result, dict) and (
+                        result.get("action") == "error"
+                        or result.get(f"{kind}_id")
+                        or (kind == "dataset" and result.get("job_id"))
+                    ):
+                        key = result.get(f"{kind}_key")
+                        self.outcome.unconfirmed.discard(f"{kind}:{key}")
+            return response
+        except GeoLensError as error:
+            if apply_refused(error):
+                self.outcome.unconfirmed.difference_update(targets)
+            raise
         finally:
             with self.lock:
                 self.applying = False

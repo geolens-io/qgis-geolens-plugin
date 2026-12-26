@@ -19,6 +19,7 @@ MAP_ENTRY = "map/{server}"
 SHARING_ENTRY = "sharing/{server}"
 DETAILS_ENTRY = "details/{server}"
 NEW_ENTRY = "new/{server}"
+UNCONFIRMED_ENTRY = "unconfirmed/{server}"
 
 
 def server_hash(url: str) -> str:
@@ -125,6 +126,33 @@ def remember_new_items(project, server_url: str, items: dict[str, str]) -> None:
             PROJECT_SCOPE,
             _project_key(NEW_ENTRY, server_hash(server_url)),
             json.dumps(items, separators=(",", ":")),
+        )
+
+
+def unconfirmed(project, server_url: str) -> set[str]:
+    """Map and dataset keys for which a create may still reach GeoLens."""
+    keys = _project_entry(project, UNCONFIRMED_ENTRY, server_url).get("keys")
+    if isinstance(keys, list):
+        return {key for key in keys if isinstance(key, str)}
+    # Earlier projects saved reservations without recording the apply's outcome.
+    pending = set()
+    for item, key in new_items(project, server_url).items():
+        if item:
+            layer = project.mapLayer(item)
+            if layer and layer_entry(layer, server_url).get("manifest_key") != key:
+                pending.add(f"dataset:{key}")
+        elif map_entry(project, server_url).get("manifest_key") != key:
+            pending.add(f"map:{key}")
+    return pending
+
+
+def remember_unconfirmed(project, server_url: str, keys: set[str]) -> None:
+    state = {"keys": sorted(keys)}
+    if state != _project_entry(project, UNCONFIRMED_ENTRY, server_url):
+        project.writeEntry(
+            PROJECT_SCOPE,
+            _project_key(UNCONFIRMED_ENTRY, server_hash(server_url)),
+            json.dumps(state, separators=(",", ":")),
         )
 
 

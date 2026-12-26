@@ -664,6 +664,10 @@
         <translation>GeoLens n'a pas répondu, le panneau des tâches a donc cessé de vérifier ces tâches. Consultez-les dans GeoLens.</translation>
     </message>
     <message>
+        <source>GeoLens didn't confirm the earlier publish. Wait and run Analyze again, or publish a new copy. You may get two copies.</source>
+        <translation>GeoLens n’a pas confirmé la publication précédente. Patientez et relancez « Analyser » ou publiez une nouvelle copie. Vous risquez d’obtenir deux copies.</translation>
+    </message>
+    <message>
         <source>GeoLens didn't confirm the publish, so it may have taken some of it. Check GeoLens before publishing again.</source>
         <translation>GeoLens n'a pas confirmé la publication, il en a donc peut-être reçu une partie. Vérifiez GeoLens avant de publier de nouveau.</translation>
     </message>

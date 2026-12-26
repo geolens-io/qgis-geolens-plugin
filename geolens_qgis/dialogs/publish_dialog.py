@@ -2790,6 +2790,11 @@ class PublishDialog(QDialog):
             self._dry_names = dict(result_draft.names)
             if task.response is not None:
                 response = task.response
+                rows.extend(
+                    self._unconfirmed_creates(
+                        saved, compare.creations(result_draft.manifest, response)
+                    )
+                )
                 if compare.updated_map_id(response, map_key):
                     new_item_notes.pop(None, None)
                     new_item_notes.pop("", None)
@@ -3091,6 +3096,38 @@ class PublishDialog(QDialog):
         self.jobs.show()
         self.jobs.raise_()
 
+    def _unconfirmed_creates(self, saved, creations):
+        """Offer a fresh key when an earlier create could still win the race."""
+        if self.document.get("publish_create_only") is True:
+            return []
+        pending = identity.unconfirmed(self.project, saved.url)
+        rows = []
+        for target, entry in creations.items():
+            if target not in pending:
+                continue
+            is_map = target.startswith("map:")
+            key = entry["key"]
+            rows.append(
+                analyze.Message(
+                    "A099",
+                    analyze.ERROR,
+                    tr(
+                        "GeoLens didn't confirm the earlier publish. Wait and run "
+                        "Analyze again, or publish a new copy. You may get two copies."
+                    ),
+                    layer=entry.get("name" if is_map else "title", ""),
+                    key=key,
+                    layer_id="" if is_map else self._key_owners[key],
+                    fix=(
+                        tr("Publish as a new map")
+                        if is_map
+                        else tr("Publish this layer as a new dataset")
+                    ),
+                    action=analyze.FIX_MAP_AS_NEW if is_map else analyze.FIX_AS_NEW,
+                )
+            )
+        return rows
+
     def _send_publish(
         self, saved, choices, map_key, result_draft, uploads, sharing, publish, checks
     ):
@@ -3136,6 +3173,18 @@ class PublishDialog(QDialog):
                 return
             if uri:
                 manifest["maps"][0]["thumbnail"] = uri
+            creations = compare.creations(manifest, self._dry_run)
+            blocked = self._unconfirmed_creates(saved, creations)
+            if blocked:
+                if folder is not None:
+                    shutil.rmtree(folder, ignore_errors=True)
+                self._set_busy(False)
+                self._show_messages(blocked)
+                return
+            if self.document.get("publish_create_only") is True:
+                for entry in creations.values():
+                    entry["create_only"] = True
+            record.begin_creates(set(creations))
             self._start_publish(
                 saved, manifest, uploads, names, folder, record, title, checks
             )
@@ -3167,7 +3216,7 @@ class PublishDialog(QDialog):
         self._check_kept.clear()
         # Before the first request: whether this publish ends with an error, a
         # cancel or QGIS itself, the next one goes on with the same new items.
-        self._remember_as_new(saved, record.layer_ids)
+        self._remember_as_new(saved, record)
         connection = self.connection
         task = publish_run.PublishTask(
             publish_run.PublishRun(
@@ -3761,9 +3810,8 @@ class PublishDialog(QDialog):
         items = {layer.id() for layer in self.layers}
         return items | {""} if self.mode == "map" else items
 
-    def _remember_as_new(self, saved, sent):
-        """Note in the project which items this publish makes new ones of.
-        `sent` holds the ids of the layers whose data it sends by key."""
+    def _remember_as_new(self, saved, record):
+        """Save the new keys so a lost reply doesn't cause a second copy."""
         mine = self._items()
         items = {
             item: key
@@ -3776,13 +3824,14 @@ class PublishDialog(QDialog):
         }
         entries[""] = identity.map_entry(self.project, saved.url)
         for item in mine & fresh.keys():
-            # A layer copied in QGIS names its original's dataset and gets its own.
-            copied = (
-                sent.get(fresh[item]) == item
-                and entries[item].get("dataset_id")
-                and entries[item].get("manifest_key") != fresh[item]
+            sent = (
+                record.layer_ids.get(fresh[item]) == item
+                if item
+                else record.map_key == fresh[item]
             )
-            if copied or self._publishes_as_new(item, entries[item], saved):
+            if (
+                sent and entries[item].get("manifest_key") != fresh[item]
+            ) or self._publishes_as_new(item, entries[item], saved):
                 items[item] = fresh[item]
         # A pending copy still carries its original's key, even if this
         # publish left the copy unticked or opened only the original.

@@ -2617,6 +2617,8 @@ def test_an_unfinished_publish_as_new_goes_on_with_the_same_new_items(
         fail_detail(server, "/api/ingest/upload", 503)
         fail_detail(server, "/api/ingest/upload/presign", 503)
     elif end == "answer lost":
+        # Only a conditional create can safely reuse a key with no reply.
+        server.document["publish_create_only"] = True
 
         def hang_up():
             def lose(self, request, timeout=0):
@@ -2668,6 +2670,12 @@ def test_an_unfinished_publish_as_new_goes_on_with_the_same_new_items(
     if end != "upload refused":
         assert next_sent["maps"][0]["key"] == sent[-1]["maps"][0]["key"]
         assert keys == set(sent_entries(sent[-1]))
+    if end == "answer lost":
+        assert next_sent["maps"][0]["create_only"] is True
+        assert all(
+            ("create_only" in entry) == (entry["key"] != "parks-key")
+            for entry in next_sent["datasets"]
+        )
     # Done: from here on the project names the new map and updates it.
     done = identity.map_entry(project, SERVER)["manifest_key"]
     assert done == next_sent["maps"][0]["key"]
@@ -2881,6 +2889,214 @@ def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
     else:
         assert sent["key"] not in {"map-key", key}
     assert identity.map_entry(project, SERVER)["map_id"] == maps[sent["key"]]
+
+
+@pytest.mark.parametrize("mode", ["layer", "map"])
+def test_a_copy_that_arrives_after_analyze_is_not_overwritten(make_dialog, mode):
+    if mode == "map":
+        roads = point_layer("roads")
+        roads.setCustomProperty("geolens/dataset_id", "roads-id")
+        roads.setCustomProperty("geolens/server", SERVER)
+    names = ("parks",) if mode == "layer" else ()
+    dialog, server, layers = catalog_dialog(
+        make_dialog, names, mode, document=capabilities(scope="full")
+    )
+    server.document["server"]["version"] = "1.37.0"
+    choose_level(dialog, "private")
+    dialog.as_new_box.setChecked(True)
+    dialog.overwrite_prompt = lambda info: publish_module.CANCEL
+    run_analyze(dialog)
+    server.apply_status = 504
+    publish(dialog)
+    server.apply_status = None
+    (first,) = applies(server)
+    collection = "datasets" if layers else "maps"
+    (sent,) = first[collection]
+    key = sent["key"]
+    assert sent["visibility"] == "private"
+    item = layers[0].id() if layers else ""
+    assert identity.new_items(QgsProject.instance(), SERVER)[item] == key
+    dialog.done(0)
+
+    again, _ = make_dialog(server, mode=mode, layers=layers or None)
+    choose_level(again, "internal")
+    again.overwrite_prompt = lambda info: publish_module.CANCEL
+    results = "results" if layers else "maps"
+    previews = []
+
+    # The timed-out request reaches this key after the last preview, just
+    # before GeoLens resolves the retry's key for writing.
+    copy_id = "3c6227ea-b31d-48db-97f3-d5c12525b384"
+    copy = {"visibility": sent["visibility"], "groups": []}
+
+    def answer(manifest):
+        if manifest["dry_run"]:
+            response = server.answer(manifest)
+            previews.extend(response[results])
+            return response
+        if layers:
+            server.live[key] = copy_id
+            server.details[copy_id] = copy
+        else:
+            server.map_details[copy_id] = copy
+        response = server.answer(manifest)
+        if not layers and manifest["maps"][0]["key"] == key:
+            response["maps"][0].update(action="update", map_id=copy_id)
+        return response
+
+    server.response = answer
+    run_analyze(again)
+    assert again.sharing().level == "internal"
+    (preview,) = server.manifests[-1][collection]
+    assert preview["key"] == key and preview["visibility"] == "internal"
+    assert previews[-1]["action"] == "create"
+    again.publish()
+    settle(again)
+    assert all(
+        entry["key"] != key
+        for manifest in applies(server)[1:]
+        for entry in manifest.get(collection, ())
+    )
+    assert not again.publish_allowed()
+    assert "Wait and run Analyze again" in again.messages[0].message
+    run_fix(again, "A099")
+    publish(again)
+    (fresh,) = applies(server)[-1][collection]
+    assert fresh["key"] not in {key, "map-key", "parks-key"}
+    assert "create_only" not in fresh
+
+
+@pytest.mark.parametrize("status", [422, 504])
+def test_only_an_unconfirmed_create_blocks_a_legacy_retry(make_dialog, status):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",), mode="layer")
+    server.document["publish_create_only"] = 1
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    server.apply_status = status
+    publish(dialog)
+    server.apply_status = None
+    (entry,) = applies(server)[0]["datasets"]
+    assert "create_only" not in entry
+    run_analyze(dialog)
+    if status == 504:
+        assert not dialog.publish_allowed()
+        assert "Wait and run Analyze again" in dialog.messages[0].message
+        # A definite refusal of the retry says nothing about the first apply.
+        server.document["publish_create_only"] = True
+        run_analyze(dialog)
+        server.apply_status = 422
+        publish(dialog)
+        retry = applies(server)[1]["datasets"][0]
+        assert retry["key"] == entry["key"] and retry["create_only"] is True
+        server.apply_status = None
+        server.document.pop("publish_create_only")
+        run_analyze(dialog)
+        assert not dialog.publish_allowed()
+        assert "Wait and run Analyze again" in dialog.messages[0].message
+    else:
+        publish(dialog)
+        assert applies(server)[1]["datasets"][0]["key"] == entry["key"]
+
+
+def test_a_first_publish_with_no_reply_keeps_the_keys_on_reopen(make_dialog):
+    point_layer("parks")
+    dialog, server = make_dialog(CatalogServer({}))
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    server.apply_status = 504
+    publish(dialog)
+    (sent,) = applies(server)
+    dialog.done(0)
+    server.apply_status = None
+    again, _ = make_dialog(server)
+    choose_level(again, "internal")
+    run_analyze(again)
+    assert not again.publish_allowed()
+    errors = {m.key for m in again.messages if m.severity == analyze.ERROR}
+    assert errors == {sent["datasets"][0]["key"], sent["maps"][0]["key"]}
+
+
+def test_a_lost_map_resend_leaves_only_the_map_unconfirmed(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    server.document["publish_create_only"] = True
+    dialog.as_new_box.setChecked(True)
+
+    def answer(manifest):
+        if not manifest.get("datasets") and not manifest["dry_run"]:
+            raise URLError("connection reset")
+        return server.answer(manifest)
+
+    server.response = answer
+    run_analyze(dialog)
+    publish(dialog)
+    first, resend = applies(server)
+    (dataset,) = first["datasets"]
+    (created,) = first["maps"]
+    assert dataset["create_only"] is True and created["create_only"] is True
+    assert resend["maps"][0]["create_only"] is True
+    assert resend["maps"][0]["key"] == created["key"]
+    dialog.done(0)
+
+    server.document["publish_create_only"] = False
+    server.live[dataset["key"]] = "ds-job-2"
+    again, _ = make_dialog(server)
+    run_analyze(again)
+    assert not again.publish_allowed()
+    (error,) = [m for m in again.messages if m.severity == analyze.ERROR]
+    assert error.action == analyze.FIX_MAP_AS_NEW and error.key == created["key"]
+
+
+def test_create_only_leaves_a_held_replacement_for_review(make_dialog):
+    parks, lakes = point_layer("parks"), point_layer("lakes")
+    published(parks, "parks-key")
+    server = CatalogServer({"parks-key": "id-parks-key"})
+    server.document["publish_create_only"] = True
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        for result in response["results"]:
+            if result["dataset_key"] == "parks-key":
+                result.update(
+                    action="blocked",
+                    dataset_id="id-parks-key",
+                    job_id="held-job",
+                    run_id="held-run",
+                    review_reasons=["destructive_schema_change"],
+                )
+        return response
+
+    server.response = answer
+    dialog, _ = make_dialog(server, mode="layer", layers=[parks, lakes])
+    choose_level(dialog, "internal")
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    run_analyze(dialog)
+    assert "A051" in codes(dialog)
+    publish(dialog)
+    (sent,) = applies(server)
+    entries = sent_entries(sent)
+    assert "create_only" not in entries.pop("parks-key")
+    (fresh,) = entries.values()
+    assert fresh["create_only"] is True
+    (run,) = dialog.jobs.runs
+    outcomes = {d.key: d for d in run.outcome.datasets}
+    assert outcomes["parks-key"].state == publish_run.HELD
+    assert outcomes["parks-key"].reason == "destructive_schema_change"
+    assert outcomes[fresh["key"]].state == publish_run.PUBLISHED
+
+
+def test_a_refused_conditional_create_is_not_retried_as_an_update(make_dialog):
+    dialog, server, (parks,) = catalog_dialog(make_dialog, ("parks",), mode="layer")
+    server.document["publish_create_only"] = True
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    (preview,) = server.manifests[-1]["datasets"]
+    server.hidden.add(preview["key"])
+    publish(dialog)
+    (applied,) = applies(server)
+    (entry,) = applied["datasets"]
+    assert entry["key"] == preview["key"] and entry["create_only"] is True
+    assert "A050" in codes(dialog)
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
 
 
 @pytest.mark.parametrize("mode", ["layer", "map"])
