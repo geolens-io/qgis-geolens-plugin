@@ -2524,6 +2524,19 @@ def test_an_unfinished_dataset_of_a_duplicated_layer_goes_on_under_its_key(
     assert {entry["key"] for entry in applies(server)[before]["datasets"]} == keys
 
 
+def test_an_unfinished_new_map_keeps_the_name_typed_for_it(make_dialog, monkeypatch):
+    dialog, server, _ = as_new_dialog(make_dialog, ("internal", []), "internal")
+    server.prior.update(name="Town 2024", description="Old")
+    fill(dialog, name="Town 2025", description="New")
+    dialog.as_new_box.setChecked(True)
+    run_analyze(dialog)
+    stop_publish(dialog, server, 1, monkeypatch)
+    dialog.done(0)
+    again, _ = make_dialog(server)
+    assert again.name_edit.text() == "Town 2025"
+    assert again.summary_edit.toPlainText() == "New"
+
+
 def test_cancelling_analyze_keeps_publish_as_new(make_dialog):
     dialog, server, (parks,) = as_new_dialog(make_dialog, ("private", []), "internal")
     run_analyze(dialog)

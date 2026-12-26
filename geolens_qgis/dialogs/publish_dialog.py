@@ -1481,7 +1481,7 @@ class PublishDialog(QDialog):
         name = next((c["name"] for c in collections if sent and c["id"] == sent), None)
         if name is not None:
             self._refill("collection", name)
-        if self.mode == "map" and prior:
+        if self.mode == "map" and prior and self._linked_map(self._saved()):
             # Another name or description there is a change somebody made in
             # GeoLens, which the next publish must not undo by itself.
             if prior.get("name"):
