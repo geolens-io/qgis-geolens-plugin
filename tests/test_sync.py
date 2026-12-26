@@ -1602,18 +1602,60 @@ def test_a_reply_that_stops_the_sync_keeps_what_was_written(loaded, monkeypatch)
     assert [method for method, *_ in server.writes] == ["PATCH", "DELETE", "DELETE"]
 
 
-def test_a_layer_removed_during_the_sync_still_gets_a_report(loaded):
+@pytest.mark.parametrize("during", ["absent", "reopened", "other"])
+def test_a_create_cannot_be_repeated_after_its_layer_is_removed(
+    loaded, tmp_path, monkeypatch, during
+):
+    questions = []
+
+    def confirm(*args):
+        questions.append(args)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
     dock, layer = loaded(server := _Server())
-    server.gate = threading.Event()
     _add(layer)
+    assert layer.commitChanges()
+    layer_id = layer.id()
+    project = QgsProject.instance()
+    path = str(tmp_path / "roads.qgz")
+    assert project.write(path)
+    server.gate = threading.Event()
     try:
         dock.sync_active_layer()
-        QgsProject.instance().removeMapLayer(layer.id())
+        assert server.writing.wait(5)  # test-wait: switch projects during the POST
+        project.clear()
+        if during == "reopened":
+            assert project.read(path)
+            reopened = project.mapLayer(layer_id)
+            assert reopened.startEditing()
+            _rename(reopened, 1, "pending")
+        elif during == "other":
+            other = QgsVectorLayer("Point?field=name:string", "Other", "memory")
+            other.setId(layer_id)
+            assert other.setReadOnly(True)
+            project.addMapLayer(other)
     finally:
         server.gate.set()
     settle(dock)
+    if during == "other":
+        assert other.readOnly()
+        assert other.fields().names() == ["name"]
+    if during == "reopened":
+        assert reopened.isModified()
+        assert reopened.getFeature(_fid(reopened, 1))["name"] == "pending"
+        assert reopened.rollBack()
+    project.clear()
+    assert project.read(path)
+    layer = project.mapLayer(layer_id)
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not questions
     assert [method for method, *_ in server.writes] == ["POST"]
-    assert "Synchronized 1 change" in _shown(dock)
+    assert "could not be stored locally" in _shown(dock)
+    assert "Reload it with Add features" in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
 
 
 def test_a_stopped_sync_still_reports_its_kept_edits_as_unsynced(loaded):

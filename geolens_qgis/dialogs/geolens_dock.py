@@ -1596,7 +1596,7 @@ class GeoLensDock(QDockWidget):
 
         def finish(_=None, error=None):
             self._sync_stops.pop(layer_id, None)
-            self._synced(layer_id, editing, total, unsynced, outcome, error)
+            self._synced(layer_id, layer, editing, total, unsynced, outcome, error)
 
         # Edits made while the writes are in flight would join the edit
         # session that stores the new server IDs.
@@ -1611,21 +1611,26 @@ class GeoLensDock(QDockWidget):
             failed=lambda error: finish(error=error),
         )
 
-    def _synced(self, layer_id, editing, total, unsynced, outcome, error=None):
+    def _synced(self, layer_id, layer, editing, total, unsynced, outcome, error=None):
         """Apply what `_send_edits` got done to the layer and its baseline.
 
         `error` is what stopped the writes early, if anything.
         """
-        layer = QgsProject.instance().mapLayer(layer_id)
-        if layer is not None:
+        # A project opened during the request can reuse the layer ID.
+        # Only the original instance was locked while the request ran.
+        if QgsProject.instance().mapLayer(layer_id) is not layer:
+            layer = None
+        else:
             if self._managed_file(layer) in self._conflicted_files:
                 self._held.add(layer_id)
                 return
             layer.setReadOnly(False)
             if layer_id not in self.baselines:
-                return
+                layer = None
         if outcome.replaced:
-            self._stop_replaced_sync(layer_id, editing, outcome.created_one)
+            self._stop_replaced_sync(
+                layer_id, layer if editing else None, outcome.created_one
+            )
             return
         baseline = self.baselines.get(layer_id, {})
         # Only the PATCH was accepted. The local export may include empty
@@ -1642,8 +1647,8 @@ class GeoLensDock(QDockWidget):
         errors = list(outcome.errors)
         unaddressable = outcome.unaddressable
         created = [(fid, gid) for fid, gid, _ in outcome.created]
-        if created and layer is not None:
-            if not _store_created_ids(layer, created):
+        if created:
+            if layer is None or not _store_created_ids(layer, created):
                 unaddressable += len(created)
                 errors.append(
                     count_text(
@@ -1943,13 +1948,12 @@ class GeoLensDock(QDockWidget):
                         _read_file_again(layer)
                         layer.updateFields()
 
-    def _stop_replaced_sync(self, layer_id, editing, created_one=False):
+    def _stop_replaced_sync(self, layer_id, layer, created_one=False):
         # Feature ids may now name other features, so nothing may be written
         # from this layer again.
         self.baselines.pop(layer_id, None)
         self._update_actions()
-        layer = QgsProject.instance().mapLayer(layer_id)
-        if editing and layer is not None:
+        if layer is not None:
             layer.startEditing()
         if created_one:
             text = tr(
