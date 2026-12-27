@@ -493,6 +493,11 @@ class Record:
         }
         sources = identity.copy_sources(self.project, url)
         new_items = identity.new_items(self.project, url) if sources else {}
+
+        def recovered_copy(item, key):
+            # A pending job can save the copy's key before it returns an id.
+            return bool(sources.get(item)) and new_items.get(item) == key
+
         for dataset in outcome.datasets:
             item = self.layer_ids.get(dataset.key)
             layer = self._layer(item)
@@ -500,23 +505,22 @@ class Record:
                 continue
             before = identity.layer_entry(layer, url)
             same = before.get("manifest_key") == dataset.key
-            copied = bool(
-                before.get("dataset_id") and not same and not before.get("reference")
+            changed = bool(
+                not same
+                and not before.get("reference")
+                and (before.get("dataset_id") or before.get("manifest_key"))
             )
-            if copied and (dataset.state == PENDING or not dataset.dataset_id):
-                continue
-            # Analyze can recover the original without a stored dataset id.
-            # A pending job may already have saved the copy's key.
-            recovered = bool(
-                dataset.dataset_id
-                and sources.get(item)
-                and new_items.get(item) == dataset.key
-            )
+            recovered = recovered_copy(item, dataset.key)
+            if changed and (dataset.state == PENDING or not dataset.dataset_id):
+                # Keep the original link, or its key if that's all we have.
+                if before.get("dataset_id") or not recovered:
+                    continue
+            copied = bool(dataset.dataset_id and (changed or recovered))
             identity.record_layer(
                 layer,
                 url,
                 {
-                    **self._unfinished(outcome, before, copied or recovered),
+                    **self._unfinished(outcome, before, copied),
                     "manifest_key": dataset.key,
                     "dataset_id": dataset.dataset_id
                     or (before.get("dataset_id") if same else None),
@@ -556,7 +560,9 @@ class Record:
                 )
         result = outcome.map or {}
         links = result.get("links") if isinstance(result.get("links"), dict) else {}
-        copied = bool(before.get("map_id") and not same)
+        copied = recovered_copy("", self.map_key) or bool(
+            not same and (before.get("map_id") or before.get("manifest_key"))
+        )
         # Share and embed links come back once, from the publish that made them.
         identity.record_map(
             self.project,

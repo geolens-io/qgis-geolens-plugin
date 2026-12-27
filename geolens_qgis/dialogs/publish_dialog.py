@@ -431,7 +431,8 @@ class Original:
 
     # The layer it came from, "" for the map.
     item: str
-    id: str
+    # A stopped publish can leave a manifest key without a server id.
+    id: str | None
     label: str
     # Only current sharing can authorize a copy. The project history is for display.
     state: tuple | None
@@ -543,6 +544,9 @@ def apply_check(client, originals, owners, first_datasets, shown, agreed, guarde
                 return
             item = original.item
             if item not in entries or (not datasets and item and original.made):
+                continue
+            if original.id is None:
+                checks.append((original, None))
                 continue
             read = client.dataset_detail if item else client.map_detail
             try:
@@ -3126,6 +3130,17 @@ class PublishDialog(QDialog):
             ),
         )
 
+    def _copy_without_id(self, item, entry, saved) -> bool:
+        """Whether Publish as new drops a key whose target is still unknown."""
+        key = entry.get("manifest_key")
+        return bool(
+            isinstance(key, str)
+            and key
+            and not entry.get("dataset_id" if item else "map_id")
+            and self._publishes_as_new(item, entry, saved)
+            and key not in self._unsent_sources.get(saved.url, {}).get(item, {})
+        )
+
     def _originals(self, saved) -> list[Original]:
         """Items to check before copying, hidden layers first and the map last.
         A selection can have both a source and a previously published subset.
@@ -3157,9 +3172,10 @@ class PublishDialog(QDialog):
                 if shown
                 else tr("{layer} (hidden)").format(layer=layer.name())
             )
-            for origin in dict.fromkeys((source, dataset_id)):
-                if not origin:
-                    continue
+            origins = [source] if source else []
+            if dataset_id or self._copy_without_id(layer.id(), entry, saved):
+                origins.append(dataset_id)
+            for origin in dict.fromkeys(origins):
                 (items if shown else hidden).append(
                     Original(
                         item=layer.id(),
@@ -3174,14 +3190,14 @@ class PublishDialog(QDialog):
         made = bool(self._linked_map(saved) and entry.get("unfinished"))
         if (
             self.mode == "map"
-            and entry.get("map_id")
+            and (entry.get("map_id") or self._copy_without_id("", entry, saved))
             and (made or not self._linked_map(saved))
         ):
             name = self._map_name or self._analyzed_name or tr("Map")
             items.append(
                 Original(
                     item="",
-                    id=entry["map_id"],
+                    id=entry.get("map_id") or None,
                     label=tr("Map: {name}").format(name=name),
                     state=self._map_state,
                     remembered=last_known(entry.get("visibility"), entry.get("groups")),
@@ -4137,7 +4153,7 @@ class PublishDialog(QDialog):
             sources.pop(item, None)
             unsent.pop(item, None)
         for original in self._recovered:
-            if original.item in sent:
+            if original.item in sent and original.id is not None:
                 sources.setdefault(original.item, []).append(original.id)
         for item, key in sent.items():
             if item in sources or entries[item].get("manifest_key") != key:
@@ -4160,9 +4176,8 @@ class PublishDialog(QDialog):
                 and isinstance(original, str)
                 and original != items[item]
                 and original in self._key_owners
-                and self._key_owners[original] != item
             ):
-                items[self._key_owners[original]] = original
+                items.setdefault(self._key_owners[original], original)
         identity.remember_new_items(self.project, saved.url, items)
         # A retry in this dialog needs the same reservations as a reopened one.
         self._resume_as_new(saved, items)

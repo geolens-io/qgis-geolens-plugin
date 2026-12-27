@@ -3310,15 +3310,20 @@ def test_a_copy_finished_after_cancellation_warns_before_overwrite(
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == again["key"]
 
 
-def lost_map_copy(make_dialog, level):
+def lost_map_copy(make_dialog, level=None):
+    """Lose the reply to a first publish or a copy of a map shared at `level`."""
     roads = point_layer("roads")
     roads.setCustomProperty("geolens/dataset_id", "roads-id")
     roads.setCustomProperty("geolens/server", SERVER)
-    dialog, server, _ = catalog_dialog(make_dialog, ())
-    server.prior.update(name="Original", visibility=level, groups=[])
+    maps = {}
+    if level is None:
+        dialog, server = make_dialog(CatalogServer({}))
+    else:
+        dialog, server, _ = catalog_dialog(make_dialog, ())
+        server.prior.update(name="Original", visibility=level, groups=[])
+        maps["map-key"] = MAP_ID
     copy_id = "3c6227ea-b31d-48db-97f3-d5c12525b384"
     fresh_id = "7f0b3607-95b1-41f9-9f64-83c487b2b369"
-    maps = {"map-key": MAP_ID}
 
     def answer(manifest):
         original = server.prior
@@ -3331,7 +3336,7 @@ def lost_map_copy(make_dialog, level):
         result["action"] = "update" if key in maps else "create"
         result["map_id"] = maps.get(key)
         if not manifest["dry_run"]:
-            if len(maps) == 1:
+            if copy_id not in maps.values():
                 maps[key] = copy_id
                 server.map_details[copy_id] = {"visibility": "private", "groups": []}
                 raise URLError("connection reset")
@@ -3340,7 +3345,8 @@ def lost_map_copy(make_dialog, level):
 
     server.response = answer
     choose_level(dialog, "private")
-    dialog.as_new_box.setChecked(True)
+    if level is not None:
+        dialog.as_new_box.setChecked(True)
     dialog.name_edit.setText("Copy")
     dialog.summary_edit.setPlainText("First version")
     dialog.overwrite_prompt = lambda info: pytest.fail("The copy is new")
@@ -3354,7 +3360,7 @@ def lost_map_copy(make_dialog, level):
     key = created["key"]
     project = QgsProject.instance()
     assert maps[key] == copy_id and key != "map-key"
-    assert identity.map_entry(project, SERVER)["map_id"] == MAP_ID
+    assert identity.map_entry(project, SERVER).get("map_id") == maps.get("map-key")
     assert identity.new_items(project, SERVER)[""] == key
     dialog.done(0)
     return server, maps, key
@@ -3860,6 +3866,80 @@ def test_copies_made_before_a_publish_stopped_are_asked_about_too(
     assert go_on(last, "public", publish_module.CANCEL) == []
 
 
+def test_a_recovered_map_needs_consent_after_a_layer_job_failed(request):
+    open_dialog = request.getfixturevalue("make_dialog")
+    server, maps, original = lost_map_copy(open_dialog)
+    parks = point_layer("parks")
+    dialog, _ = open_dialog(server)
+    dialog.name_edit.setText("Copy")
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+    dialog.wider_prompt = lambda copies: publish_module.KEEP
+    server.job_status["job-2"] = "failed"
+    publish(dialog)
+    dialog.done(0)
+
+    _, upload, resend = applies(server)
+    (created,) = resend["maps"]
+    key = created["key"]
+    assert key != original and key == upload["maps"][0]["key"]
+    assert created["visibility"] == "private"
+    (kept,) = created["layers"]
+    assert kept["dataset_id"] == "roads-id"
+    project = QgsProject.instance()
+    linked = identity.map_entry(project, SERVER)
+    assert linked["map_id"] == maps[key] and linked["manifest_key"] == key
+    server.map_details[maps[key]] = {
+        "name": "Copy",
+        "visibility": "private",
+        "groups": [],
+    }
+
+    again, _ = open_dialog(server)
+    again.in_map[parks.id()].setChecked(False)
+    asked = go_on(again, "internal", publish_module.KEEP)
+    assert asked == [[("Map: Copy", NOW["private"], NOW["internal"])]]
+    (update,) = applies(server)[-1]["maps"]
+    assert update["key"] == key and update.get("visibility", "private") == "private"
+    assert "unfinished" not in identity.map_entry(project, SERVER)
+
+
+@pytest.mark.usefixtures("make_dialog")
+@pytest.mark.parametrize("key_only", [True, False])
+def test_a_partial_publish_keeps_key_only_originals_until_linked(key_only):
+    project = QgsProject.instance()
+    parks = point_layer("parks")
+    if key_only:
+        identity.record_layer(parks, SERVER, {"manifest_key": "original-parks"})
+        identity.record_map(project, SERVER, {"manifest_key": "original-town"})
+    identity.remember_new_items(project, SERVER, {parks.id(): "parks", "": "town"})
+    record = publish_run.Record(project, SERVER, {"parks": parks.id()}, map_key="town")
+    dataset = publish_run.DatasetOutcome(
+        "parks", "Parks", "create", publish_run.PENDING
+    )
+    record.write(publish_run.Outcome(applied=True, datasets=[dataset]))
+    pending = identity.layer_entry(parks, SERVER)
+    assert pending["manifest_key"] == ("original-parks" if key_only else "parks")
+
+    dataset.state = publish_run.PUBLISHED
+    dataset.dataset_id = "parks-id"
+    failed = publish_run.DatasetOutcome("lakes", "Lakes", "create", publish_run.FAILED)
+    record.write(
+        publish_run.Outcome(
+            applied=True,
+            datasets=[dataset, failed],
+            map={"action": "create", "map_id": MAP_ID},
+        )
+    )
+    layer = identity.layer_entry(parks, SERVER)
+    town = identity.map_entry(project, SERVER)
+    assert layer["manifest_key"] == "parks" and layer["dataset_id"] == "parks-id"
+    assert town["manifest_key"] == "town" and town["map_id"] == MAP_ID
+    assert bool(layer.get("unfinished")) == key_only
+    assert bool(town.get("unfinished")) == key_only
+
+
 @pytest.mark.parametrize("key_saved", [False, True])
 def test_a_recovered_copy_needs_consent_after_another_job_failed(
     request, monkeypatch, key_saved
@@ -4025,8 +4105,12 @@ def test_an_unfinished_new_map_keeps_the_name_typed_for_it(make_dialog, monkeypa
     assert again.summary_edit.toPlainText() == "New"
 
 
-def test_cancelling_analyze_keeps_publish_as_new(make_dialog):
+@pytest.mark.parametrize("key_only", [False, True])
+def test_cancelling_analyze_keeps_publish_as_new(make_dialog, key_only):
     dialog, server, (parks,) = as_new_dialog(make_dialog, ("private", []), "internal")
+    if key_only:
+        identity.record_layer(parks, SERVER, {"manifest_key": "parks-key"})
+    assert parks.startEditing()
     run_analyze(dialog)
     dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
 
@@ -4036,12 +4120,23 @@ def test_cancelling_analyze_keeps_publish_as_new(make_dialog):
 
     dialog.wider_prompt = change
     publish(dialog)
+    assert parks.featureCount() == 2
+    assert "Run Analyze again." in dialog.messages[0].message
     assert not applies(server) and dialog.as_new_box.isChecked()
     dialog.analyze()
     dialog.cancel_running()
     settle(dialog)
     assert "Analyze was cancelled" in dialog.status.text()
     assert dialog.as_new_box.isChecked()
+
+    asked = go_on(dialog, "internal", publish_module.KEEP)
+    label = "id-parks-key" if key_only else "parks"
+    assert asked == [[(label, NOW["private"], NOW["internal"])]]
+    sent = applies(server)[0]
+    (copy,) = sent["datasets"]
+    assert copy["key"] != "parks-key" and copy["visibility"] == "private"
+    assert sent["maps"][0]["key"] != "map-key"
+    assert parks.rollBack()
 
 
 @pytest.mark.parametrize("answer", [publish_module.WIDEN, publish_module.KEEP])
