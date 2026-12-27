@@ -90,7 +90,7 @@ Analyze lists each layer it skips and the style settings it knows GeoLens can't 
 
 ### Limits
 
-- **A change someone else makes between Analyze and Publish isn't detected.** If they edit a published layer's data after you ran Analyze, the warning doesn't mention it and Publish replaces their edit. Run Analyze again just before publishing, and coordinate with anyone else who edits the same layers.
+- **Another publish can finish after Analyze.** Even if Analyze says a layer is unchanged, the plugin asks before publishing it again. If another session publishes a different version in the meantime, **Continue** can replace that version. Run Analyze again if you're unsure, or choose **Publish as new** to keep both versions.
 - On older servers, A099 may say "GeoLens didn't confirm the earlier publish." This can happen if you saved the project while publishing and QGIS closed unexpectedly, even before it sent the request. Wait and run **Analyze** again to find items the server finished creating. If an item is still missing, the plugin can't safely reuse its key. Select that message for the item and click **Run fix** to prepare a new copy. If the earlier publish finishes later, you may get two copies.
 - A bug in QGIS, seen on QGIS 4.4 for macOS, can in rare cases keep a background step from starting. If Analyze or Publish shows no progress, click **Cancel Analyze** or **Cancel Publish**, then run Analyze again. If the dialog doesn't get past reading the server's capabilities, close it and open it again.
 - The basemap isn't published while an unticked tile layer lies below it.

@@ -729,12 +729,16 @@ class OverwriteDialog(QDialog):
             )
         else:
             self.setWindowTitle(tr("Overwrite on GeoLens?"))
-            lines = [
-                tr("This publish replaces or updates items on {server}:").format(
-                    server=server
-                )
-            ]
-            summary_name = tr("What this publish replaces")
+            if info.skipped and not (info.map_name or info.datasets):
+                lines = [tr("Connected to {server}.").format(server=server)]
+                summary_name = self.windowTitle()
+            else:
+                lines = [
+                    tr("This publish replaces or updates items on {server}:").format(
+                        server=server
+                    )
+                ]
+                summary_name = tr("What this publish replaces")
             copy_note = tr(
                 "Publish as new keeps those items as they are and publishes "
                 "new ones instead."
@@ -748,6 +752,11 @@ class OverwriteDialog(QDialog):
             lines.append("• " + text)
         for name in info.datasets:
             lines.append("• " + tr("Data: {name}").format(name=name))
+        if info.skipped:
+            lines.append(tr("Continue may overwrite edits made since Analyze."))
+            lines += [
+                "• " + tr("Data: {name}").format(name=name) for name in info.skipped
+            ]
         lines += ["• " + text for text in info.edited]
         if info.created_map and not info.reused:
             lines.append(

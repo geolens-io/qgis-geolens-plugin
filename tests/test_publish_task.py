@@ -337,7 +337,8 @@ def completed_skip(key):
     }
 
 
-def test_an_unchanged_web_layer_keeps_the_note_without_asking_to_overwrite(make_dialog):
+@pytest.mark.parametrize("choice", [publish_module.CANCEL, publish_module.CONTINUE])
+def test_a_completed_skip_warns_before_upload_and_keeps_the_note(make_dialog, choice):
     parks = point_layer("parks")
     published(parks, "parks-key")
     server = PublishServer(dataset_action="skip")
@@ -360,11 +361,24 @@ def test_an_unchanged_web_layer_keeps_the_note_without_asking_to_overwrite(make_
     dialog, _ = make_dialog(server, mode="layer", layers=[parks])
     dialog.sharing_combo.setCurrentIndex(0)
     asked = []
-    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
+    dialog.overwrite_prompt = lambda info: asked.append(info) or choice
     run_analyze(dialog)
     assert any(m.code == "A053" and m.severity == "info" for m in dialog.messages)
+    analyzed = list(server.uploads)
+    if choice == publish_module.CANCEL:
+        # Another session finished a different publish under this key.
+        server.dataset_action = "update"
+        server.response = server.answer
     publish(dialog)
-    assert not asked
+    (info,) = asked
+    assert not info.edited
+    summary = publish_module.OverwriteDialog(info, SERVER).summary.text()
+    assert "Data: parks" in summary and SERVER in summary
+    assert "Continue may overwrite edits made since Analyze." in summary
+    assert "replaces or updates" not in summary
+    if choice == publish_module.CANCEL:
+        assert server.uploads == analyzed and not applies(server)
+        return
     (sent,) = applies(server)
     assert sent["datasets"][0]["key"] == "parks-key"
     assert dialog.jobs.tree.topLevelItem(0).text(0) == "parks (work)"
@@ -372,7 +386,7 @@ def test_an_unchanged_web_layer_keeps_the_note_without_asking_to_overwrite(make_
     assert server.cancelled == server.uploads
 
 
-def test_only_a_complete_dry_run_of_unchanged_datasets_needs_no_confirmation():
+def test_skipped_datasets_need_confirmation_even_after_a_complete_dry_run():
     parks, lakes = completed_skip("parks"), completed_skip("lakes")
     manifest = {"datasets": [{"key": "parks"}, {"key": "lakes"}]}
 
@@ -392,7 +406,7 @@ def test_only_a_complete_dry_run_of_unchanged_datasets_needs_no_confirmation():
             styling="",
         )
 
-    assert warning([parks, lakes]) is None
+    assert warning([parks, lakes])
     assert warning([parks])
     assert warning([parks, parks])
     assert warning([parks, lakes, None])
@@ -810,6 +824,47 @@ def skip_at_apply(server, pending):
     server.response = answer
 
 
+@pytest.mark.parametrize("pending", [{}, {"job_pending": True}])
+@pytest.mark.parametrize(
+    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
+)
+def test_a_skip_without_a_dataset_id_asks_before_retrying(request, pending, choice):
+    open_dialog = request.getfixturevalue("make_dialog")
+    parks = point_layer("parks")
+    server = PublishServer(dataset_action="skip")
+    server.document["publish_create_only"] = True
+    skip_at_apply(server, pending)
+    dialog, _ = open_dialog(server, mode="layer", layers=[parks])
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    analyzed = list(server.uploads)
+    key = server.manifests[-1]["datasets"][0]["key"]
+    if choice != publish_module.CONTINUE:
+        server.dataset_action = (
+            "create" if choice == publish_module.AS_NEW else "update"
+        )
+        server.response = server.answer
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or choice
+    publish(dialog)
+    (info,) = asked
+    summary = publish_module.OverwriteDialog(info, SERVER).summary.text()
+    assert "Data: parks" in summary and "may overwrite edits" in summary
+    if choice == publish_module.CANCEL:
+        assert server.uploads == analyzed and not applies(server)
+        return
+    (sent,) = applies(server)
+    (entry,) = sent["datasets"]
+    if choice == publish_module.AS_NEW:
+        assert entry["key"] != key and entry["create_only"] is True
+    else:
+        assert entry["key"] == key and "create_only" not in entry
+        assert server.polls["earlier"] >= 2
+        assert identity.layer_entry(parks, SERVER)["dataset_id"] == dataset_id(
+            "earlier"
+        )
+
+
 def analyze_deleted_layer(open_dialog, tmp_path, pending):
     from test_publish_choices import geojson_layer
 
@@ -820,6 +875,7 @@ def analyze_deleted_layer(open_dialog, tmp_path, pending):
     server.document["server"]["version"] = "1.35.0"
     skip_at_apply(server, pending)
     dialog, _ = open_dialog(server, mode="layer", layers=[parks])
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
     dialog.sharing_combo.setCurrentIndex(1)
     run_analyze(dialog)
     return dialog, server, parks.id()
@@ -1749,6 +1805,40 @@ def test_compare_shows_the_published_layer_added_to_a_new_map(make_dialog, choic
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == key
     saved = identity.map_entry(QgsProject.instance(), SERVER)
     assert (saved["map_id"], saved["name"]) == (MAP_ID, "Town")
+
+
+def test_a_mixed_map_names_both_skips_separately_from_the_update(request):
+    open_dialog = request.getfixturevalue("make_dialog")
+    for name in ("parks", "lakes", "trails", "roads"):
+        point_layer(name)
+    server = PublishServer()
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        if manifest["dry_run"]:
+            for entry, result in zip(manifest["datasets"], response["results"]):
+                if entry["title"] == "parks":
+                    result.update(completed_skip(entry["key"]))
+                elif entry["title"] == "lakes":
+                    result.update(action="skip", job_id="earlier", job_pending=True)
+                elif entry["title"] == "trails":
+                    result["action"] = "update"
+        return response
+
+    server.response = answer
+    dialog, _ = open_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    analyzed = list(server.uploads)
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
+    publish(dialog)
+    (info,) = asked
+    summary = publish_module.OverwriteDialog(info, SERVER).summary.text()
+    updates, skips = summary.split("Continue may overwrite edits made since Analyze.")
+    assert "Data: trails" in updates and "Data: roads" not in summary
+    assert "Data: parks" in skips and "Data: lakes" in skips
+    assert server.uploads == analyzed and not applies(server)
 
 
 def test_reuse_needs_a_new_map_and_completed_skips():

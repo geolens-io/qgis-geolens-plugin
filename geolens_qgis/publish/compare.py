@@ -66,6 +66,7 @@ class Overwrite:
     styling: str = ""
     changes: list[tuple[str, str]] = field(default_factory=list)
     reused: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
 
 
 def _dataset_inputs(entry: dict, manifest: dict) -> tuple[dict, str | None]:
@@ -197,7 +198,7 @@ def overwrite(
     styling: str,
     map_name: str = "",
 ) -> Overwrite | None:
-    """What publishing `manifest` replaces, or None when it replaces nothing.
+    """What publishing `manifest` could replace, or None when nothing is at risk.
 
     `response` is the dry run of `manifest`. `map_entry` records the linked map
     or is empty for an unlinked map. `map_name` is the linked map's name on the
@@ -224,10 +225,14 @@ def overwrite(
         map_name = map_id
     replaces_map = bool(map_entry.get("map_id")) and bool(map_layers(manifest))
     updated = updated_keys(response)
-    if not (replaces_map or published_keys or updated or edited):
-        return None
-    unchanged = not map_entry and _all_unchanged(manifest, response, published_keys)
-    if unchanged and not manifest.get("maps") and response.get("maps") == []:
+    # Apply compares with the latest job under each key. Another publish
+    # can turn even a completed skip into a replacement after Analyze.
+    skipped = [
+        str(r["dataset_key"])
+        for r in results
+        if r.get("action") == "skip" and r.get("dataset_key")
+    ]
+    if not (replaces_map or published_keys or updated or skipped or edited):
         return None
     found = Overwrite(edited=edited, styling=styling if replaces_map else "")
     if sent and not replaces_map:
@@ -252,7 +257,7 @@ def overwrite(
     found.changes = changes(manifest, results, maps, names, map_entry, new_map=new_map)
     if (
         new_map
-        and unchanged
+        and _all_unchanged(manifest, response, published_keys)
         and found.created_map
         and not maps[0].get("errors")
         and isinstance(maps[0].get("messages"), list)
@@ -263,6 +268,8 @@ def overwrite(
         and not any(kind == REMOVED for kind, _ in found.changes)
     ):
         found.reused = [names.get(d["key"], d["key"]) for d in manifest["datasets"]]
+    else:
+        found.skipped = [names.get(key, key) for key in skipped]
     return found
 
 
