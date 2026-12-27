@@ -3860,6 +3860,56 @@ def test_copies_made_before_a_publish_stopped_are_asked_about_too(
     assert go_on(last, "public", publish_module.CANCEL) == []
 
 
+@pytest.mark.parametrize("key_saved", [False, True])
+def test_a_recovered_copy_needs_consent_after_another_job_failed(
+    request, monkeypatch, key_saved
+):
+    open_dialog = request.getfixturevalue("make_dialog")
+    parks = point_layer("parks")
+    identity.record_layer(parks, SERVER, {"manifest_key": "parks-key"})
+    server = CatalogServer({"parks-key": "id-parks-key"})
+    server.document["publish_create_only"] = True
+    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+
+    def prepare(layers, choice):
+        dialog, _ = open_dialog(server, mode="layer", layers=layers)
+        choose_level(dialog, "internal")
+        run_analyze(dialog)
+        dialog.overwrite_prompt = lambda info: choice
+        dialog.wider_prompt = lambda copies: publish_module.KEEP
+        return dialog
+
+    if key_saved:
+        dialog = prepare([parks], publish_module.AS_NEW)
+        with monkeypatch.context() as waiting:
+            waiting.setattr(publish_run, "DEADLINE_SECONDS", 0)
+            publish(dialog)
+        dialog.done(0)
+        pending = identity.layer_entry(parks, SERVER)
+        assert not pending.get("dataset_id")
+        server.job_status[server.uploads[-1]] = "failed"
+
+    choice = publish_module.CONTINUE if key_saved else publish_module.AS_NEW
+    dialog = prepare([parks, point_layer("lakes")], choice)
+    stop_publish(dialog, server, 1, monkeypatch, "job failed")
+    dialog.done(0)
+    sent, _ = applies(server)[-1]["datasets"]
+    key = sent["key"]
+    assert key != "parks-key" and sent["visibility"] == "private"
+    if key_saved:
+        assert key == pending["manifest_key"]
+    linked = identity.layer_entry(parks, SERVER)
+    assert linked["manifest_key"] == key and linked["dataset_id"]
+    server.live[key] = linked["dataset_id"]
+
+    again, _ = open_dialog(server, mode="layer", layers=[parks])
+    asked = go_on(again, "internal", publish_module.KEEP)
+    assert asked == [[("parks", NOW["private"], NOW["internal"])]]
+    (update,) = applies(server)[-1]["datasets"]
+    assert update["key"] == key and update.get("visibility", "private") == "private"
+    assert "unfinished" not in identity.layer_entry(parks, SERVER)
+
+
 def test_an_unfinished_copy_deleted_in_geolens_is_asked_about_before_it_is_made_again(
     make_dialog, monkeypatch
 ):

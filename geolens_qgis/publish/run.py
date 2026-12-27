@@ -491,8 +491,11 @@ class Record:
             }
             for entry in self.manifest.get("datasets") or ()
         }
+        sources = identity.copy_sources(self.project, url)
+        new_items = identity.new_items(self.project, url) if sources else {}
         for dataset in outcome.datasets:
-            layer = self._layer(self.layer_ids.get(dataset.key))
+            item = self.layer_ids.get(dataset.key)
+            layer = self._layer(item)
             if layer is None or dataset.state == FAILED:
                 continue
             before = identity.layer_entry(layer, url)
@@ -502,11 +505,18 @@ class Record:
             )
             if copied and (dataset.state == PENDING or not dataset.dataset_id):
                 continue
+            # Analyze can recover the original without a stored dataset id.
+            # A pending job may already have saved the copy's key.
+            recovered = bool(
+                dataset.dataset_id
+                and sources.get(item)
+                and new_items.get(item) == dataset.key
+            )
             identity.record_layer(
                 layer,
                 url,
                 {
-                    **self._unfinished(outcome, before, copied),
+                    **self._unfinished(outcome, before, copied or recovered),
                     "manifest_key": dataset.key,
                     "dataset_id": dataset.dataset_id
                     or (before.get("dataset_id") if same else None),

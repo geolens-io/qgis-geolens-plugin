@@ -386,9 +386,10 @@ def test_a_completed_skip_warns_before_upload_and_keeps_the_note(make_dialog, ch
     assert server.cancelled == server.uploads
 
 
+@pytest.mark.parametrize("how", ["question", "checkbox"])
 @pytest.mark.parametrize("choice", ["keep", "widen", "cancel", "changed"])
 def test_publish_as_new_checks_the_private_dataset_found_by_analyze(
-    make_dialog, monkeypatch, choice
+    make_dialog, monkeypatch, choice, how
 ):
     parks = point_layer("parks")
     # The first publish stopped before it could record the completed job's id.
@@ -401,16 +402,23 @@ def test_publish_as_new_checks_the_private_dataset_found_by_analyze(
         response = server.answer(manifest)
         if manifest["dry_run"]:
             (result,) = response["results"]
-            result.update(completed_skip("parks-key"))
+            if result["dataset_key"] == "parks-key":
+                result.update(completed_skip("parks-key"))
         return response
 
     server.response = answer
     dialog, _ = make_dialog(server, mode="layer", layers=[parks])
     choose(dialog, "private")
     run_analyze(dialog)
-    analyzed = list(server.uploads)
     choose(dialog, "internal")
-    dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+    if how == "checkbox":
+        dialog.as_new_box.click()
+        run_analyze(dialog)
+        assert server.manifests[-1]["datasets"][0]["visibility"] == "private"
+        dialog.overwrite_prompt = lambda info: pytest.fail("The copy is new")
+    else:
+        dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+    analyzed = list(server.uploads)
     dialog.wider_prompt = None
     asked = []
 
@@ -434,7 +442,7 @@ def test_publish_as_new_checks_the_private_dataset_found_by_analyze(
     assert asked == [("owner and administrators", "your organization", True)]
     if choice == "cancel":
         assert server.uploads == analyzed and not applies(server)
-        assert not dialog.as_new_box.isChecked()
+        assert dialog.as_new_box.isChecked() == (how == "checkbox")
         assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
     elif choice == "changed":
         assert not applies(server)
@@ -536,8 +544,9 @@ def test_publish_as_new_rechecks_the_recovered_source_on_retry(
     assert entry["visibility"] == "private" and entry["groups"] == [GROUP]
 
 
+@pytest.mark.parametrize("source", ["private", "missing"])
 def test_recovered_source_stays_until_the_copy_has_a_dataset_id(
-    request, tmp_path, monkeypatch
+    request, tmp_path, monkeypatch, source
 ):
     from test_publish_choices import CatalogServer, geojson_layer
 
@@ -551,14 +560,14 @@ def test_recovered_source_stays_until_the_copy_has_a_dataset_id(
     server.details["id-parks-key"] = {"visibility": "private", "groups": []}
     path = str(tmp_path / "parks.qgz")
 
-    def send(choice):
+    def send(choice, answer=publish_module.KEEP):
         layer = project.mapLayer(item)
         dialog, _ = open_dialog(server, mode="layer", layers=[layer])
         choose(dialog, "internal")
         run_analyze(dialog)
         dialog.overwrite_prompt = lambda info: choice
         asked = []
-        dialog.wider_prompt = lambda copies: asked.extend(copies) or publish_module.KEEP
+        dialog.wider_prompt = lambda copies: asked.extend(copies) or answer
         publish(dialog)
         dialog.done(0)
         return asked, identity.layer_entry(layer, SERVER)
@@ -574,15 +583,22 @@ def test_recovered_source_stays_until_the_copy_has_a_dataset_id(
             # The accepted job failed after QGIS stopped waiting. The next
             # Analyze can create under the same key, still without a target id.
             server.job_status[server.uploads[-1]] = "failed"
+            if source == "missing" and choice == publish_module.AS_NEW:
+                del server.live["parks-key"]
+                del server.details["id-parks-key"]
+                expected = [("id-parks-key", "unknown", "your organization")]
             assert project.write(path)
             project.clear()
             assert project.read(path)
 
-    asked, linked = send(publish_module.CONTINUE)
+    answer = publish_module.WIDEN if source == "missing" else publish_module.KEEP
+    asked, linked = send(publish_module.CONTINUE, answer)
     assert asked == expected
     key = linked["manifest_key"]
     sent = [m["datasets"][0] for m in applies(server)]
-    assert [(d["key"], d["visibility"]) for d in sent] == [(key, "private")] * 3
+    assert [d["key"] for d in sent] == [key] * 3
+    final = "internal" if source == "missing" else "private"
+    assert [d["visibility"] for d in sent] == ["private", "private", final]
 
     # A later copy takes its sharing from the now-linked dataset.
     server.live[key] = linked["dataset_id"]
@@ -592,7 +608,8 @@ def test_recovered_source_stays_until_the_copy_has_a_dataset_id(
     assert applies(server)[-1]["datasets"][0]["visibility"] == "internal"
 
 
-def test_publish_as_new_resumes_only_sent_keys_after_reopen(request, tmp_path):
+@pytest.mark.parametrize("update", [False, True])
+def test_publish_as_new_resumes_only_sent_keys_after_reopen(request, tmp_path, update):
     from test_publish_choices import CatalogServer, geojson_layer
 
     open_dialog = request.getfixturevalue("make_dialog")
@@ -600,12 +617,20 @@ def test_publish_as_new_resumes_only_sent_keys_after_reopen(request, tmp_path):
     parks = project.addMapLayer(geojson_layer(tmp_path, "parks"))
     published(parks, "parks-key")
     parks_id = parks.id()
-    identity.remember_new_items(project, SERVER, {parks_id: "pending-parks"})
+    pending = {parks_id: "pending-parks"}
     lakes = point_layer("lakes")
     published(lakes, "lakes-key")
     other = point_layer("other")
     published(other, "other-key")
     other_id = other.id()
+    if update:
+        identity.record_map(
+            project, SERVER, {"manifest_key": "map-key", "map_id": MAP_ID}
+        )
+        pending.update(
+            {"": "pending-map", lakes.id(): "pending-lakes", other_id: "pending-other"}
+        )
+    identity.remember_new_items(project, SERVER, pending)
     server = CatalogServer(
         {
             "parks-key": "id-parks-key",
@@ -617,19 +642,27 @@ def test_publish_as_new_resumes_only_sent_keys_after_reopen(request, tmp_path):
     dialog, _ = open_dialog(server)
     dialog.in_map[parks_id].setChecked(False)
     dialog.in_map[other_id].setChecked(False)
+    if update:
+        assert dialog.as_new_box.isChecked()
+        dialog.as_new_box.click()
     choose(dialog, "private")
     run_analyze(dialog)
-    dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
+    choice = publish_module.CONTINUE if update else publish_module.AS_NEW
+    dialog.overwrite_prompt = lambda info: choice
     publish(dialog)
     (sent,) = applies(server)[0]["datasets"]
-    assert sent["key"] != "lakes-key"
+    assert (sent["key"] == "lakes-key") == update
     dialog.done(0)
     path = str(tmp_path / "layers.qgz")
     assert project.write(path)
     project.clear()
     assert project.read(path)
     pending = identity.new_items(project, SERVER)
-    assert pending[parks_id] == "pending-parks" and other_id not in pending
+    assert pending[parks_id] == "pending-parks"
+    if update:
+        assert pending[other_id] == "pending-other"
+    else:
+        assert other_id not in pending
     again, _ = open_dialog(server, mode="layer", layers=[project.mapLayer(parks_id)])
     choose(again, "private")
     run_analyze(again)
