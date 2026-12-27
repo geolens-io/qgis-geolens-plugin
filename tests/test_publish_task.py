@@ -805,6 +805,21 @@ def skip_at_apply(server, pending):
     server.response = answer
 
 
+def analyze_deleted_layer(open_dialog, tmp_path, pending):
+    from test_publish_choices import geojson_layer
+
+    project = QgsProject.instance()
+    parks = project.addMapLayer(geojson_layer(tmp_path, "parks"))
+    published(parks, "parks-key")
+    server = PublishServer()
+    server.document["server"]["version"] = "1.35.0"
+    skip_at_apply(server, pending)
+    dialog, _ = open_dialog(server, mode="layer", layers=[parks])
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    return dialog, server, parks.id()
+
+
 @pytest.mark.parametrize("pending", [{}, {"job_pending": True}])
 @pytest.mark.parametrize(
     "late, repeat", [(False, None), (True, None), (True, "task"), (True, "dock")]
@@ -813,20 +828,10 @@ def skip_at_apply(server, pending):
 def test_skip_retry_after_project_reopen(
     request, monkeypatch, tmp_path, pending, late, repeat, status
 ):
-    from test_publish_choices import geojson_layer
-
     open_dialog = request.getfixturevalue("make_dialog")
     project = QgsProject.instance()
-    parks = project.addMapLayer(geojson_layer(tmp_path, "parks"))
-    published(parks, "parks-key")
-    layer_id = parks.id()
-    server = PublishServer()
-    server.document["server"]["version"] = "1.35.0"
-    skip_at_apply(server, pending)
+    dialog, server, layer_id = analyze_deleted_layer(open_dialog, tmp_path, pending)
     server.job_status["earlier"] = status
-    dialog, _ = open_dialog(server, mode="layer", layers=[parks])
-    dialog.sharing_combo.setCurrentIndex(1)
-    run_analyze(dialog)
     if late:
         monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
     publish(dialog)
@@ -855,6 +860,12 @@ def test_skip_retry_after_project_reopen(
     for followed in dock.runs:
         assert followed.outcome.unconfirmed == ({key} if unknown else set())
     assert ("Check GeoLens before publishing again" in dialog.status.text()) == unknown
+    check_retry_after_reopen(open_dialog, dialog, server, tmp_path, layer_id, unknown)
+
+
+def check_retry_after_reopen(open_dialog, dialog, server, tmp_path, layer_id, unknown):
+    project = QgsProject.instance()
+    key = "dataset:parks-key"
     dialog.done(0)
     path = str(tmp_path / "parks.qgz")
     assert project.write(path)
@@ -866,6 +877,129 @@ def test_skip_retry_after_project_reopen(
     run_analyze(again)
     assert server.manifests[-1]["datasets"][0]["key"] == "parks-key"
     assert again.publish_allowed() == (not unknown)
+
+
+@pytest.mark.parametrize("old", ["failed", "cancelled"])
+@pytest.mark.parametrize(
+    "when, new",
+    [
+        ("before", "failed"),
+        ("before", "unknown"),
+        ("upload", "failed"),
+        ("upload", "cancelled"),
+        ("upload", "complete"),
+        ("upload", "unknown"),
+        ("after", "failed"),
+        ("after", "unknown"),
+    ],
+)
+def test_skip_becomes_create_when_the_first_job_ends(
+    request, monkeypatch, tmp_path, old, when, new
+):
+    open_dialog = request.getfixturevalue("make_dialog")
+    project = QgsProject.instance()
+    dialog, server, layer_id = analyze_deleted_layer(open_dialog, tmp_path, {})
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    publish(dialog)
+    dock = dialog.jobs
+    dock.timer.stop()
+    (first,) = dock.runs
+    server.dataset_action = "skip"
+    run_analyze(dialog)
+
+    def finish_first():
+        if old == "cancelled":
+            dock.select(first, "earlier")
+            dock.cancel_selected()
+        else:
+            server.job_status["earlier"] = old
+            dock.poll()
+        wait_for(lambda: first.jobs["earlier"].ended)
+        assert first.jobs["earlier"].status == old
+
+    reached, resume = threading.Event(), threading.Event()
+
+    def hold():
+        reached.set()
+        resume.wait(20)  # test-wait: let Jobs settle the first run during upload.
+
+    if when == "before":
+        finish_first()
+    if when == "upload":
+        server.on_upload = hold
+    server.dataset_action = "create"
+    server.response = server.answer
+    if new == "unknown":
+        server.apply_status = 504
+    elif new != "cancelled":
+        monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 5)
+
+        def set_status(_, job_id):
+            server.job_status[job_id] = new
+            return {}
+
+        server.dataset_override = set_status
+    dialog.publish()
+    if when == "upload":
+        try:
+            wait_for(reached.is_set)
+            finish_first()
+            assert identity.unconfirmed(project, SERVER) == {"dataset:parks-key"}
+        finally:
+            resume.set()
+    settle(dialog)
+    second, _ = dock.runs
+    if when == "after":
+        finish_first()
+    if new == "unknown":
+        assert second.outcome.unconfirmed == {"dataset:parks-key"}
+        server.apply_status = None
+    else:
+        (dataset,) = second.outcome.datasets
+        assert dataset.action == "create" and dataset.job_id == server.uploads[-1]
+        job = second.jobs[dataset.job_id]
+        if new == "cancelled":
+            dock.select(second, job.job_id)
+            dock.cancel_selected()
+            wait_for(lambda: job.ended)
+        assert job.status == new
+    server.on_upload = None
+    check_retry_after_reopen(
+        open_dialog, dialog, server, tmp_path, layer_id, new == "unknown"
+    )
+
+
+@pytest.mark.parametrize("old", ["failed", "not_found"])
+def test_a_third_publish_follows_the_newly_accepted_create(
+    request, monkeypatch, tmp_path, old
+):
+    open_dialog = request.getfixturevalue("make_dialog")
+    dialog, server, layer_id = analyze_deleted_layer(open_dialog, tmp_path, {})
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    publish(dialog)
+    dock = dialog.jobs
+    dock.timer.stop()
+    server.dataset_action = "skip"
+    run_analyze(dialog)
+    server.dataset_action = "create"
+    server.response = server.answer
+    publish(dialog)
+    dock.timer.stop()
+    claimed = server.uploads[-1]
+    assert claimed in dock.runs[0].jobs
+
+    server.dataset_action = "skip"
+    skip_at_apply(server, {"job_id": claimed})
+    run_analyze(dialog)
+    publish(dialog)
+    assert claimed in dock.runs[0].jobs
+    server.job_status = {"earlier": old, claimed: "failed"}
+    dock.poll()
+    wait_for(lambda: all(j.ended for r in dock.runs for j in r.jobs.values()))
+    server.dataset_action = "create"
+    check_retry_after_reopen(
+        open_dialog, dialog, server, tmp_path, layer_id, old == "not_found"
+    )
 
 
 @pytest.mark.parametrize("during_apply", [False, True])

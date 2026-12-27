@@ -3289,7 +3289,7 @@ class PublishDialog(QDialog):
             if self.document.get("publish_create_only") is True:
                 for entry in creations.values():
                     entry["create_only"] = True
-            record.begin_creates(set(creations))
+            record.begin_creates(set(creations), self._dry_run)
             self._start_publish(
                 saved, manifest, uploads, names, folder, record, title, checks
             )

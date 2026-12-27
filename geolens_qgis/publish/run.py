@@ -321,6 +321,8 @@ _latest_publish = WeakValueDictionary()
 class _FollowedCreate:
     job_id: str
     resolved: bool = False
+    # A later skip can name the upload a subsequent create claimed.
+    claimed_job_id: str | None = None
 
 
 @dataclass
@@ -367,8 +369,22 @@ class Record:
     def _reservation_key(self, target):
         return id(self.project), identity.server_hash(self.server_url), target
 
-    def begin_creates(self, targets: set[str]) -> None:
+    def begin_creates(self, targets: set[str], dry_run=None) -> None:
         """Keep an interrupted publish safe if the project is saved mid-task."""
+        # A skip without a dataset ID can turn into a create if the matching
+        # upload ends before Apply. Keep Analyze's overwrite decision separate.
+        existing = {
+            result.get("dataset_key")
+            for result in (dry_run or {}).get("results") or ()
+            if compare.existing_result(result)
+            and isinstance(result.get("dataset_key"), str)
+            and (result["action"] != "skip" or _dataset_id(result))
+        }
+        targets = targets | {
+            f"dataset:{entry['key']}"
+            for entry in self.manifest.get("datasets") or ()
+            if entry["key"] not in existing
+        }
         pending = identity.unconfirmed(self.project, self.server_url)
         self.started = targets - pending
         for target in targets | compare.targets(self.manifest).keys():
@@ -380,10 +396,10 @@ class Record:
             _latest_publish[key] = self
         identity.remember_unconfirmed(self.project, self.server_url, pending | targets)
 
-    def release_create(self, target: str) -> None:
+    def release_create(self, target: str, job_id: str | None = None) -> None:
         """Release the followed job's reservation without replaying project edits."""
         follow = self._following.get(target)
-        if self.moved or follow is None:
+        if self.moved or follow is None or (job_id and job_id != follow.job_id):
             return
         follow.resolved = True
         latest = _latest_publish.get(self._reservation_key(target))
@@ -411,22 +427,26 @@ class Record:
         return {}
 
     def _resolved_creates(self, outcome: Outcome) -> set[str]:
-        # Jobs can settle an older run during this apply. Share its answer only
-        # after GeoLens confirms the same skip, or if this apply did nothing.
+        # A create acknowledges our upload. It doesn't settle the earlier job
+        # that Jobs may still be following, or invalidate its answer.
         resolved = self.started - outcome.unconfirmed
         for dataset in outcome.datasets:
             target = f"dataset:{dataset.key}"
             if dataset.dataset_id and dataset.state != FAILED:
                 resolved.add(target)
-            if dataset.action == "error":
-                continue
-            follow = self._previous.pop(target, None)
+            follow = self._previous.get(target)
+            if follow and dataset.action == "create":
+                follow.claimed_job_id = dataset.job_id
             if dataset.action != "skip" or not dataset.job_id:
                 continue
+            self._previous.pop(target, None)
             if target in self.started and target in outcome.unconfirmed:
                 self._following[target] = _FollowedCreate(dataset.job_id)
-            elif follow and follow.job_id == dataset.job_id:
-                if target not in outcome.unconfirmed or follow.resolved:
+            elif follow and dataset.job_id in (follow.job_id, follow.claimed_job_id):
+                if follow.resolved or (
+                    follow.job_id == dataset.job_id
+                    and target not in outcome.unconfirmed
+                ):
                     resolved.add(target)
                 else:
                     self._following[target] = follow

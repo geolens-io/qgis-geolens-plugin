@@ -477,7 +477,7 @@ class JobsDock(QDockWidget):
             return
         resolved = outcome.settle_job(dataset, job, run.client)
         if resolved and run.record is not None:
-            run.record.release_create(resolved)
+            run.record.release_create(resolved, job.job_id)
         if outcome.map_waiting:
             advice = outcome.map_waiting
             if all(j.ended for j in run.jobs.values()):
