@@ -12,7 +12,7 @@ import shutil
 import threading
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -213,8 +213,33 @@ class Outcome:
     # The keys of the layers a map sent again held, once GeoLens wrote it.
     resent_layers: list[str] | None = None
 
+    def settle_job(self, dataset: DatasetOutcome, job: JobState, client) -> None:
+        dataset.settle(job, client)
+        if dataset.action == "skip":
+            target = f"dataset:{dataset.key}"
+            if dataset.job_missing or (
+                not dataset.dataset_id and dataset.state != FAILED
+            ):
+                # Jobs may lose sight of an earlier apply's job after the task ends.
+                self.unconfirmed.add(target)
+                if self.map and only_waiting_on_jobs(self.map):
+                    self.map_waiting = unconfirmed_text()
+            elif dataset.dataset_id and dataset.state in (PUBLISHED, HELD):
+                self.unconfirmed.discard(target)
+        elif dataset.action == "update" and dataset.state in (FAILED, HELD):
+            # A queued replacement's restore advice assumes it overwrote the data.
+            self.messages = [
+                (
+                    replace(row, fix="")
+                    if row.key == dataset.key
+                    and row.code == compare.EDITED_SINCE_PUBLISH
+                    else row
+                )
+                for row in self.messages
+            ]
+
     def map_advice(self, fallback: str) -> str:
-        if any(d.job_missing for d in self.datasets):
+        if self.unconfirmed:
             return unconfirmed_text()
         if any(d.state == HELD for d in self.datasets):
             return tr("The map wasn't updated. Check GeoLens Jobs.")
@@ -248,6 +273,11 @@ class Outcome:
         )
 
 
+def _dataset_id(entry) -> str | None:
+    identifier = entry.get("dataset_id")
+    return identifier if isinstance(identifier, str) and identifier.strip() else None
+
+
 def update_job(jobs, outcome, entry, error) -> DatasetOutcome | None:
     """Update the matching job and return its dataset when the job ends."""
     job = jobs.get(str(entry.get("id") or ""))
@@ -273,8 +303,8 @@ def update_job(jobs, outcome, entry, error) -> DatasetOutcome | None:
     if run := blocked_refresh(entry):
         job.held = True
         job.review_reasons = review_reasons(run)
-    if dataset and not dataset.dataset_id and entry.get("dataset_id"):
-        dataset.dataset_id = str(entry["dataset_id"])
+    if dataset and not dataset.dataset_id:
+        dataset.dataset_id = _dataset_id(entry)
     return dataset if job.ended else None
 
 
@@ -758,9 +788,7 @@ class PublishRun:
                 name=self.names.get(key, key),
                 action=action,
                 state=PENDING,
-                dataset_id=(
-                    str(result["dataset_id"]) if result.get("dataset_id") else None
-                ),
+                dataset_id=_dataset_id(result),
                 page=links.get("page"),
                 job_id=job_id,
                 visibility=result.get("visibility"),
@@ -833,18 +861,7 @@ class PublishRun:
             job = self.jobs.get(dataset.job_id or "")
             if job is None:
                 continue
-            dataset.settle(job, self.client)
-            if dataset.job_missing:
-                self.outcome.unconfirmed.add(f"dataset:{dataset.key}")
-                if self.outcome.map and only_waiting_on_jobs(self.outcome.map):
-                    self.outcome.map_waiting = unconfirmed_text()
-            elif (
-                dataset.state == PENDING
-                and dataset.action == "skip"
-                and not dataset.dataset_id
-            ):
-                # Jobs may lose sight of the earlier job after the task ends.
-                self.outcome.unconfirmed.add(f"dataset:{dataset.key}")
+            self.outcome.settle_job(dataset, job, self.client)
 
     def _sleep(self, canceled):
         end = time.monotonic() + self.poll_seconds

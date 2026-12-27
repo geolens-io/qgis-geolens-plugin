@@ -365,7 +365,11 @@ class JobsDock(QDockWidget):
                 )
                 self._refresh()
                 return
-            job.status = "cancelled"
+            current = run.jobs.get(job_id)
+            if current and not current.ended:
+                self._update_job(
+                    run, current, {"id": job_id, "status": "cancelled"}, ""
+                )
             self._refresh()
             self._start_polling()
 
@@ -384,8 +388,11 @@ class JobsDock(QDockWidget):
     def _start_polling(self):
         for run in self.runs:
             run.poll_failures = 0
-        if self._unwatched_open_jobs() and not self.timer.isActive():
-            self.timer.start()
+        if self._unwatched_open_jobs():
+            if not self.timer.isActive():
+                self.timer.start()
+        elif not self._polling:
+            self.timer.stop()
 
     def _unwatched_open_jobs(self):
         return [
@@ -445,7 +452,7 @@ class JobsDock(QDockWidget):
                     )
             for run, job in open_jobs:
                 answer = (found.get(id(run.client)) or {}).get(job.job_id)
-                if answer:
+                if answer and not job.ended:
                     self._update_job(run, job, *answer)
             self._refresh()
             if not self._unwatched_open_jobs():
@@ -468,7 +475,7 @@ class JobsDock(QDockWidget):
         dataset = publish_run.update_job(run.jobs, outcome, entry, error)
         if dataset is None:
             return
-        dataset.settle(job, run.client)
+        outcome.settle_job(dataset, job, run.client)
         if outcome.map_waiting:
             advice = outcome.map_waiting
             if all(j.ended for j in run.jobs.values()):

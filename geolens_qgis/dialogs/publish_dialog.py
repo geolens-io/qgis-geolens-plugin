@@ -3448,7 +3448,12 @@ class PublishDialog(QDialog):
             held = dataset.state == publish_run.HELD
             if not (held or dataset.job_missing or dataset.state == publish_run.FAILED):
                 continue
-            if not dataset.explanation or any(r.key == dataset.key for r in rows):
+            # Refused and blocked apply entries already have a server message.
+            if dataset.action in ("error", "blocked") or not dataset.explanation:
+                continue
+            if any(
+                r.key == dataset.key and r.message == dataset.explanation for r in rows
+            ):
                 continue
             rows.append(
                 analyze.Message(
@@ -3485,7 +3490,7 @@ class PublishDialog(QDialog):
             text = publish_run.unconfirmed_text()
         elif outcome.cancelled and not outcome.applied:
             text = tr("The publish was cancelled. Nothing was published.")
-        elif not outcome.applied:
+        elif not outcome.took_something:
             text = tr("Nothing was published. See Messages.")
         elif any(d.state == publish_run.HELD for d in outcome.datasets):
             text = f"{outcome.map_waiting} {publish_run.review_text()}".strip()

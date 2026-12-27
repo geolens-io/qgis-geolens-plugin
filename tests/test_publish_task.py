@@ -791,6 +791,64 @@ def test_a_pending_job_from_an_earlier_apply_is_waited_on(pending):
     assert outcome.map_written
 
 
+@pytest.mark.parametrize(
+    "pending, other_unknown, identifier",
+    [
+        ({}, False, "earlier-id"),
+        ({"job_pending": True}, False, "earlier-id"),
+        ({"job_pending": True}, True, "earlier-id"),
+        ({}, False, "  "),
+    ],
+)
+def test_a_late_skip_confirms_only_its_own_dataset(
+    request, monkeypatch, pending, other_unknown, identifier
+):
+    open_dialog = request.getfixturevalue("make_dialog")
+    layers = [point_layer("parks")]
+    if other_unknown:
+        layers.append(point_layer("lakes"))
+    server = PublishServer(runs=0)
+    server.extra["earlier"] = {"dataset_id": identifier}
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        if not manifest["dry_run"]:
+            result = response["results"][0]
+            result.update(action="skip", job_id="earlier")
+            result.pop("job_pending")
+            result.update(pending)
+            response["results"] = [result]
+        return response
+
+    server.response = answer
+    dialog, _ = open_dialog(server, mode="layer", layers=layers)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    publish(dialog)
+    dock = dialog.jobs
+    (run,) = dock.runs
+    outcome = run.outcome
+    (dataset,) = outcome.datasets
+    assert not dataset.dataset_id
+    targets = {"dataset:" + d["key"] for d in applies(server)[0]["datasets"]}
+    assert outcome.unconfirmed == targets
+    dock.poll()
+    wait_for(lambda: run.jobs["earlier"].ended)
+    if identifier.strip():
+        assert dataset.dataset_id == identifier
+        assert dataset.state == publish_run.PUBLISHED
+        targets.remove("dataset:" + dataset.key)
+    else:
+        assert not dataset.dataset_id
+    assert outcome.unconfirmed == targets
+    assert outcome.finished == (not targets)
+    assert dialog.status.text().startswith("Published to") == (not targets)
+    assert ("Check GeoLens before publishing again" in dialog.status.text()) == bool(
+        targets
+    )
+
+
 @pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("mode", ["map", "layer"])
 @pytest.mark.parametrize(
@@ -810,7 +868,14 @@ def test_replacement_job_in_the_publish_and_jobs_dock(
     server = PublishServer(dataset_action="update", runs=0)
     target = "id-parks-key"
     server.details[target] = {"visibility": "internal", "groups": []}
-    server.dataset_override = lambda *_: {"dataset_id": target}
+    restore = "To get the changes back, restore it from Version History."
+    server.dataset_override = lambda *_: {
+        "dataset_id": target,
+        "messages": [
+            {"code": "A053", "severity": "warning", "message": EDITED, "fix": restore},
+            {"code": "A056", "severity": "warning", "message": "Kept sharing."},
+        ],
+    }
     server.job_status["job-2"] = "failed"
     reasons = ["destructive_schema_change", "feature_count_drop"]
     if result != "failed":
@@ -852,6 +917,12 @@ def test_replacement_job_in_the_publish_and_jobs_dock(
     assert not dock.cancel_button.isEnabled()
     assert dock.tree.topLevelItem(0).child(0).text(1) == status
     assert dataset.state == state
+    assert any(row.message == "Kept sharing." for row in dialog.messages)
+    assert any(row.fix == restore for row in dialog.messages) == (result == "accepted")
+    if result == "failed":
+        (failure,) = [row for row in dialog.messages if row.code == "A099"]
+        assert "couldn't publish" in failure.message
+        assert "Check the layer in QGIS" in failure.fix
     if result == "held":
         assert "Review the replacement in GeoLens." in dialog.status.text()
         assert any(
@@ -946,23 +1017,47 @@ def test_a_small_thumbnail_stays_png(real_qgis):
     assert thumbnail.data_uri(image).startswith("data:image/png;base64,")
 
 
-def test_cancel_from_the_dock_cancels_the_selected_job(make_dialog):
-    point_layer("parks")
+@pytest.mark.parametrize("late, mode", [(False, "map"), (True, "map"), (True, "layer")])
+def test_cancel_from_the_dock_cancels_the_selected_job(
+    make_dialog, monkeypatch, late, mode
+):
+    parks = point_layer("parks")
     server = PublishServer()
-    dialog, _ = make_dialog(server)
+    dialog, _ = make_dialog(
+        server, mode=mode, layers=[parks] if mode == "layer" else None
+    )
     dialog.sharing_combo.setCurrentIndex(1)
     run_analyze(dialog)
     server.stuck.add("job-2")
+    if late:
+        monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
     dialog.publish()
     dock = dialog.jobs
     wait_for(lambda: dock.runs and dock.runs[0].jobs)
     (run,) = dock.runs
     (job_id,) = run.jobs
     assert job_id == "job-2"
+    if late:
+        settle(dialog)
+        assert run.outcome.datasets[0].state == publish_run.PENDING
+        assert dialog.tabs.currentWidget() is dialog.result_card
     dock.select(run, job_id)
     assert dock.cancel_button.isEnabled()
     dock.cancel_selected()
     settle(dialog)
+    wait_for(lambda: not dock._sending)
+    assert run.outcome.datasets[0].cancelled
+    assert any("job was cancelled" in row.message for row in dialog.messages)
+    card_text = " ".join(
+        label.text() for label in dialog.result_card.findChildren(QLabel)
+    )
+    for text in (card_text, dock.messages_text(run)):
+        assert "job was cancelled" in text
+        assert "still writing" not in text and "still being written" not in text
+    assert "still writing" not in dialog.status.text()
+    assert not dialog.status.text().startswith("Published")
+    if late:
+        assert not dock.timer.isActive()
     assert "job-2" in server.cancelled
     assert run.jobs["job-2"].status == "cancelled"
     # Nothing was left to show, so no map was written.
