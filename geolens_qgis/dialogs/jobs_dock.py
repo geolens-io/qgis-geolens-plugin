@@ -63,10 +63,26 @@ class Run:
     messages: list = field(default_factory=list)
     # Consecutive failed status requests since its publish ended.
     poll_failures: int = 0
+    # A restarted poll can answer for only some jobs.
+    unknown_jobs: set[str] = field(default_factory=set)
 
     @property
     def polling_stopped(self) -> bool:
         return self.poll_failures >= publish_run.MAX_POLL_FAILURES
+
+    def refresh_result(self):
+        if self.outcome and self.outcome.map_waiting:
+            advice = (
+                publish_run.unconfirmed_text()
+                if self.unknown_jobs
+                else self.outcome.map_waiting
+            )
+            self.outcome.messages = [
+                replace(m, message=advice) if m.code == publish_run.NOT_READY else m
+                for m in self.outcome.messages
+            ]
+        if self.card:
+            update_status(self.card, self.outcome, self.unknown_jobs)
 
     def missing_skip(self, job):
         if self.outcome and job.status == "not_found":
@@ -79,12 +95,12 @@ class Run:
         if self.status != FINISHED:
             return status_text(self.status)
         datasets = self.outcome.datasets if self.outcome else ()
-        if any(d.job_missing for d in datasets):
+        if self.unknown_jobs or any(d.job_missing for d in datasets):
             return tr("unknown")
         if any(
             d.job_id in self.jobs and not self.jobs[d.job_id].ended for d in datasets
         ):
-            return tr("unknown") if self.polling_stopped else tr("still being written")
+            return tr("still being written")
 
         states = {
             "held" if job.held else job.status
@@ -93,13 +109,20 @@ class Run:
         }
         # A refused or blocked dataset can have no server job.
         states.update(d.state for d in datasets if d.action in ("error", "blocked"))
+        result = self.outcome.map if self.outcome else None
+        if (
+            result
+            and result.get("action") == "error"
+            and not publish_run.only_waiting_on_jobs(result)
+        ):
+            states.add(FAILED)
         if not states or states == {"complete"}:
             return status_text(FINISHED)
         order = (FAILED, CANCELLED, "held", "not_found", "fanned_out", "complete")
         return ", ".join(status_text(state) for state in order if state in states)
 
     def job_status(self, job: publish_run.JobState) -> str:
-        if self.missing_skip(job) or (self.polling_stopped and not job.ended):
+        if self.missing_skip(job) or job.job_id in self.unknown_jobs:
             return tr("unknown")
         return status_text("held" if job.held else job.status)
 
@@ -288,7 +311,7 @@ class JobsDock(QDockWidget):
                     f"{int(job.progress * 100)} %"
                     if isinstance(job.progress, (int, float))
                     and not job.ended
-                    and not run.polling_stopped
+                    and job.job_id not in run.unknown_jobs
                     else ""
                 )
                 text = run.job_status(job)
@@ -459,13 +482,11 @@ class JobsDock(QDockWidget):
                     run.poll_failures = 0
                     continue
                 run.poll_failures += 1
-                if run.poll_failures == publish_run.MAX_POLL_FAILURES:
-                    run.messages.append(
-                        tr(
-                            "GeoLens didn't answer, so the Jobs panel stopped "
-                            "checking these jobs. See them in GeoLens."
-                        )
-                    )
+                if run.polling_stopped:
+                    run.unknown_jobs = {
+                        j.job_id for j in run.jobs.values() if not j.ended
+                    }
+                    run.refresh_result()
             for run, job in open_jobs:
                 answer = (found.get(id(run.client)) or {}).get(job.job_id)
                 if answer and not job.ended:
@@ -489,7 +510,11 @@ class JobsDock(QDockWidget):
     def _update_job(self, run, job, entry, error):
         outcome = run.outcome
         dataset = publish_run.update_job(run.jobs, outcome, entry, error)
+        recovered = job.job_id in run.unknown_jobs
+        run.unknown_jobs.discard(job.job_id)
         if dataset is None:
+            if recovered:
+                run.refresh_result()
             return
         resolved = outcome.settle_job(dataset, job, run.client)
         if resolved and run.record is not None:
@@ -499,16 +524,7 @@ class JobsDock(QDockWidget):
             if all(j.ended for j in run.jobs.values()):
                 advice = tr("Run Analyze and publish again.")
             outcome.map_waiting = outcome.map_advice(advice)
-            outcome.messages = [
-                (
-                    replace(m, message=outcome.map_waiting)
-                    if m.code == publish_run.NOT_READY
-                    else m
-                )
-                for m in outcome.messages
-            ]
-        if run.card:
-            update_status(run.card, outcome)
+        run.refresh_result()
 
     def messages_text(self, run: Run, job=None) -> str:
         if job is not None:
@@ -526,6 +542,13 @@ class JobsDock(QDockWidget):
         lines = []
         for message in run.messages:
             lines.append(message if isinstance(message, str) else "")
+        if run.polling_stopped and run.unknown_jobs:
+            lines.append(
+                tr(
+                    "GeoLens didn't answer, so the Jobs panel stopped "
+                    "checking these jobs. See them in GeoLens."
+                )
+            )
         outcome = run.outcome
         if outcome is not None:
             for message in outcome.messages:

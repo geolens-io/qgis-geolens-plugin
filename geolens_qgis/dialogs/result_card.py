@@ -115,15 +115,17 @@ def _dataset_audience(outcome: publish_run.Outcome) -> tuple[str | None, list[st
     return level, sorted(groups)
 
 
-def update_status(card: Card, outcome) -> None:
+def update_status(card: Card, outcome, unknown_jobs=()) -> None:
     if not outcome.map_written:
         card.visibility, card.groups = _dataset_audience(outcome)
     card.datasets.clear()
     for dataset in outcome.datasets:
         state = CANCELLED if dataset.cancelled else dataset.state
-        if dataset.job_missing:
+        if dataset.job_missing or dataset.job_id in unknown_jobs:
             state = UNKNOWN
         reason = dataset.explanation
+        if dataset.job_id in unknown_jobs and not outcome.map_waiting:
+            reason = publish_run.unconfirmed_text()
         if dataset.job_failed:
             reason = f"{reason} {publish_run.failure_fix(dataset.cancelled)}".strip()
         card.datasets.append((dataset.name, dataset.page, state, reason))
@@ -133,10 +135,21 @@ def update_status(card: Card, outcome) -> None:
         if dataset.retention_paused
     ]
     if outcome.map_waiting:
-        card.notes.append(outcome.map_waiting)
+        card.notes.append(
+            publish_run.unconfirmed_text() if unknown_jobs else outcome.map_waiting
+        )
     if outcome.error is not None:
         card.notes.append(str(outcome.error))
     card.updates.changed.emit()
+
+
+class _ItemLabel(QLabel):
+    def focusNextPrevChild(self, forward):
+        # Qt can reselect the same anchor indefinitely on Shift+Tab. Each
+        # row has just one link, so once selected we can leave the label.
+        if not forward and self.hasSelectedText():
+            return QWidget.focusNextPrevChild(self, False)
+        return super().focusNextPrevChild(forward)
 
 
 class ResultCard(QWidget):
@@ -177,13 +190,13 @@ class ResultCard(QWidget):
         if card.datasets:
             layout.addWidget(QLabel(tr("Data:")))
             for _ in card.datasets:
-                label = QLabel()
+                label = _ItemLabel()
                 self._datasets.append(label)
                 layout.addWidget(label)
         if card.removed:
             layout.addWidget(QLabel(tr("No longer in the map, still on the server:")))
             for name, link in card.removed:
-                label = QLabel()
+                label = _ItemLabel()
                 self._set_item(label, name, link, "")
                 layout.addWidget(label)
         self._notes = QVBoxLayout()
@@ -225,6 +238,7 @@ class ResultCard(QWidget):
             # Tab reaches the link, and Enter opens it.
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         else:
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setText(plain)
 

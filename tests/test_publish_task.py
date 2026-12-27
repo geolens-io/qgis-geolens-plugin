@@ -2253,6 +2253,50 @@ def test_the_result_card_shows_server_text_as_plain_text(qgis_app):
     assert "<b>staff</b>" in widget.audience_label.text()
 
 
+def test_shift_tab_can_leave_each_result_link(real_qgis, qgis_iface):
+    from geolens_qgis.dialogs.result_card import Card, ResultCard
+
+    page = f"{SERVER}/datasets/1"
+    card = Card(
+        server="work",
+        title="Parks",
+        link=VIEWER,
+        datasets=[("parks", None, "pending", ""), ("lakes", None, "failed", "")],
+        removed=[("trails", f"{SERVER}/datasets/2")],
+    )
+    widget = ResultCard(card)
+    widget.show()
+    widget.activateWindow()
+    widget.link_edit.setFocus()
+    QApplication.processEvents()
+
+    def backwards():
+        reached = []
+        for _ in range(12):
+            focus = QApplication.focusWidget()
+            assert focus is not None and focus.window() is widget
+            QTest.keyClick(focus, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+            current = QApplication.focusWidget()
+            if current is widget.link_edit:
+                return reached
+            if isinstance(current, QLabel) and current is not focus:
+                reached.append(current.accessibleName())
+        pytest.fail("Shift+Tab did not return to the map link")
+
+    try:
+        assert backwards() == ["trails"]
+        card.datasets[0] = ("parks", page, "published", "")
+        card.updates.changed.emit()
+        for _ in range(2):
+            assert backwards() == ["trails", "parks: published"]
+        card.datasets[0] = ("parks", None, "failed", "")
+        card.updates.changed.emit()
+        assert backwards() == ["trails"]
+    finally:
+        widget.close()
+        widget.deleteLater()
+
+
 def test_the_dataset_links_are_reached_with_the_keyboard(real_qgis, qgis_iface):
     from geolens_qgis.dialogs.result_card import Card, ResultCard
 
@@ -2366,13 +2410,80 @@ def test_the_dock_stops_polling_a_server_that_never_answers(real_qgis, qgis_ifac
     dock._start_polling()
     wait_for(lambda: not dock.timer.isActive())
     assert run.poll_failures == publish_run.MAX_POLL_FAILURES
-    assert any("didn't answer" in m for m in run.messages)
+    assert "didn't answer" in dock.messages_text(run)
     top = dock.tree.topLevelItem(0)
     assert top.text(1) == top.child(0).text(1) == "unknown"
     assert top.child(0).text(2) == ""
     assert top.child(1).text(1) == "complete"
     assert dock.messages_text(run, job) == "parks: unknown"
     dock.cleanup()
+
+
+@pytest.mark.parametrize("mode", ["map", "layer"])
+def test_the_results_follow_status_checks_stopping_and_recovering(request, mode):
+    open_dialog = request.getfixturevalue("make_dialog")
+    parks = point_layer("parks")
+    server = PublishServer()
+    server.status_error = True
+    if mode == "layer":
+        skip_at_apply(server, {})
+    dialog, _ = open_dialog(
+        server, mode=mode, layers=[parks] if mode == "layer" else None
+    )
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    publish(dialog)
+    dock = dialog.jobs
+    (run,) = dock.runs
+    (job,) = run.jobs.values()
+    dock.select(run, job.job_id)
+    opened = dock.show_result()
+    waiting = dialog.status.text()
+    dock.timer.setInterval(10)
+    wait_for(lambda: not dock.timer.isActive())
+    assert not job.ended and not run.outcome.finished
+    if mode == "layer":
+        assert identity.unconfirmed(QgsProject.instance(), SERVER) == {
+            f"dataset:{job.key}"
+        }
+    reopened = dock.show_result()
+    cards = (dialog.result_card, opened, reopened)
+    advice = "Check GeoLens before publishing again"
+    for card in cards:
+        labels = card.findChildren(QLabel)
+        assert any(
+            label.accessibleName().startswith("parks: unknown") for label in labels
+        )
+        assert any(advice in label.text() for label in labels)
+    assert advice in dialog.status.text()
+    for text in (dock.messages_text(run), *(row.message for row in dialog.messages)):
+        assert "still writing" not in text and "once the jobs finish" not in text
+
+    server.status_error = False
+    server.stuck.add(job.job_id)
+    dock._start_polling()
+    wait_for(lambda: job.status == "running")
+    assert dialog.status.text() == waiting
+    assert "stopped checking" not in dock.messages_text(run)
+    assert any(
+        label.accessibleName().startswith("parks: still being written")
+        for label in opened.findChildren(QLabel)
+    )
+    server.stuck.clear()
+    wait_for(lambda: job.ended)
+    assert not identity.unconfirmed(QgsProject.instance(), SERVER)
+    for card in cards:
+        labels = card.findChildren(QLabel)
+        assert any(
+            label.accessibleName().startswith("parks: published") for label in labels
+        )
+        assert all(advice not in label.text() for label in labels)
+    if mode == "map":
+        assert "Run Analyze and publish again." in dialog.status.text()
+    else:
+        assert dialog.status.text().startswith("Published to")
+    opened.close()
+    reopened.close()
 
 
 def two_connections(qgis_iface):
@@ -2402,8 +2513,8 @@ def test_a_connection_that_fails_hides_no_job_of_another(real_qgis, qgis_iface):
     asked = up.polls["job-1"]
     wait_for(lambda: up.polls["job-1"] > asked)
     assert dock.timer.isActive()
-    assert any("didn't answer" in m for m in broken.messages)
-    assert healthy.messages == []
+    assert "didn't answer" in dock.messages_text(broken)
+    assert "didn't answer" not in dock.messages_text(healthy)
     up.extra["job-1"] = {"retention_paused": {"column": "seen_at", "days": 30}}
     up.stuck.clear()
     wait_for(lambda: healthy.jobs["job-1"].ended)
@@ -2416,6 +2527,7 @@ def test_a_connection_that_fails_hides_no_job_of_another(real_qgis, qgis_iface):
     down.status_error = False
     dock._start_polling()
     wait_for(lambda: broken.jobs["job-1"].status == "complete")
+    assert "stopped checking" not in dock.messages_text(broken)
     dock.cleanup()
     dock.deleteLater()
 
@@ -3932,6 +4044,7 @@ def test_map_retry_keeps_the_first_sharing_change(make_dialog, retry):
     assert [m.message for m in dialog.messages if m.code == "A077"] == [text]
     assert dialog.jobs.messages_text(run).count(text) == 1
     if retry == "refused":
+        assert dialog.jobs.tree.topLevelItem(0).text(1) == "failed, complete"
         assert any(
             m.code == "A099" and "map_busy" in m.message for m in dialog.messages
         )

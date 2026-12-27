@@ -3491,7 +3491,8 @@ class PublishDialog(QDialog):
             or (outcome.map is not None and not outcome.map_written)
         )
         if (
-            outcome.unconfirmed
+            run.unknown_jobs
+            or outcome.unconfirmed
             or any(d.job_missing for d in outcome.datasets)
             or (not outcome.applied and unanswered)
         ):
