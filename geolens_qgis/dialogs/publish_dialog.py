@@ -3130,8 +3130,23 @@ class PublishDialog(QDialog):
             ),
         )
 
-    def _copy_without_id(self, item, entry, saved) -> bool:
+    def _discarded_keys(self, saved):
+        """Unconfirmed creates whose retry key was dropped before Analyze found an id."""
+        fresh = self._fresh_keys.get(saved.url, {})
+        found = self._unsent_sources.get(saved.url, {})
+        unconfirmed = identity.unconfirmed(self.project, saved.url)
+        return {
+            item: key
+            for item, key in identity.new_items(self.project, saved.url).items()
+            if key != fresh.get(item)
+            and key not in found.get(item, {})
+            and f"{'dataset' if item else 'map'}:{key}" in unconfirmed
+        }
+
+    def _copy_without_id(self, item, entry, saved, discarded) -> bool:
         """Whether Publish as new drops a key whose target is still unknown."""
+        if not entry:
+            return item in discarded
         key = entry.get("manifest_key")
         return bool(
             isinstance(key, str)
@@ -3147,6 +3162,7 @@ class PublishDialog(QDialog):
         Recreating a deleted item under its stored key has no original.
         Unfinished copies stay listed for the sharing check on their writes."""
         visible = self._tree_visibility()
+        discarded = self._discarded_keys(saved)
         hidden, items = [], []
         for layer in self._included():
             entry = identity.layer_entry(layer, saved.url)
@@ -3173,7 +3189,7 @@ class PublishDialog(QDialog):
                 else tr("{layer} (hidden)").format(layer=layer.name())
             )
             origins = [source] if source else []
-            if dataset_id or self._copy_without_id(layer.id(), entry, saved):
+            if dataset_id or self._copy_without_id(layer.id(), entry, saved, discarded):
                 origins.append(dataset_id)
             for origin in dict.fromkeys(origins):
                 (items if shown else hidden).append(
@@ -3190,7 +3206,10 @@ class PublishDialog(QDialog):
         made = bool(self._linked_map(saved) and entry.get("unfinished"))
         if (
             self.mode == "map"
-            and (entry.get("map_id") or self._copy_without_id("", entry, saved))
+            and (
+                entry.get("map_id")
+                or self._copy_without_id("", entry, saved, discarded)
+            )
             and (made or not self._linked_map(saved))
         ):
             name = self._map_name or self._analyzed_name or tr("Map")
@@ -4149,6 +4168,14 @@ class PublishDialog(QDialog):
             layer.id(): identity.layer_entry(layer, saved.url) for layer in self.layers
         }
         entries[""] = identity.map_entry(self.project, saved.url)
+        # A second lost reply must retain both the original and the retry key.
+        for item, key in self._discarded_keys(saved).items():
+            if item not in sent or entries[item]:
+                continue
+            if not item:
+                identity.record_map(self.project, saved.url, {"manifest_key": key})
+            elif layer := self.project.mapLayer(item):
+                identity.record_layer(layer, saved.url, {"manifest_key": key})
         for item in sent:
             sources.pop(item, None)
             unsent.pop(item, None)

@@ -3366,6 +3366,77 @@ def lost_map_copy(make_dialog, level=None):
     return server, maps, key
 
 
+@pytest.mark.parametrize("mode", ["map", "layer"])
+def test_publish_as_new_before_analyze_keeps_a_lost_first_publish_private(
+    request, mode
+):
+    open_dialog = request.getfixturevalue("make_dialog")
+    project = QgsProject.instance()
+    if mode == "map":
+        server, _, original = lost_map_copy(open_dialog)
+        item, collection, label = "", "maps", "Map: Copy"
+    else:
+        roads = point_layer("roads")
+        first, server = open_dialog(CatalogServer({}), mode="layer", layers=[roads])
+        choose_level(first, "private")
+        run_analyze(first)
+        server.apply_status = 504
+        publish(first)
+        first.done(0)
+        server.apply_status = None
+        item, collection, label = roads.id(), "datasets", "roads"
+        original = applies(server)[0]["datasets"][0]["key"]
+        server.live[original] = "roads-id"
+        server.details["roads-id"] = {"visibility": "private", "groups": []}
+
+    def entry():
+        if item:
+            return identity.layer_entry(project.mapLayer(item), SERVER)
+        return identity.map_entry(project, SERVER)
+
+    assert not entry() and identity.new_items(project, SERVER)[item] == original
+    # A linked layer enables the checkbox even though it won't be uploaded.
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server.live["parks-key"] = "id-parks-key"
+    server.details["id-parks-key"] = {"visibility": "private", "groups": []}
+    server.document["publish_create_only"] = True
+
+    def reopen():
+        dialog, _ = open_dialog(server)
+        dialog.name_edit.setText("Copy")
+        dialog.in_map[parks.id()].setChecked(False)
+        return dialog
+
+    dialog = reopen()
+    assert dialog.as_new_box.isEnabled() and not dialog.as_new_box.isChecked()
+    dialog.as_new_box.click()
+    choose_level(dialog, "internal")
+    run_analyze(dialog)
+    (draft,) = server.manifests[-1][collection]
+    assert draft["visibility"] == "private"
+    server.apply_status = 504
+    asked = []
+    dialog.overwrite_prompt = lambda info: pytest.fail("The copy has a fresh key")
+    dialog.wider_prompt = lambda copies: asked.append(copies) or publish_module.KEEP
+    publish(dialog)
+    expected = [[(label, "unknown", NOW["internal"])]]
+    assert asked == expected
+    dialog.done(0)
+    (copy,) = applies(server)[1][collection]
+    assert copy["visibility"] == "private" and copy["key"] != original
+    assert entry() == {"manifest_key": original}
+    assert identity.new_items(project, SERVER)[item] == copy["key"]
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
+
+    server.apply_status = None
+    again = reopen()
+    assert go_on(again, "internal", publish_module.WIDEN) == expected
+    (retry,) = applies(server)[2][collection]
+    assert retry["key"] == copy["key"] and retry["visibility"] == "internal"
+    assert entry()["manifest_key"] == copy["key"]
+
+
 @pytest.mark.parametrize("mixed", [False, True])
 @pytest.mark.parametrize(
     "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
