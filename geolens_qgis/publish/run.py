@@ -318,6 +318,12 @@ _latest_publish = WeakValueDictionary()
 
 
 @dataclass
+class _FollowedCreate:
+    job_id: str
+    resolved: bool = False
+
+
+@dataclass
 class Record:
     """What a publish writes to the project once it ends.
 
@@ -355,6 +361,8 @@ class Record:
     # does, so keys aren't written into a project the publish didn't start from.
     moved: bool = field(default=False, init=False)
     started: set[str] = field(default_factory=set, init=False)
+    _previous: dict[str, _FollowedCreate] = field(default_factory=dict, init=False)
+    _following: dict[str, _FollowedCreate] = field(default_factory=dict, init=False)
 
     def _reservation_key(self, target):
         return id(self.project), identity.server_hash(self.server_url), target
@@ -364,14 +372,22 @@ class Record:
         pending = identity.unconfirmed(self.project, self.server_url)
         self.started = targets - pending
         for target in targets | compare.targets(self.manifest).keys():
-            _latest_publish[self._reservation_key(target)] = self
+            key = self._reservation_key(target)
+            previous = _latest_publish.get(key)
+            if target in pending and previous is not None and not previous.moved:
+                if follow := previous._following.get(target):
+                    self._previous[target] = follow
+            _latest_publish[key] = self
         identity.remember_unconfirmed(self.project, self.server_url, pending | targets)
 
     def release_create(self, target: str) -> None:
-        """Release only this run's reservation, without replaying its project edits."""
-        if self.moved or target not in self.started:
+        """Release the followed job's reservation without replaying project edits."""
+        follow = self._following.get(target)
+        if self.moved or follow is None:
             return
-        if _latest_publish.get(self._reservation_key(target)) is not self:
+        follow.resolved = True
+        latest = _latest_publish.get(self._reservation_key(target))
+        if latest is None or latest._following.get(target) is not follow:
             return
         pending = identity.unconfirmed(self.project, self.server_url)
         if target in pending:
@@ -394,16 +410,43 @@ class Record:
             return {"unfinished": True}
         return {}
 
+    def _resolved_creates(self, outcome: Outcome) -> set[str]:
+        # Jobs can settle an older run during this apply. Share its answer only
+        # after GeoLens confirms the same skip, or if this apply did nothing.
+        resolved = self.started - outcome.unconfirmed
+        for dataset in outcome.datasets:
+            target = f"dataset:{dataset.key}"
+            if dataset.dataset_id and dataset.state != FAILED:
+                resolved.add(target)
+            if dataset.action == "error":
+                continue
+            follow = self._previous.pop(target, None)
+            if dataset.action != "skip" or not dataset.job_id:
+                continue
+            if target in self.started and target in outcome.unconfirmed:
+                self._following[target] = _FollowedCreate(dataset.job_id)
+            elif follow and follow.job_id == dataset.job_id:
+                if target not in outcome.unconfirmed or follow.resolved:
+                    resolved.add(target)
+                else:
+                    self._following[target] = follow
+        for target, follow in self._previous.items():
+            if target not in outcome.unconfirmed:
+                if follow.resolved:
+                    resolved.add(target)
+                else:
+                    self._following[target] = follow
+        if outcome.map_written:
+            resolved.add(f"map:{self.map_key}")
+        return {
+            target
+            for target in resolved
+            if _latest_publish.get(self._reservation_key(target)) is self
+        }
+
     def write(self, outcome: "Outcome") -> None:
         if not self.moved:
-            resolved = self.started - outcome.unconfirmed
-            resolved.update(
-                f"dataset:{d.key}"
-                for d in outcome.datasets
-                if d.dataset_id and d.state != FAILED
-            )
-            if outcome.map_written:
-                resolved.add(f"map:{self.map_key}")
+            resolved = self._resolved_creates(outcome)
             if resolved:
                 pending = identity.unconfirmed(self.project, self.server_url)
                 identity.remember_unconfirmed(

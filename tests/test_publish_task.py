@@ -794,10 +794,10 @@ def test_a_pending_job_from_an_earlier_apply_is_waited_on(pending):
 def skip_at_apply(server, pending):
     def answer(manifest):
         response = server.answer(manifest)
-        if not manifest["dry_run"]:
+        if not manifest["dry_run"] or server.dataset_action == "skip":
             result = response["results"][0]
             result.update(action="skip", job_id="earlier", links={})
-            result.pop("job_pending")
+            result.pop("job_pending", None)
             result.update(pending)
             response["results"] = [result]
         return response
@@ -806,10 +806,12 @@ def skip_at_apply(server, pending):
 
 
 @pytest.mark.parametrize("pending", [{}, {"job_pending": True}])
-@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize(
+    "late, repeat", [(False, None), (True, None), (True, "task"), (True, "dock")]
+)
 @pytest.mark.parametrize("status", ["failed", "cancelled", "complete", "not_found"])
 def test_skip_retry_after_project_reopen(
-    request, monkeypatch, tmp_path, pending, late, status
+    request, monkeypatch, tmp_path, pending, late, repeat, status
 ):
     from test_publish_choices import geojson_layer
 
@@ -832,15 +834,26 @@ def test_skip_retry_after_project_reopen(
     (run,) = dock.runs
     key = "dataset:parks-key"
     if late:
+        dock.timer.stop()
         assert identity.unconfirmed(project, SERVER) == {key}
+        if repeat:
+            server.dataset_action = "skip"
+            run_analyze(dialog)
+            if repeat == "task":
+                monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 5)
+            publish(dialog)
+            assert len(dock.runs) == 2
+            assert dock.runs[0].jobs["earlier"].ended == (repeat == "task")
+            server.dataset_action = "create"
         if status == "cancelled":
             dock.select(run, "earlier")
             dock.cancel_selected()
-        else:
-            dock.poll()
-        wait_for(lambda: run.jobs["earlier"].ended)
+            wait_for(lambda: run.jobs["earlier"].ended)
+        dock.poll()
+        wait_for(lambda: all(r.jobs["earlier"].ended for r in dock.runs))
     unknown = status == "not_found"
-    assert run.outcome.unconfirmed == ({key} if unknown else set())
+    for followed in dock.runs:
+        assert followed.outcome.unconfirmed == ({key} if unknown else set())
     assert ("Check GeoLens before publishing again" in dialog.status.text()) == unknown
     dialog.done(0)
     path = str(tmp_path / "parks.qgz")
@@ -853,6 +866,62 @@ def test_skip_retry_after_project_reopen(
     run_analyze(again)
     assert server.manifests[-1]["datasets"][0]["key"] == "parks-key"
     assert again.publish_allowed() == (not unknown)
+
+
+@pytest.mark.parametrize("during_apply", [False, True])
+def test_repeated_skips_share_only_the_same_job(
+    real_qgis, qgis_app, monkeypatch, during_apply
+):
+    project = QgsProject()
+    manifest = {"datasets": [{"key": "parks"}, {"key": "lakes"}, {"key": "roads"}]}
+    targets = set(compare.targets(manifest))
+    server = PublishServer()
+
+    def follow(**jobs):
+        server.response = {
+            "results": [
+                {"dataset_key": key, "action": "skip", "job_id": job}
+                for key, job in jobs.items()
+            ]
+        }
+        return run_alone(server, manifest)
+
+    first = publish_run.Record(project, SERVER, manifest=manifest)
+    first.begin_creates(targets)
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    first.write(follow(parks="p", lakes="l", roads="r"))
+    second = publish_run.Record(project, SERVER, manifest=manifest)
+    second.begin_creates(set())
+    second.write(follow(parks="p", lakes="l", roads="r"))
+    last = publish_run.Record(project, SERVER, manifest=manifest)
+    last.begin_creates(set())
+    if during_apply:
+        for target in targets:
+            first.release_create(target)
+        assert identity.unconfirmed(project, SERVER) == targets
+    # Another job took over lakes and GeoLens gave no answer for roads.
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 5)
+    server.job_status = {"p": "not_found", "different": "failed"}
+    last.write(follow(parks="p", lakes="different"))
+    if not during_apply:
+        for target in targets:
+            first.release_create(target)
+    assert identity.unconfirmed(project, SERVER) == {"dataset:lakes", "dataset:roads"}
+
+
+def test_a_late_task_cannot_clear_a_newer_unanswered_apply(real_qgis, qgis_app):
+    project = QgsProject()
+    manifest = {"datasets": [{"key": "parks"}, {"key": "lakes"}]}
+    first = publish_run.Record(project, SERVER, manifest=manifest)
+    first.begin_creates(set(compare.targets(manifest)))
+    newer = publish_run.Record(
+        project, SERVER, manifest={"datasets": [{"key": "parks"}]}
+    )
+    newer.begin_creates(set())
+    pending = {"dataset:parks"}
+    newer.write(publish_run.Outcome(apply_sent=True, unconfirmed=pending))
+    first.write(publish_run.Outcome(cancelled=True))
+    assert identity.unconfirmed(project, SERVER) == pending
 
 
 @pytest.mark.parametrize("reserved", ["prior", "newer", "other project"])
