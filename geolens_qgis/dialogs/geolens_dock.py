@@ -183,7 +183,7 @@ def plain_error(text):
     )
     text = text.replace(
         NOT_GEOLENS,
-        tr("The answer from this address isn't GeoLens's. Check the server URL."),
+        tr("Check the server URL. This response isn't from GeoLens."),
     )
     return _UNREADABLE.sub(
         tr(
@@ -1698,8 +1698,8 @@ class GeoLensDock(QDockWidget):
             self._message(
                 count_text(
                     total,
-                    tr("Synchronized {count} change to GeoLens. {unsynced}"),
-                    tr("Synchronized {count} changes to GeoLens. {unsynced}"),
+                    tr("{unsynced} Synchronized {count} change to GeoLens."),
+                    tr("{unsynced} Synchronized {count} changes to GeoLens."),
                     unsynced=unsynced,
                 ),
                 Qgis.MessageLevel.Warning,

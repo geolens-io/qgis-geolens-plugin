@@ -349,6 +349,10 @@ def test_raw_failures_become_plain_language_and_the_detail_goes_to_the_log(
     assert (raw, "GeoLens") in logged
 
 
+def test_wrong_server_message_starts_with_the_recovery_step():
+    assert plain_error(geolens_dock.NOT_GEOLENS).startswith("Check the server URL.")
+
+
 def test_a_message_that_is_already_plain_is_shown_unchanged():
     text = "The selected authentication configuration no longer exists."
     assert plain_error(text) == text

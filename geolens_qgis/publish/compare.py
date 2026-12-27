@@ -65,6 +65,7 @@ class Overwrite:
     edited: list[str] = field(default_factory=list)
     styling: str = ""
     changes: list[tuple[str, str]] = field(default_factory=list)
+    reused: list[str] = field(default_factory=list)
 
 
 def _dataset_inputs(entry: dict, manifest: dict) -> tuple[dict, str | None]:
@@ -149,13 +150,11 @@ def updated_map_id(response: dict[str, Any], key: str | None) -> str:
 
 
 def _all_unchanged(manifest, response, published_keys) -> bool:
-    """A dataset-only dry run confirmed a completed skip for every key."""
+    """The dry run confirmed a completed skip for every uploaded dataset."""
     datasets = manifest.get("datasets") or []
     results = response.get("results")
     if (
         not datasets
-        or manifest.get("maps")
-        or response.get("maps") != []
         or response.get("accepted") is not True
         or response.get("dry_run") is not True
         or not isinstance(results, list)
@@ -204,6 +203,7 @@ def overwrite(
     or is empty for an unlinked map. `map_name` is the linked map's name on the
     server. `published_keys` are the dataset keys the project published there.
     """
+    manifest = manifest or {}
     response = response or {}
     results = [r for r in response.get("results") or () if isinstance(r, dict)]
     edited = [
@@ -215,7 +215,7 @@ def overwrite(
         and m.get("severity") != "info"
     ]
     maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
-    sent = [m for m in (manifest or {}).get("maps") or () if isinstance(m, dict)]
+    sent = [m for m in manifest.get("maps") or () if isinstance(m, dict)]
     map_key = sent[0].get("key") if sent else None
     map_id = updated_map_id(response, map_key)
     if map_id and map_id != map_entry.get("map_id"):
@@ -226,7 +226,8 @@ def overwrite(
     updated = updated_keys(response)
     if not (replaces_map or published_keys or updated or edited):
         return None
-    if not map_entry and _all_unchanged(manifest or {}, response, published_keys):
+    unchanged = not map_entry and _all_unchanged(manifest, response, published_keys)
+    if unchanged and not manifest.get("maps") and response.get("maps") == []:
         return None
     found = Overwrite(edited=edited, styling=styling if replaces_map else "")
     if sent and not replaces_map:
@@ -249,6 +250,19 @@ def overwrite(
         and maps[0].get("map_id") is None
     )
     found.changes = changes(manifest, results, maps, names, map_entry, new_map=new_map)
+    if (
+        new_map
+        and unchanged
+        and found.created_map
+        and not maps[0].get("errors")
+        and isinstance(maps[0].get("messages"), list)
+        and all(
+            isinstance(m, dict) and m.get("severity") in ("info", "warning")
+            for m in maps[0]["messages"]
+        )
+        and not any(kind == REMOVED for kind, _ in found.changes)
+    ):
+        found.reused = [names.get(d["key"], d["key"]) for d in manifest["datasets"]]
     return found
 
 

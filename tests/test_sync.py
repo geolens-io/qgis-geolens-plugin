@@ -1845,11 +1845,15 @@ def test_a_removed_field_is_reported_not_cleared(loaded, edit):
     layer.deleteAttribute(layer.fields().indexOf("score"))
     if edit:
         _rename(layer, 1, "B")
+    dock.iface.messageBar().clear_messages()
     dock.sync_active_layer()
     settle(dock)
     expected = [{"properties": {"name": "B"}}] if edit else []
     assert [body for *_, body in server.writes] == expected
-    assert "keeps their values: score." in _shown(dock)
+    shown = _shown(dock)
+    assert "keeps their values: score." in shown
+    if edit:
+        assert shown.index("Removed fields") < shown.index("Synchronized 1 change")
 
 
 def test_the_sync_runs_in_the_background_with_the_layer_locked(loaded):

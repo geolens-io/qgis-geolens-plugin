@@ -304,6 +304,10 @@
         <translation>请在 QGIS 中检查该图层，然后运行分析并重新发布。</translation>
     </message>
     <message>
+        <source>Check the server URL. This response isn't from GeoLens.</source>
+        <translation>请检查服务器地址。此响应并非来自 GeoLens。</translation>
+    </message>
+    <message>
         <source>Check what would be published. The files uploaded for the check are removed afterwards.</source>
         <translation>检查将要发布的内容。为检查而上传的文件随后会被删除。</translation>
     </message>
@@ -402,6 +406,14 @@
     <message>
         <source>Content</source>
         <translation>内容</translation>
+    </message>
+    <message>
+        <source>Continue creates the map "{name}" on {server}. Analyze expects to reuse the existing data for these layers:</source>
+        <translation>点击“继续”将在 {server} 上创建地图“{name}”。根据分析结果，预计将复用以下图层的现有数据：</translation>
+    </message>
+    <message>
+        <source>Continue may overwrite edits made since Analyze.</source>
+        <translation>继续操作可能会覆盖分析后所做的更改。</translation>
     </message>
     <message>
         <source>Copy</source>
@@ -876,6 +888,10 @@
         <translation>新数据</translation>
     </message>
     <message>
+        <source>New map and existing data</source>
+        <translation>新地图和现有数据</translation>
+    </message>
+    <message>
         <source>Newest first</source>
         <translation>最新优先</translation>
     </message>
@@ -1048,6 +1064,10 @@
         <translation>进度</translation>
     </message>
     <message>
+        <source>Publish a new map?</source>
+        <translation>发布新地图？</translation>
+    </message>
+    <message>
         <source>Publish as &amp;new</source>
         <translation>作为新项目发布(&amp;N)</translation>
     </message>
@@ -1058,6 +1078,10 @@
     <message>
         <source>Publish as new</source>
         <translation>作为新项目发布</translation>
+    </message>
+    <message>
+        <source>Publish as new creates the map and a new dataset for each listed layer. This project uses the copies for future publishes.</source>
+        <translation>“作为新项目发布”会创建地图，并为列出的每个图层创建一个新数据集。以后从此项目发布时将使用这些副本。</translation>
     </message>
     <message>
         <source>Publish as new keeps those items as they are and publishes new ones instead.</source>
@@ -1436,16 +1460,8 @@
         <translation>已将 {count} 项更改同步到 GeoLens。</translation>
     </message>
     <message>
-        <source>Synchronized {count} change to GeoLens. {unsynced}</source>
-        <translation>已将 {count} 项更改同步到 GeoLens。{unsynced}</translation>
-    </message>
-    <message>
         <source>Synchronized {count} changes to GeoLens.</source>
         <translation>已将 {count} 项更改同步到 GeoLens。</translation>
-    </message>
-    <message>
-        <source>Synchronized {count} changes to GeoLens. {unsynced}</source>
-        <translation>已将 {count} 项更改同步到 GeoLens。{unsynced}</translation>
     </message>
     <message>
         <source>Synchronized {done}/{total}; {failed} failed. {error}</source>
@@ -2116,6 +2132,10 @@
         <translation>调色板</translation>
     </message>
     <message>
+        <source>partial success</source>
+        <translation>部分成功</translation>
+    </message>
+    <message>
         <source>percentages treated as pixels</source>
         <translation>百分比将按像素处理</translation>
     </message>
@@ -2326,6 +2346,14 @@
     <message>
         <source>{title} on {server}</source>
         <translation>{server} 上的 {title}</translation>
+    </message>
+    <message>
+        <source>{unsynced} Synchronized {count} change to GeoLens.</source>
+        <translation>{unsynced} 已将 {count} 项更改同步到 GeoLens。</translation>
+    </message>
+    <message>
+        <source>{unsynced} Synchronized {count} changes to GeoLens.</source>
+        <translation>{unsynced} 已将 {count} 项更改同步到 GeoLens。</translation>
     </message>
 </context>
 </TS>

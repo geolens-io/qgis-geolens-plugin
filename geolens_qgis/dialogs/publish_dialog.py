@@ -710,13 +710,34 @@ class OverwriteDialog(QDialog):
     def __init__(self, info: compare.Overwrite, server: str, parent=None):
         super().__init__(parent)
         self.choice = CANCEL
-        self.setWindowTitle(tr("Overwrite on GeoLens?"))
         layout = QVBoxLayout(self)
-        lines = [
-            tr("This publish replaces or updates items on {server}:").format(
-                server=server
+        if info.reused:
+            self.setWindowTitle(tr("Publish a new map?"))
+            lines = [
+                tr(
+                    'Continue creates the map "{name}" on {server}. '
+                    "Analyze expects to reuse the existing data for these layers:"
+                ).format(name=info.created_map, server=server)
+            ]
+            lines += ["• " + name for name in info.reused]
+            lines.append(tr("Continue may overwrite edits made since Analyze."))
+            summary_name = tr("New map and existing data")
+            copy_note = tr(
+                "Publish as new creates the map and a new dataset for each listed "
+                "layer. This project uses the copies for future publishes."
             )
-        ]
+        else:
+            self.setWindowTitle(tr("Overwrite on GeoLens?"))
+            lines = [
+                tr("This publish replaces or updates items on {server}:").format(
+                    server=server
+                )
+            ]
+            summary_name = tr("What this publish replaces")
+            copy_note = tr(
+                "Publish as new keeps those items as they are and publishes "
+                "new ones instead."
+            )
         if info.map_name:
             text = tr("Map: {name}").format(name=info.map_name)
             if info.new_name:
@@ -727,7 +748,7 @@ class OverwriteDialog(QDialog):
         for name in info.datasets:
             lines.append("• " + tr("Data: {name}").format(name=name))
         lines += ["• " + text for text in info.edited]
-        if info.created_map:
+        if info.created_map and not info.reused:
             lines.append(
                 tr("It creates a new map: {name}").format(name=info.created_map)
             )
@@ -760,14 +781,9 @@ class OverwriteDialog(QDialog):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidget(self.summary)
-        self.scroll.setAccessibleName(tr("What this publish replaces"))
+        self.scroll.setAccessibleName(summary_name)
         layout.addWidget(self.scroll, 1)
-        self.as_new_note = QLabel(
-            tr(
-                "Publish as new keeps those items as they are and publishes "
-                "new ones instead."
-            )
-        )
+        self.as_new_note = QLabel(copy_note)
         self.as_new_note.setWordWrap(True)
         layout.addWidget(self.as_new_note)
         self.changes = QTreeWidget()

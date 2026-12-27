@@ -118,6 +118,8 @@ class Run:
             states.add(FAILED)
         if not states or states == {"complete"}:
             return status_text(FINISHED)
+        if states == {FAILED, "complete"}:
+            return tr("partial success")
         order = (FAILED, CANCELLED, "held", "not_found", "fanned_out", "complete")
         return ", ".join(status_text(state) for state in order if state in states)
 

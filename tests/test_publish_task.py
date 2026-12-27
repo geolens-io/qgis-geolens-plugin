@@ -1589,7 +1589,7 @@ def test_a_job_that_fails_after_its_publish_says_why_too(real_qgis, qgis_iface):
     wait_for(lambda: run.jobs["job-9"].status == "failed")
     top = dock.tree.topLevelItem(0)
     top.setExpanded(False)
-    assert top.text(1) == top.toolTip(1) == "failed, complete"
+    assert top.text(1) == top.toolTip(1) == "partial success"
     assert run.status == "finished"
     text = dock.messages_text(run, run.jobs["job-9"])
     assert "couldn't read the uploaded file. The file holds no features." in text
@@ -1694,26 +1694,90 @@ def test_a_first_publish_asks_nothing(make_dialog):
     assert len(applies(server)) == 2
 
 
-def test_compare_shows_the_published_layer_added_to_a_new_map(make_dialog):
+@pytest.mark.parametrize(
+    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
+)
+def test_compare_shows_the_published_layer_added_to_a_new_map(make_dialog, choice):
     parks = point_layer("parks")
     published(parks, "parks-key")
-    server = PublishServer(dataset_action="skip")
+    server = PublishServer()
     server.details["id-parks-key"] = {"visibility": "internal", "groups": []}
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        for result in response["results"]:
+            if result["dataset_key"] == "parks-key":
+                result.update(completed_skip("parks-key"))
+        return response
+
+    server.response = answer
     dialog, _ = make_dialog(server)
     dialog.name_edit.setText("Atlas")
     dialog.sharing_combo.setCurrentIndex(1)
     asked = []
-    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
+    dialog.overwrite_prompt = lambda info: asked.append(info) or choice
     run_analyze(dialog)
     publish(dialog)
-    assert not applies(server)
     (info,) = asked
     assert info.created_map == "Atlas" and not info.datasets
     prompt = publish_module.OverwriteDialog(info, SERVER)
+    assert prompt.windowTitle() == "Publish a new map?"
+    assert prompt.scroll.accessibleName() == "New map and existing data"
+    summary = prompt.summary.text()
+    assert "Atlas" in summary and SERVER in summary
+    assert "expects to reuse" in summary and "• parks" in summary
+    assert "may overwrite edits made since Analyze" in summary
+    assert "a new dataset for each listed layer" in prompt.as_new_note.text()
     prompt.compare_button.click()
     row = prompt.changes.topLevelItem(0)
     assert (row.text(0), row.text(1)) == ("Layer added to the map", "parks")
     prompt.close()
+    if choice == publish_module.CANCEL:
+        assert not applies(server)
+        return
+    first = applies(server)[0]
+    key = first["datasets"][0]["key"]
+    assert (key == "parks-key") == (choice == publish_module.CONTINUE)
+    assert first["maps"][0]["layers"][0]["dataset_key"] == key
+    assert identity.layer_entry(parks, SERVER)["manifest_key"] == key
+    assert identity.map_entry(QgsProject.instance(), SERVER)["map_id"] == MAP_ID
+
+
+def test_reuse_needs_a_new_map_and_completed_skips():
+    created = {"map_key": "atlas", "action": "create", "messages": []}
+
+    def prompt(result, **map_changes):
+        info = compare.overwrite(
+            manifest={
+                "datasets": [{"key": "parks"}],
+                "maps": [
+                    {"key": "atlas", "name": "Atlas", "layers": [{"key": "parks"}]}
+                ],
+            },
+            response={
+                "accepted": True,
+                "dry_run": True,
+                "results": [result],
+                "maps": [{**created, **map_changes}],
+            },
+            names={},
+            map_entry={},
+            published_keys=["parks"],
+            styling="",
+        )
+        return info.reused
+
+    parks = completed_skip("parks")
+    assert prompt(parks) == ["parks"]
+    assert not prompt(dict(parks, job_pending=True))
+    assert not prompt(dict(parks, dataset_id=None))
+    assert not prompt(dict(parks, action="blocked"))
+    assert not prompt(dict(parks, action="update"))
+    assert not prompt(parks, action="update")
+    assert not prompt(parks, map_key="other")
+    assert not prompt(parks, messages=None)
+    assert not prompt(parks, errors=["Failed"])
+    assert not prompt(parks, removed_layers=[{"key": "roads"}])
 
 
 def test_compare_needs_a_confirmed_new_map_to_count_every_layer_as_added():
@@ -4044,7 +4108,7 @@ def test_map_retry_keeps_the_first_sharing_change(make_dialog, retry):
     assert [m.message for m in dialog.messages if m.code == "A077"] == [text]
     assert dialog.jobs.messages_text(run).count(text) == 1
     if retry == "refused":
-        assert dialog.jobs.tree.topLevelItem(0).text(1) == "failed, complete"
+        assert dialog.jobs.tree.topLevelItem(0).text(1) == "partial success"
         assert any(
             m.code == "A099" and "map_busy" in m.message for m in dialog.messages
         )

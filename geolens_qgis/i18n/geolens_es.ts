@@ -304,6 +304,10 @@
         <translation>Revise la capa en QGIS, ejecute Analizar y publique de nuevo.</translation>
     </message>
     <message>
+        <source>Check the server URL. This response isn't from GeoLens.</source>
+        <translation>Compruebe la URL del servidor. Esta respuesta no es de GeoLens.</translation>
+    </message>
+    <message>
         <source>Check what would be published. The files uploaded for the check are removed afterwards.</source>
         <translation>Compruebe qué se publicaría. Los archivos subidos para la comprobación se eliminan después.</translation>
     </message>
@@ -402,6 +406,14 @@
     <message>
         <source>Content</source>
         <translation>Contenido</translation>
+    </message>
+    <message>
+        <source>Continue creates the map "{name}" on {server}. Analyze expects to reuse the existing data for these layers:</source>
+        <translation>Al pulsar «Continuar», se creará el mapa «{name}» en {server}. Según el análisis, se reutilizarán los datos existentes de estas capas:</translation>
+    </message>
+    <message>
+        <source>Continue may overwrite edits made since Analyze.</source>
+        <translation>Al continuar, se podrían sobrescribir los cambios realizados desde el análisis.</translation>
     </message>
     <message>
         <source>Copy</source>
@@ -876,6 +888,10 @@
         <translation>Datos nuevos</translation>
     </message>
     <message>
+        <source>New map and existing data</source>
+        <translation>Mapa nuevo y datos existentes</translation>
+    </message>
+    <message>
         <source>Newest first</source>
         <translation>Más recientes primero</translation>
     </message>
@@ -1048,6 +1064,10 @@
         <translation>Progreso</translation>
     </message>
     <message>
+        <source>Publish a new map?</source>
+        <translation>¿Publicar un mapa nuevo?</translation>
+    </message>
+    <message>
         <source>Publish as &amp;new</source>
         <translation>Publicar como &amp;nuevo</translation>
     </message>
@@ -1058,6 +1078,10 @@
     <message>
         <source>Publish as new</source>
         <translation>Publicar como nuevo</translation>
+    </message>
+    <message>
+        <source>Publish as new creates the map and a new dataset for each listed layer. This project uses the copies for future publishes.</source>
+        <translation>«Publicar como nuevo» crea el mapa y un conjunto de datos nuevo por cada capa de la lista. Las próximas publicaciones de este proyecto usarán las copias.</translation>
     </message>
     <message>
         <source>Publish as new keeps those items as they are and publishes new ones instead.</source>
@@ -1436,16 +1460,8 @@
         <translation>Se sincronizó {count} cambio con GeoLens.</translation>
     </message>
     <message>
-        <source>Synchronized {count} change to GeoLens. {unsynced}</source>
-        <translation>Se sincronizó {count} cambio con GeoLens. {unsynced}</translation>
-    </message>
-    <message>
         <source>Synchronized {count} changes to GeoLens.</source>
         <translation>Se sincronizaron {count} cambios con GeoLens.</translation>
-    </message>
-    <message>
-        <source>Synchronized {count} changes to GeoLens. {unsynced}</source>
-        <translation>Se sincronizaron {count} cambios con GeoLens. {unsynced}</translation>
     </message>
     <message>
         <source>Synchronized {done}/{total}; {failed} failed. {error}</source>
@@ -2116,6 +2132,10 @@
         <translation>paleta</translation>
     </message>
     <message>
+        <source>partial success</source>
+        <translation>éxito parcial</translation>
+    </message>
+    <message>
         <source>percentages treated as pixels</source>
         <translation>los porcentajes se interpretarán como píxeles</translation>
     </message>
@@ -2326,6 +2346,14 @@
     <message>
         <source>{title} on {server}</source>
         <translation>{title} en {server}</translation>
+    </message>
+    <message>
+        <source>{unsynced} Synchronized {count} change to GeoLens.</source>
+        <translation>{unsynced} Se sincronizó {count} cambio con GeoLens.</translation>
+    </message>
+    <message>
+        <source>{unsynced} Synchronized {count} changes to GeoLens.</source>
+        <translation>{unsynced} Se sincronizaron {count} cambios con GeoLens.</translation>
     </message>
 </context>
 </TS>

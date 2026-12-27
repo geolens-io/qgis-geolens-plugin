@@ -304,6 +304,10 @@
         <translation>Prüfen Sie den Layer in QGIS, führen Sie dann Analysieren aus und veröffentlichen Sie erneut.</translation>
     </message>
     <message>
+        <source>Check the server URL. This response isn't from GeoLens.</source>
+        <translation>Prüfen Sie die Server-URL. Diese Antwort stammt nicht von GeoLens.</translation>
+    </message>
+    <message>
         <source>Check what would be published. The files uploaded for the check are removed afterwards.</source>
         <translation>Prüfen, was veröffentlicht würde. Die für die Prüfung hochgeladenen Dateien werden danach entfernt.</translation>
     </message>
@@ -402,6 +406,14 @@
     <message>
         <source>Content</source>
         <translation>Inhalt</translation>
+    </message>
+    <message>
+        <source>Continue creates the map "{name}" on {server}. Analyze expects to reuse the existing data for these layers:</source>
+        <translation>Mit „Fortfahren“ erstellen Sie die Karte „{name}“ auf {server}. Laut Analyse werden die vorhandenen Daten dieser Layer voraussichtlich wiederverwendet:</translation>
+    </message>
+    <message>
+        <source>Continue may overwrite edits made since Analyze.</source>
+        <translation>Beim Fortfahren können Änderungen seit der Analyse überschrieben werden.</translation>
     </message>
     <message>
         <source>Copy</source>
@@ -876,6 +888,10 @@
         <translation>Neue Daten</translation>
     </message>
     <message>
+        <source>New map and existing data</source>
+        <translation>Neue Karte und vorhandene Daten</translation>
+    </message>
+    <message>
         <source>Newest first</source>
         <translation>Neueste zuerst</translation>
     </message>
@@ -1048,6 +1064,10 @@
         <translation>Fortschritt</translation>
     </message>
     <message>
+        <source>Publish a new map?</source>
+        <translation>Neue Karte veröffentlichen?</translation>
+    </message>
+    <message>
         <source>Publish as &amp;new</source>
         <translation>Als &amp;neu veröffentlichen</translation>
     </message>
@@ -1058,6 +1078,10 @@
     <message>
         <source>Publish as new</source>
         <translation>Als neu veröffentlichen</translation>
+    </message>
+    <message>
+        <source>Publish as new creates the map and a new dataset for each listed layer. This project uses the copies for future publishes.</source>
+        <translation>„Als neu veröffentlichen“ erstellt die Karte und für jeden aufgeführten Layer einen neuen Datensatz. Bei künftigen Veröffentlichungen verwendet dieses Projekt die Kopien.</translation>
     </message>
     <message>
         <source>Publish as new keeps those items as they are and publishes new ones instead.</source>
@@ -1436,16 +1460,8 @@
         <translation>{count} Änderung mit GeoLens synchronisiert.</translation>
     </message>
     <message>
-        <source>Synchronized {count} change to GeoLens. {unsynced}</source>
-        <translation>{count} Änderung mit GeoLens synchronisiert. {unsynced}</translation>
-    </message>
-    <message>
         <source>Synchronized {count} changes to GeoLens.</source>
         <translation>{count} Änderungen mit GeoLens synchronisiert.</translation>
-    </message>
-    <message>
-        <source>Synchronized {count} changes to GeoLens. {unsynced}</source>
-        <translation>{count} Änderungen mit GeoLens synchronisiert. {unsynced}</translation>
     </message>
     <message>
         <source>Synchronized {done}/{total}; {failed} failed. {error}</source>
@@ -2116,6 +2132,10 @@
         <translation>Farbpalette</translation>
     </message>
     <message>
+        <source>partial success</source>
+        <translation>teilweise erfolgreich</translation>
+    </message>
+    <message>
         <source>percentages treated as pixels</source>
         <translation>Prozentwerte werden als Pixel interpretiert</translation>
     </message>
@@ -2326,6 +2346,14 @@
     <message>
         <source>{title} on {server}</source>
         <translation>{title} auf {server}</translation>
+    </message>
+    <message>
+        <source>{unsynced} Synchronized {count} change to GeoLens.</source>
+        <translation>{unsynced} {count} Änderung mit GeoLens synchronisiert.</translation>
+    </message>
+    <message>
+        <source>{unsynced} Synchronized {count} changes to GeoLens.</source>
+        <translation>{unsynced} {count} Änderungen mit GeoLens synchronisiert.</translation>
     </message>
 </context>
 </TS>
