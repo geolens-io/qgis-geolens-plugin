@@ -19,6 +19,7 @@ from qgis.PyQt.QtWidgets import (
 
 from ..i18n import tr
 from ..publish import run as publish_run
+from ..publish.manifest import LEVEL_RANK
 
 
 class _Updates(QObject):
@@ -89,16 +90,34 @@ def card_for(
             if isinstance(layer, dict):
                 key = str(layer.get("key") or "")
                 card.removed.append(((names or {}).get(key) or key, layer.get("link")))
-    elif outcome.datasets:
-        levels = {d.visibility for d in outcome.datasets if d.visibility}
-        if len(levels) == 1:
-            card.visibility = levels.pop()
-            card.groups = sorted({g for d in outcome.datasets for g in d.groups})
     update_status(card, outcome)
     return card
 
 
+def _dataset_audience(outcome: publish_run.Outcome) -> tuple[str | None, list[str]]:
+    # Apply reports intended sharing even if a job later rolls back.
+    if not outcome.finished or outcome.error is not None:
+        return None, []
+    audiences = set()
+    for dataset in outcome.datasets:
+        if (
+            dataset.state not in (publish_run.PUBLISHED, publish_run.UNCHANGED)
+            or not dataset.dataset_id
+            or not isinstance(dataset.visibility, str)
+            or dataset.visibility not in LEVEL_RANK
+            or any(not name.strip() for name in dataset.groups)
+        ):
+            return None, []
+        audiences.add((dataset.visibility, frozenset(dataset.groups)))
+    if len(audiences) != 1:
+        return None, []
+    level, groups = audiences.pop()
+    return level, sorted(groups)
+
+
 def update_status(card: Card, outcome) -> None:
+    if not outcome.map_written:
+        card.visibility, card.groups = _dataset_audience(outcome)
     card.datasets.clear()
     for dataset in outcome.datasets:
         state = CANCELLED if dataset.cancelled else dataset.state
@@ -143,13 +162,11 @@ class ResultCard(QWidget):
         self.link_edit = None
         if card.link:
             self.link_edit = self._link_row(form, tr("Map link:"), card.link, True)
-        who = audience(card.visibility, card.groups)
-        self.audience_label = QLabel(who)
+        self.audience_label = QLabel()
         # Group names and notes come from the server or an error: never markup.
         self.audience_label.setTextFormat(Qt.TextFormat.PlainText)
         self.audience_label.setWordWrap(True)
-        if who:
-            form.addRow(self.audience_label)
+        form.addRow(self.audience_label)
         self.share_edit = self.embed_edit = None
         if card.share:
             self.share_edit = self._link_row(form, tr("Share link:"), card.share, True)
@@ -177,6 +194,9 @@ class ResultCard(QWidget):
         self._refresh()
 
     def _refresh(self):
+        who = audience(self.card.visibility, self.card.groups)
+        self.audience_label.setText(who)
+        self.audience_label.setVisible(bool(who))
         for label, (name, page, state, reason) in zip(
             self._datasets, self.card.datasets
         ):

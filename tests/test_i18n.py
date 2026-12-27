@@ -9,7 +9,9 @@ import pytest
 
 pytest.importorskip("pytest_qgis")
 
-from qgis.PyQt.QtCore import QTranslator  # noqa: E402
+from qgis.PyQt.QtCore import Qt, QTranslator  # noqa: E402
+from qgis.PyQt.QtTest import QTest  # noqa: E402
+from qgis.PyQt.QtWidgets import QDialogButtonBox  # noqa: E402
 
 from geolens_qgis import classFactory, plugin as plugin_module  # noqa: E402
 from package_plugin import PLUGIN_DIR, package_plugin  # noqa: E402
@@ -50,6 +52,60 @@ def test_menu_text_is_translated_for_a_language_with_a_catalog(plugin, monkeypat
     assert plugin.translator is not None
     plugin.unload()
     assert plugin.translator is None
+
+
+@pytest.mark.parametrize(
+    "language, label",
+    [
+        ("en", "Cancel"),
+        ("de", "Abbrechen"),
+        ("es", "Cancelar"),
+        ("fr", "Annuler"),
+        ("zh", "取消"),
+    ],
+)
+def test_publish_questions_keep_standard_cancel(plugin, monkeypatch, language, label):
+    from geolens_qgis.dialogs.publish_dialog import (
+        CANCEL,
+        OverwriteDialog,
+        WiderCopiesDialog,
+    )
+    from geolens_qgis.publish.compare import Overwrite
+
+    monkeypatch.setattr(plugin_module, "user_language", lambda: language)
+    plugin.initGui()
+    overwrite = OverwriteDialog(Overwrite(datasets=["Parks"]), "Server")
+    copies = WiderCopiesDialog([("Parks", "Private", "Public")])
+    for dialog, default in (
+        (overwrite, overwrite.continue_button),
+        (copies, copies.keep_button),
+    ):
+        dialog.show()
+        box = dialog.findChild(QDialogButtonBox)
+        button = box.button(QDialogButtonBox.StandardButton.Cancel)
+        assert button.text() == label
+        assert default.isDefault()
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        assert not dialog.isVisible() and dialog.choice == CANCEL
+
+
+def test_jobs_details_translate_standard_close(plugin, monkeypatch):
+    from geolens_qgis.dialogs.jobs_dock import Run
+    from geolens_qgis.dialogs.result_card import Card
+
+    monkeypatch.setattr(plugin_module, "user_language", lambda: "es")
+    plugin.initGui()
+    plugin.show_jobs()
+    dock = plugin.jobs_dock
+    run = Run("Parks", "Server", None, card=Card("Server", "Parks"))
+    monkeypatch.setattr(dock, "selected", lambda: (run, None))
+    for show in (dock.show_messages, dock.show_result):
+        dialog = show()
+        box = dialog.findChild(QDialogButtonBox)
+        button = box.button(QDialogButtonBox.StandardButton.Close)
+        assert button.text() == "Cerrar"
+        button.click()
+        assert not dialog.isVisible()
 
 
 def test_unload_restores_the_source_language(plugin, monkeypatch):

@@ -429,7 +429,7 @@
     </message>
     <message>
         <source>Data replaced or sharing updated</source>
-        <translation>数据已替换或共享设置已更新</translation>
+        <translation>将替换数据或更新共享设置</translation>
     </message>
     <message>
         <source>Data:</source>

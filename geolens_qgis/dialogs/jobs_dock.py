@@ -75,6 +75,29 @@ class Run:
                     return dataset
         return None
 
+    def display_status(self) -> str:
+        if self.status != FINISHED:
+            return status_text(self.status)
+        datasets = self.outcome.datasets if self.outcome else ()
+        if any(d.job_missing for d in datasets):
+            return tr("unknown")
+        if any(
+            d.job_id in self.jobs and not self.jobs[d.job_id].ended for d in datasets
+        ):
+            return tr("unknown") if self.polling_stopped else tr("still being written")
+
+        states = {
+            "held" if job.held else job.status
+            for job in self.jobs.values()
+            if job.ended
+        }
+        # A refused or blocked dataset can have no server job.
+        states.update(d.state for d in datasets if d.action in ("error", "blocked"))
+        if not states or states == {"complete"}:
+            return status_text(FINISHED)
+        order = (FAILED, CANCELLED, "held", "not_found", "fanned_out", "complete")
+        return ", ".join(status_text(state) for state in order if state in states)
+
     def job_status(self, job: publish_run.JobState) -> str:
         if self.missing_skip(job) or (self.polling_stopped and not job.ended):
             return tr("unknown")
@@ -117,6 +140,15 @@ class _Watcher(QObject):
     def progress(self, value):
         self._run.progress = value
         self._dock._refresh()
+
+
+def _close_box(dialog):
+    box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    button = box.button(QDialogButtonBox.StandardButton.Close)
+    if button.text() == "Close":
+        button.setText(tr("Close"))
+    box.rejected.connect(dialog.reject)
+    return box
 
 
 class JobsDock(QDockWidget):
@@ -238,24 +270,7 @@ class JobsDock(QDockWidget):
         selected = self._selection()
         self.tree.clear()
         for run in self.runs:
-            status = status_text(run.status)
-            if (
-                run.status == FINISHED
-                and run.outcome
-                and any(d.job_missing for d in run.outcome.datasets)
-            ):
-                status = tr("unknown")
-            elif (
-                run.status == FINISHED
-                and run.outcome
-                and any(
-                    d.job_id in run.jobs and not run.jobs[d.job_id].ended
-                    for d in run.outcome.datasets
-                )
-            ):
-                status = (
-                    tr("unknown") if run.polling_stopped else tr("still being written")
-                )
+            status = run.display_status()
             # QGIS reports 100 before it signals the task's final status.
             show_progress = run.status == RUNNING and run.progress < 100
             top = QTreeWidgetItem(
@@ -266,6 +281,7 @@ class JobsDock(QDockWidget):
                 ]
             )
             top.setData(0, Qt.ItemDataRole.UserRole, (id(run), ""))
+            top.setToolTip(1, status)
             self.tree.addTopLevelItem(top)
             for job in run.jobs.values():
                 progress = (
@@ -537,9 +553,7 @@ class JobsDock(QDockWidget):
         text.setReadOnly(True)
         text.setAccessibleName(tr("Messages"))
         layout.addWidget(text)
-        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        box.rejected.connect(dialog.reject)
-        layout.addWidget(box)
+        layout.addWidget(_close_box(dialog))
         dialog.resize(520, 320)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.show()
@@ -553,9 +567,7 @@ class JobsDock(QDockWidget):
         dialog.setWindowTitle(tr("Publish result"))
         layout = QVBoxLayout(dialog)
         layout.addWidget(ResultCard(run.card))
-        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        box.rejected.connect(dialog.reject)
-        layout.addWidget(box)
+        layout.addWidget(_close_box(dialog))
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.show()
         return dialog

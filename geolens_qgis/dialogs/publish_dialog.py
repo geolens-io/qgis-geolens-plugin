@@ -693,6 +693,14 @@ SUMMARY_HEIGHT = 260
 CHANGES_HEIGHT = 140
 
 
+def _add_cancel_button(box):
+    button = box.addButton(QDialogButtonBox.StandardButton.Cancel)
+    if button.text() == "Cancel":
+        # The Jobs mnemonic conflicts with Continue, including Chinese (&C).
+        button.setText(tr("&Cancel").split("(&")[0].replace("&", ""))
+    return button
+
+
 class OverwriteDialog(QDialog):
     """Warns before a publish replaces what is on the server, as Pro does.
 
@@ -793,7 +801,7 @@ class OverwriteDialog(QDialog):
         self.continue_button = box.addButton(
             tr("&Continue"), QDialogButtonBox.ButtonRole.AcceptRole
         )
-        self.cancel_button = box.addButton(QDialogButtonBox.StandardButton.Cancel)
+        self.cancel_button = _add_cancel_button(box)
         for button in (self.compare_button, self.new_button, self.continue_button):
             button.setAccessibleName(button.text().replace("&", ""))
         self.compare_button.setCheckable(True)
@@ -880,7 +888,7 @@ class WiderCopiesDialog(QDialog):
         self.widen_button = box.addButton(
             tr("Share with &more people"), QDialogButtonBox.ButtonRole.ActionRole
         )
-        self.cancel_button = box.addButton(QDialogButtonBox.StandardButton.Cancel)
+        self.cancel_button = _add_cancel_button(box)
         for button in (self.keep_button, self.widen_button):
             button.setAccessibleName(button.text().replace("&", ""))
         self.keep_button.clicked.connect(lambda *_: self._close(KEEP))

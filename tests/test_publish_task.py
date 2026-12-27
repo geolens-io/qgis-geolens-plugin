@@ -728,6 +728,7 @@ def test_partial_apply_keeps_only_confirmed_items(make_dialog, missing):
     publish(dialog)
     (run,) = dialog.jobs.runs
     assert run.status == "failed" and not run.outcome.finished
+    assert not run.card.visibility
     assert "Check GeoLens before publishing again" in dialog.status.text()
     assert len(applies(server)) == (2 if missing == "resend" else 1)
     assert server.cancelled == analyzed
@@ -1200,6 +1201,7 @@ def test_replacement_job_in_the_publish_and_jobs_dock(
     (dataset,) = run.outcome.datasets
     if late:
         assert dataset.state == publish_run.PENDING
+        assert dialog.result_card.audience_label.isHidden()
         dock.poll()
         wait_for(lambda: not dock._polling)
         if result == "accepted":
@@ -1214,7 +1216,9 @@ def test_replacement_job_in_the_publish_and_jobs_dock(
     assert identity.layer_entry(parks, SERVER)["dataset_id"] == target
     dock.select(run, job.job_id)
     assert not dock.cancel_button.isEnabled()
-    assert dock.tree.topLevelItem(0).child(0).text(1) == status
+    top = dock.tree.topLevelItem(0)
+    assert top.child(0).text(1) == status
+    assert top.text(1) == ("finished" if result == "accepted" else status)
     assert dataset.state == state
     assert any(row.message == "Kept sharing." for row in dialog.messages)
     assert any(row.fix == restore for row in dialog.messages) == (result == "accepted")
@@ -1232,6 +1236,10 @@ def test_replacement_job_in_the_publish_and_jobs_dock(
     reopened = dock.show_result()
     for card in (dialog.result_card, reopened):
         labels = card.findChildren(QLabel)
+        if mode == "layer":
+            who = audience(dataset.visibility, [])
+            shown = [label.text() for label in labels if not label.isHidden()]
+            assert (who in shown) == (result == "accepted")
         messages.append(
             " ".join(label.accessibleName() or label.text() for label in labels)
         )
@@ -1346,6 +1354,8 @@ def test_cancel_from_the_dock_cancels_the_selected_job(
     settle(dialog)
     wait_for(lambda: not dock._sending)
     assert run.outcome.datasets[0].cancelled
+    assert dialog.result_card.audience_label.isHidden()
+    assert not dialog.result_card.audience_label.text()
     assert any("job was cancelled" in row.message for row in dialog.messages)
     card_text = " ".join(
         label.text() for label in dialog.result_card.findChildren(QLabel)
@@ -1362,8 +1372,8 @@ def test_cancel_from_the_dock_cancels_the_selected_job(
     # Nothing was left to show, so no map was written.
     assert identity.map_entry(QgsProject.instance(), SERVER) == {}
     assert len(applies(server)) == 1
-    child = dock.tree.topLevelItem(0).child(0)
-    assert child.text(1) == "cancelled"
+    top = dock.tree.topLevelItem(0)
+    assert top.text(1) == top.child(0).text(1) == "cancelled"
 
 
 PAUSED_NOTE = (
@@ -1573,8 +1583,14 @@ def test_a_job_that_fails_after_its_publish_says_why_too(real_qgis, qgis_iface):
     server.job_details["job-9"] = {"error_message": "The file holds no features."}
     dock, run = failed_job_dock(qgis_iface, server)
     run.jobs["job-9"].status = "running"
+    for key in ("lakes", "trails"):
+        run.jobs[key] = publish_run.JobState(key, key, key, "complete")
     dock.poll()
     wait_for(lambda: run.jobs["job-9"].status == "failed")
+    top = dock.tree.topLevelItem(0)
+    top.setExpanded(False)
+    assert top.text(1) == top.toolTip(1) == "failed, complete"
+    assert run.status == "finished"
     text = dock.messages_text(run, run.jobs["job-9"])
     assert "couldn't read the uploaded file. The file holds no features." in text
     # GeoLens runs no publish job again by itself, so no button offers it.
@@ -1871,6 +1887,57 @@ def test_the_card_says_who_can_open_it(real_qgis, visibility, groups, text):
     assert audience(visibility, groups) == text
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"visibility": None},
+        {"visibility": "public"},
+        {"groups": ["Water"]},
+        {"groups": []},
+        {"dataset_id": None},
+        {"state": publish_run.FAILED},
+        {"state": publish_run.HELD},
+        {"state": publish_run.PENDING, "job_missing": True},
+    ],
+)
+def test_layer_card_needs_the_same_confirmed_audience_for_every_layer(qgis_app, change):
+    from geolens_qgis.dialogs.result_card import ResultCard, card_for, update_status
+
+    parks = publish_run.DatasetOutcome(
+        "parks",
+        "Parks",
+        "create",
+        publish_run.PUBLISHED,
+        dataset_id="p",
+        visibility="restricted",
+        groups=["Water", "<staff>"],
+    )
+    lakes = publish_run.DatasetOutcome(
+        "lakes",
+        "Lakes",
+        "skip",
+        publish_run.UNCHANGED,
+        dataset_id="l",
+        visibility="restricted",
+        groups=["<staff>", "Water"],
+    )
+    outcome = publish_run.Outcome(applied=True, datasets=[parks, lakes])
+    card = card_for("work", "Layers", outcome, {})
+    widget = ResultCard(card)
+    label = widget.audience_label
+    assert label.text() == audience("restricted", lakes.groups)
+    assert label.textFormat() == Qt.TextFormat.PlainText
+    assert not label.isHidden()
+
+    for key, value in change.items():
+        setattr(lakes, key, value)
+    update_status(card, outcome)
+    assert label.isHidden()
+    assert not label.text()
+    reopened = ResultCard(card_for("work", "Layers", outcome, {}))
+    assert not reopened.audience_label.text()
+
+
 def test_a_refused_dataset_shows_in_messages_and_skips_its_key(make_dialog):
     parks = point_layer("parks")
     server = PublishServer()
@@ -1885,6 +1952,7 @@ def test_a_refused_dataset_shows_in_messages_and_skips_its_key(make_dialog):
     run_analyze(dialog)
     publish(dialog)
     assert identity.layer_entry(parks, SERVER) == {}
+    assert dialog.jobs.tree.topLevelItem(0).text(1) == "failed"
     assert any(
         m.code == "A099" and "dataset_busy" in m.message for m in dialog.messages
     )
