@@ -3367,17 +3367,23 @@ def lost_map_copy(make_dialog, level=None):
 
 
 @pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize("linked", [False, True])
 def test_publish_as_new_before_analyze_keeps_a_lost_first_publish_private(
-    request, mode
+    request, mode, linked
 ):
     open_dialog = request.getfixturevalue("make_dialog")
     project = QgsProject.instance()
     if mode == "map":
-        server, _, original = lost_map_copy(open_dialog)
+        server, _, original = lost_map_copy(open_dialog, "internal" if linked else None)
         item, collection, label = "", "maps", "Map: Copy"
     else:
         roads = point_layer("roads")
-        first, server = open_dialog(CatalogServer({}), mode="layer", layers=[roads])
+        server = CatalogServer({})
+        if linked:
+            published(roads, "roads-key")
+            server.live["roads-key"] = "id-roads-key"
+        first, _ = open_dialog(server, mode="layer", layers=[roads])
+        first.as_new_box.setChecked(linked)
         choose_level(first, "private")
         run_analyze(first)
         server.apply_status = 504
@@ -3394,7 +3400,11 @@ def test_publish_as_new_before_analyze_keeps_a_lost_first_publish_private(
             return identity.layer_entry(project.mapLayer(item), SERVER)
         return identity.map_entry(project, SERVER)
 
-    assert not entry() and identity.new_items(project, SERVER)[item] == original
+    before = entry()
+    assert (
+        bool(before) == linked and identity.new_items(project, SERVER)[item] == original
+    )
+    assert original != before.get("manifest_key")
     # A linked layer enables the checkbox even though it won't be uploaded.
     parks = point_layer("parks")
     published(parks, "parks-key")
@@ -3411,7 +3421,10 @@ def test_publish_as_new_before_analyze_keeps_a_lost_first_publish_private(
     dialog = reopen()
     assert dialog.as_new_box.isEnabled() and not dialog.as_new_box.isChecked()
     dialog.as_new_box.click()
-    choose_level(dialog, "internal")
+    if linked and mode == "map":
+        assert dialog.sharing().level == "internal"
+    else:
+        choose_level(dialog, "internal")
     run_analyze(dialog)
     (draft,) = server.manifests[-1][collection]
     assert draft["visibility"] == "private"
@@ -3425,7 +3438,7 @@ def test_publish_as_new_before_analyze_keeps_a_lost_first_publish_private(
     dialog.done(0)
     (copy,) = applies(server)[1][collection]
     assert copy["visibility"] == "private" and copy["key"] != original
-    assert entry() == {"manifest_key": original}
+    assert entry() == (before or {"manifest_key": original})
     assert identity.new_items(project, SERVER)[item] == copy["key"]
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
 
@@ -3435,6 +3448,7 @@ def test_publish_as_new_before_analyze_keeps_a_lost_first_publish_private(
     (retry,) = applies(server)[2][collection]
     assert retry["key"] == copy["key"] and retry["visibility"] == "internal"
     assert entry()["manifest_key"] == copy["key"]
+    assert item not in identity.copy_sources(project, SERVER)
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -3553,8 +3567,13 @@ def test_a_copy_that_arrives_after_analyze_is_not_overwritten(make_dialog, mode)
     assert not again.publish_allowed()
     assert "Wait and run Analyze again" in again.messages[0].message
     run_fix(again, "A099")
+    asked = []
+    again.wider_prompt = lambda copies: asked.extend(copies) or publish_module.KEEP
     publish(again)
+    (question,) = asked
+    assert question[1:] == ("unknown", NOW["internal"])
     (fresh,) = applies(server)[-1][collection]
+    assert fresh["visibility"] == "private"
     assert fresh["key"] not in {key, "map-key", "parks-key"}
     assert "create_only" not in fresh
 

@@ -513,7 +513,7 @@ class Record:
             recovered = recovered_copy(item, dataset.key)
             if changed and (dataset.state == PENDING or not dataset.dataset_id):
                 # Keep the original link, or its key if that's all we have.
-                if before.get("dataset_id") or not recovered:
+                if before.get("dataset_id") or not recovered or None in sources[item]:
                     continue
             copied = bool(dataset.dataset_id and (changed or recovered))
             identity.record_layer(
@@ -532,6 +532,8 @@ class Record:
                     "details": self.layer_details.get(dataset.key, {}),
                 },
             )
+            if recovered and dataset.dataset_id:
+                sources.pop(item)
         before = identity.map_entry(self.project, url) if self.map_key else {}
         same = before.get("manifest_key") == self.map_key
         if self.details and outcome.took_something:
@@ -548,6 +550,13 @@ class Record:
             identity.remember_sharing(
                 self.project, url, self.sharing_level, self.sharing_groups
             )
+        recovered_map = (
+            self.map_key and outcome.map_written and recovered_copy("", self.map_key)
+        )
+        if recovered_map:
+            sources.pop("")
+        if new_items:
+            identity.remember_copy_sources(self.project, url, sources)
         if not (outcome.map_written and self.map_key):
             return
         for key, (layer_id, dataset_id) in self.references.items():
@@ -560,7 +569,7 @@ class Record:
                 )
         result = outcome.map or {}
         links = result.get("links") if isinstance(result.get("links"), dict) else {}
-        copied = recovered_copy("", self.map_key) or bool(
+        copied = recovered_map or bool(
             not same and (before.get("map_id") or before.get("manifest_key"))
         )
         # Share and embed links come back once, from the publish that made them.

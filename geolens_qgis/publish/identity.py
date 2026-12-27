@@ -130,17 +130,20 @@ def remember_new_items(project, server_url: str, items: dict[str, str]) -> None:
         )
 
 
-def copy_sources(project, server_url: str) -> dict[str, list[str]]:
-    """Additional source ids Analyze found for pending copies, by layer id or map."""
+def copy_sources(project, server_url: str) -> dict[str, list[str | None]]:
+    """Sources of pending copies by layer or map. None means an unresolved source."""
     found = _project_entry(project, COPY_SOURCES_ENTRY, server_url)
     return {
         item: ids
         for item, ids in found.items()
-        if isinstance(ids, list) and all(isinstance(i, str) and i.strip() for i in ids)
+        if isinstance(ids, list)
+        and all(i is None or (isinstance(i, str) and i.strip()) for i in ids)
     }
 
 
-def remember_copy_sources(project, server_url: str, sources: dict[str, list[str]]):
+def remember_copy_sources(
+    project, server_url: str, sources: dict[str, list[str | None]]
+):
     if sources != copy_sources(project, server_url):
         project.writeEntry(
             PROJECT_SCOPE,
