@@ -1442,7 +1442,7 @@ def test_layer_opacity_visibility_and_blend_mode():
     layer.setBlendMode(QPainter.CompositionMode.CompositionMode_Multiply)
     entry, losses = convert(layer, visible=False)
     assert (entry["opacity"], entry["visible"]) == (0.8, False)
-    assert losses == [loss("symbol_style", "blendMode")]
+    assert losses == [loss("symbol_style", "blendMode", "blend mode")]
 
 
 def test_hidden_form_fields_are_left_out_of_the_popup():

@@ -6,6 +6,7 @@ from typing import Any
 
 from qgis.PyQt.QtGui import QPainter
 
+from ...i18n import tr
 from .labels import label_config
 from .loss import LossLog
 from .renderers import convert_renderer
@@ -56,14 +57,21 @@ def shows_no_scale(layer) -> bool:
     )
 
 
+def hidden_fields(layer) -> list[str]:
+    """The names of the fields the layer's form hides."""
+    fields = layer.fields()
+    return [
+        fields.at(index).name()
+        for index in range(fields.count())
+        if layer.editorWidgetSetup(index).type() == "Hidden"
+    ]
+
+
 def popup_config(layer, losses: LossLog) -> dict[str, Any]:
     """Show the fields the layer's form doesn't hide."""
     fields = layer.fields()
-    visible = [
-        fields.at(index).name()
-        for index in range(fields.count())
-        if layer.editorWidgetSetup(index).type() != "Hidden"
-    ]
+    hidden = set(hidden_fields(layer))
+    visible = [field.name() for field in fields if field.name() not in hidden]
     if len(visible) == fields.count():
         return {"enabled": True, "visible_fields": None}
     if any(len(name) > MAX_FIELD_NAME for name in visible):
@@ -106,7 +114,7 @@ def convert_layer(
     style = convert_renderer(layer, losses)
     normal = QPainter.CompositionMode.CompositionMode_SourceOver
     if layer.blendMode() != normal or layer.featureBlendMode() != normal:
-        losses.add("symbol_style", "blendMode")
+        losses.add("symbol_style", "blendMode", tr("blend mode"))
     if shows_no_scale(layer):
         losses.add(
             "scale_range_clamped",

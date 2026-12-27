@@ -216,20 +216,21 @@ def test_a_redirect_is_refused_rather_than_answered_anonymously(server):
 
 
 def test_an_upload_is_posted_from_disk_as_a_device(server, tmp_path, monkeypatch):
-    from qgis.core import QgsBlockingNetworkRequest
+    from qgis.core import QgsNetworkAccessManager
     from qgis.PyQt.QtCore import QIODevice
 
     server.routes["/api/ingest/upload"] = _json({"job_id": "j1", "status": "pending"})
     source = tmp_path / "parks.fgb"
     source.write_bytes(b"fgb\x03" + bytes(range(256)) * 400)
     sent = []
-    post = QgsBlockingNetworkRequest.post
+    post = QgsNetworkAccessManager.post
 
     def recording_post(self, request, data, *args):
+        assert request.transferTimeout() == 600_000
         sent.append(data)
         return post(self, request, data, *args)
 
-    monkeypatch.setattr(QgsBlockingNetworkRequest, "post", recording_post)
+    monkeypatch.setattr(QgsNetworkAccessManager, "post", recording_post)
     temporary = []
     mkstemp = tempfile.mkstemp
 
@@ -239,16 +240,80 @@ def test_an_upload_is_posted_from_disk_as_a_device(server, tmp_path, monkeypatch
         return handle, name
 
     monkeypatch.setattr(tempfile, "mkstemp", recording_mkstemp)
-    client = GeoLensConnection(server.url, api_key=TEST_KEY).client
-    assert client.upload(source) == "j1"
+    connection = GeoLensConnection(server.url, api_key=TEST_KEY)
+    progress = []
+    connection.transport.upload_progress = lambda sent, size: progress.append(
+        (sent, size)
+    )
+    assert connection.client.upload(source) == "j1"
     ((data,),) = [sent]
     assert isinstance(data, QIODevice)
     ((method, path, headers),) = server.seen
     assert (method, path) == ("POST", "/api/ingest/upload")
     assert headers["content-type"].startswith("multipart/form-data; boundary=")
+    assert headers["x-api-key"] == TEST_KEY
     assert source.read_bytes() in server.bodies[0]
+    assert (len(server.bodies[0]), len(server.bodies[0])) in progress
     assert int(headers["content-length"]) == len(server.bodies[0])
     assert temporary and not any(os.path.exists(name) for name in temporary)
+
+
+def test_a_cancelled_upload_keeps_the_file_alive_until_reply_deletion(
+    server, tmp_path, monkeypatch
+):
+    from qgis.core import QgsNetworkAccessManager
+    from qgis.PyQt.QtCore import QCoreApplication, QEvent
+
+    server.routes["/api/ingest/upload"] = _json({"job_id": "j1"})
+    source = tmp_path / "parks.fgb"
+    source.write_bytes(b"fgb")
+    connection = GeoLensConnection(server.url)
+    events = []
+    replies = []
+    post = QgsNetworkAccessManager.post
+
+    def cancel_post(self, request, data):
+        reply = post(self, request, data)
+        replies.append(reply)
+        data.aboutToClose.connect(lambda: events.append("closed"))
+        data.destroyed.connect(lambda: events.append("file"))
+        reply.destroyed.connect(lambda: events.append("reply"))
+        # Cancel before the transport has even connected the abort signal.
+        connection.transport.abort()
+        return reply
+
+    monkeypatch.setattr(QgsNetworkAccessManager, "post", cancel_post)
+    with pytest.raises(GeoLensError, match="Could not reach GeoLens"):
+        connection.client.upload(source)
+    assert events == ["closed"]
+    QCoreApplication.sendPostedEvents(replies[0], QEvent.Type.DeferredDelete)
+    assert events == ["closed", "reply", "file"]
+
+
+def test_an_upload_is_not_redirected_and_reports_the_error(
+    server, other_server, tmp_path
+):
+    source = tmp_path / "parks.fgb"
+    source.write_bytes(b"fgb\x03parks")
+    client = GeoLensConnection(server.url, api_key=TEST_KEY).client
+    server.routes["/api/ingest/upload"] = (
+        307,
+        {"Location": other_server.url + "/landed"},
+        b"",
+    )
+    with pytest.raises(GeoLensError, match="redirected"):
+        client.upload(source)
+    assert source.read_bytes() in server.bodies[0]
+    assert other_server.seen == []
+
+    server.routes["/api/ingest/upload"] = (
+        413,
+        {"Content-Type": "application/json"},
+        b'{"detail": {"code": "upload_too_large", "message": "File too large."}}',
+    )
+    with pytest.raises(GeoLensError, match=r"HTTP 413\): File too large\.$") as caught:
+        client.upload(source)
+    assert (caught.value.status, caught.value.code) == (413, "upload_too_large")
 
 
 def test_a_patch_goes_through_qgis_networking_with_the_key(server):

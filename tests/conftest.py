@@ -85,6 +85,7 @@ def _install_qgis_stub():
         "QgsExpression",
         "QgsFeatureRequest",
         "QgsFeedback",
+        "QgsField",
         "QgsJsonExporter",
         "QgsLayerMetadata",
         "QgsLayerTree",
