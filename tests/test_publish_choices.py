@@ -2373,14 +2373,56 @@ def test_a_copy_does_not_take_over_the_dataset_its_original_gave_up(make_dialog)
 def test_the_question_names_the_map_as_geolens_does(make_dialog):
     dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
     server.prior = {"id": MAP_ID, "visibility": "internal", "name": "Renamed there"}
-    dialog.name_edit.setText("Typed here")
+    dialog.name_edit.setText("First draft")
     asked = []
     dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CANCEL
     run_analyze(dialog)
+    dialog.name_edit.setText("  Typed here  ")
     dialog.publish()
     (info,), text = asked, summary_of(asked)
     assert (info.map_name, info.new_name) == ("Renamed there", "Typed here")
     assert 'Map: Renamed there, which will be called "Typed here"' in text
+    dialog.name_edit.setText("Renamed there")
+    dialog.publish()
+    assert not asked[1].new_name
+    assert not applies(server)
+
+
+@pytest.mark.parametrize(
+    "typed, expected, catalog",
+    [("   ", "Map", "QGIS project"), ("x" * 510, "x" * 255, "x" * 500)],
+    ids=["blank", "long"],
+)
+def test_a_name_edited_during_export_is_saved_for_next_time(
+    make_dialog, monkeypatch, typed, expected, catalog
+):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    run_analyze(dialog)
+    dialog.name_edit.setText(typed)
+    export_task = publish_module.ExportTask
+
+    def edit_during_export(*args):
+        task = export_task(*args)
+        dialog.name_edit.setText("Next draft")
+        return task
+
+    monkeypatch.setattr(publish_module, "ExportTask", edit_during_export)
+    publish(dialog)
+    first, retry = applies(server)
+    assert "datasets" not in retry
+    for sent in (first, retry):
+        (entry,) = sent["maps"]
+        assert entry["name"] == expected
+        assert entry["key"] == "map-key"
+        assert entry["layers"][0]["dataset_key"] == "parks-key"
+        assert sent["catalog"]["title"] == catalog
+    assert asked[0].new_name == expected
+    project = QgsProject.instance()
+    assert identity.map_entry(project, SERVER)["name"] == expected
+    assert identity.remembered_details(project, SERVER)["name"] == typed
+    assert dialog.name_edit.text() == "Next draft"
 
 
 def summary_of(asked):
@@ -2389,11 +2431,12 @@ def summary_of(asked):
 
 def test_a_deleted_map_is_created_and_the_question_says_so(make_dialog):
     dialog, server, _ = catalog_dialog(make_dialog, ("parks",), map_deleted=True)
-    dialog.name_edit.setText("Town")
+    dialog.name_edit.setText("Atlas")
     asked = []
     dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
     server.map_action = "create"
     run_analyze(dialog)
+    dialog.name_edit.setText("Town")
     assert any(
         "map this project was published to no longer exists" in m.message
         for m in dialog.messages
@@ -3275,11 +3318,13 @@ def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
     again.name_edit.setText("Copy")
     again.summary_edit.setPlainText("Edited description")
     run_analyze(again)
+    again.name_edit.setText("Revised copy")
     notes = [m.message for m in again.messages if m.code == "A035"]
     asked = []
     again.overwrite_prompt = lambda info: asked.append(info) or choice
     publish(again)
     assert [info.map_name for info in asked] == [copy_id]
+    assert asked[0].new_name == "Revised copy"
     assert not asked[0].created_map
     assert "Original" not in summary_of(asked) and copy_id in summary_of(asked)
     assert asked[0].datasets == (["parks"] if mixed else [])
@@ -3290,6 +3335,7 @@ def test_a_map_copy_whose_reply_was_lost_warns_before_overwrite(
         assert identity.new_items(project, SERVER)[""] == key
         return
     (sent,) = applies(server)[-1]["maps"]
+    assert sent["name"] == "Revised copy"
     assert sent["description"] == "Edited description"
     assert sent["visibility"] == "private"
     if choice == publish_module.CONTINUE:

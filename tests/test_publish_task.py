@@ -1717,14 +1717,15 @@ def test_compare_shows_the_published_layer_added_to_a_new_map(make_dialog, choic
     asked = []
     dialog.overwrite_prompt = lambda info: asked.append(info) or choice
     run_analyze(dialog)
+    dialog.name_edit.setText("Town")
     publish(dialog)
     (info,) = asked
-    assert info.created_map == "Atlas" and not info.datasets
+    assert info.created_map == "Town" and not info.datasets
     prompt = publish_module.OverwriteDialog(info, SERVER)
     assert prompt.windowTitle() == "Publish a new map?"
     assert prompt.scroll.accessibleName() == "New map and existing data"
     summary = prompt.summary.text()
-    assert "Atlas" in summary and SERVER in summary
+    assert "Town" in summary and "Atlas" not in summary and SERVER in summary
     assert "expects to reuse" in summary and "• parks" in summary
     assert "may overwrite edits made since Analyze" in summary
     assert "a new dataset for each listed layer" in prompt.as_new_note.text()
@@ -1738,9 +1739,12 @@ def test_compare_shows_the_published_layer_added_to_a_new_map(make_dialog, choic
     first = applies(server)[0]
     key = first["datasets"][0]["key"]
     assert (key == "parks-key") == (choice == publish_module.CONTINUE)
+    assert first["maps"][0]["name"] == "Town"
+    assert first["maps"][0]["visibility"] == "internal"
     assert first["maps"][0]["layers"][0]["dataset_key"] == key
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == key
-    assert identity.map_entry(QgsProject.instance(), SERVER)["map_id"] == MAP_ID
+    saved = identity.map_entry(QgsProject.instance(), SERVER)
+    assert (saved["map_id"], saved["name"]) == (MAP_ID, "Town")
 
 
 def test_reuse_needs_a_new_map_and_completed_skips():

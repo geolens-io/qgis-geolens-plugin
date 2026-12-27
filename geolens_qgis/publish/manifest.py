@@ -208,6 +208,10 @@ def _trim(text: str, limit: int) -> str:
     return (text or "").strip()[:limit]
 
 
+def map_title(name: str) -> str:
+    return _trim(name, MAX_NAME) or "Map"
+
+
 def _to_wgs84(project, crs):
     return QgsCoordinateTransform(
         crs, QgsCoordinateReferenceSystem(WGS84), project.transformContext()
@@ -564,7 +568,7 @@ def draft(
             result.losses[choice.key] = losses
     if not layers:
         return result
-    entry: dict[str, Any] = {"key": map_key, "name": _trim(name, MAX_NAME) or "Map"}
+    entry: dict[str, Any] = {"key": map_key, "name": map_title(name)}
     text = _trim(summary, MAX_MAP_DESCRIPTION)
     if text:
         entry["description"] = text

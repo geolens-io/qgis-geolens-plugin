@@ -67,6 +67,7 @@ from ..publish.manifest import (
     draw_rank,
     folders,
     item_sharing,
+    map_title,
     match_basemap,
     set_public_fallback,
     set_sharing,
@@ -2687,6 +2688,11 @@ class PublishDialog(QDialog):
                 )
             )
         map_key = None
+        self._analyzed_name = (
+            publish["name"]
+            if publish is not None and self.mode == "map"
+            else self.name_edit.text()
+        )
         map_sharing, map_spec = shown, None
         new_map, basemap_before = True, None
         if self.mode == "map":
@@ -2716,7 +2722,7 @@ class PublishDialog(QDialog):
                 )
             if kept:
                 analyzed_rows[None] = kept_message(
-                    self.name_edit.text() or tr("Map"),
+                    self._analyzed_name or tr("Map"),
                     self._map_state,
                     shown,
                     map_sharing,
@@ -2724,7 +2730,6 @@ class PublishDialog(QDialog):
                 )
                 rows.append(analyzed_rows[None])
         map_sharing.public_fallback = shown.public_fallback
-        self._analyzed_name = self.name_edit.text()
         result_draft = draft(
             choices,
             project=self.project,
@@ -2982,7 +2987,9 @@ class PublishDialog(QDialog):
             return
         if self._stale(saved):
             return
-        info = self.overwrite_info(saved)
+        # The name can change without another Analyze, even during export.
+        name = self.name_edit.text()
+        info = self.overwrite_info(saved, name)
         self._before_as_new = None
         if info is not None:
             choice = self.overwrite_prompt(info)
@@ -2998,7 +3005,7 @@ class PublishDialog(QDialog):
                 self._put_up_as_new(saved)
                 self._show_as_new()
         guarded = compare.guarded_datasets(self.last_manifest, self._dry_run)
-        self._start({"agreed": {}, "shown": None, "guarded": guarded})
+        self._start({"name": name, "agreed": {}, "shown": None, "guarded": guarded})
 
     def _forget_as_new(self):
         """Take back the overwrite warning's Publish as new when the publish is
@@ -3191,7 +3198,7 @@ class PublishDialog(QDialog):
         self._update_publish()
         return True
 
-    def overwrite_info(self, saved) -> compare.Overwrite | None:
+    def overwrite_info(self, saved, name=None) -> compare.Overwrite | None:
         """What a publish to `saved` would replace, or None when nothing."""
         published = []
         for layer in self._included():
@@ -3203,8 +3210,14 @@ class PublishDialog(QDialog):
                 and layer.id() not in self._analyzed_gone
             ):
                 published.append(entry["manifest_key"])
+        manifest = self.last_manifest
+        if manifest and manifest.get("maps"):
+            if name is None:
+                name = self.name_edit.text()
+            entry = {**manifest["maps"][0], "name": map_title(name)}
+            manifest = {**manifest, "maps": [entry]}
         return compare.overwrite(
-            manifest=self.last_manifest,
+            manifest=manifest,
             response=self._dry_run,
             names=self._dry_names or self._choice_names,
             map_entry=(
@@ -3262,8 +3275,10 @@ class PublishDialog(QDialog):
     ):
         manifest = result_draft.manifest
         has_map = bool(manifest.get("maps"))
-        details, layer_details = self._details()
         self._submitted_fields = self._fields()
+        if self.mode == "map":
+            self._submitted_fields["name"] = publish["name"]
+        details, layer_details = self._details(self._submitted_fields)
         self._submitted_server = saved
         record = publish_run.Record(
             project=self.project,
@@ -3275,7 +3290,7 @@ class PublishDialog(QDialog):
                 if c.dataset_id and not c.published
             },
             map_key=map_key if has_map else None,
-            map_name=self._analyzed_name,
+            map_name=manifest["maps"][0]["name"] if has_map else "",
             map_layers=compare.published_layers(manifest, result_draft.names),
             manifest=manifest,
             sharing_level=sharing.level,
@@ -3612,8 +3627,8 @@ class PublishDialog(QDialog):
             "collection": typed["collection"],
         }
 
-    def _details(self) -> tuple[dict, dict]:
-        """What the dialog holds now, to remember: for the project, {} when it
+    def _details(self, fields) -> tuple[dict, dict]:
+        """What the dialog submitted, to remember: for the project, {} when it
         publishes layers, and for each included layer by id."""
         saved = self._saved()
         included = self._included()
@@ -3623,7 +3638,6 @@ class PublishDialog(QDialog):
         }
         if self.mode != "map":
             return {}, layers
-        fields = self._fields()
         ids = {layer.id() for layer in included}
         return {
             "name": fields["name"],
