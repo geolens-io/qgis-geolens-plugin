@@ -2006,6 +2006,7 @@ def catalog_dialog(make_dialog, names, mode="map", map_deleted=False, **kwargs):
     server = CatalogServer({f"{n}-key": f"id-{n}-key" for n in names}, **kwargs)
     if map_deleted:
         server.prior = None
+        server.map_action = "create"
     dialog, _ = make_dialog(
         server, mode=mode, layers=layers if mode == "layer" else None
     )
@@ -2441,7 +2442,6 @@ def test_a_deleted_map_is_created_and_the_question_says_so(make_dialog):
     dialog.name_edit.setText("Atlas")
     asked = []
     dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
-    server.map_action = "create"
     run_analyze(dialog)
     dialog.name_edit.setText("Town")
     assert any(
@@ -3356,13 +3356,16 @@ def test_a_copy_finished_after_cancellation_warns_before_overwrite(
     assert identity.layer_entry(parks, SERVER)["manifest_key"] == again["key"]
 
 
-def lost_map_copy(make_dialog, level=None):
-    """Lose the reply to a first publish or a copy of a map shared at `level`."""
+def lost_map_copy(make_dialog, level=None, *, recreate=False):
+    """Lose the reply to a first publish, a new copy or a same-key recreation."""
     roads = point_layer("roads")
     roads.setCustomProperty("geolens/dataset_id", "roads-id")
     roads.setCustomProperty("geolens/server", SERVER)
     maps = {}
-    if level is None:
+    if recreate:
+        identity.remember_sharing(QgsProject.instance(), SERVER, level, [])
+        dialog, server, _ = catalog_dialog(make_dialog, (), map_deleted=True)
+    elif level is None:
         dialog, server = make_dialog(CatalogServer({}))
     else:
         dialog, server, _ = catalog_dialog(make_dialog, ())
@@ -3391,7 +3394,7 @@ def lost_map_copy(make_dialog, level=None):
 
     server.response = answer
     choose_level(dialog, "private")
-    if level is not None:
+    if level is not None and not recreate:
         dialog.as_new_box.setChecked(True)
     dialog.name_edit.setText("Copy")
     dialog.summary_edit.setPlainText("First version")
@@ -3405,9 +3408,15 @@ def lost_map_copy(make_dialog, level=None):
     assert created["description"] == "First version"
     key = created["key"]
     project = QgsProject.instance()
-    assert maps[key] == copy_id and key != "map-key"
-    assert identity.map_entry(project, SERVER).get("map_id") == maps.get("map-key")
-    assert identity.new_items(project, SERVER)[""] == key
+    assert maps[key] == copy_id
+    if recreate:
+        assert key == "map-key"
+        assert identity.map_entry(project, SERVER)["map_id"] == MAP_ID
+        assert "" not in identity.new_items(project, SERVER)
+    else:
+        assert key != "map-key"
+        assert identity.map_entry(project, SERVER).get("map_id") == maps.get("map-key")
+        assert identity.new_items(project, SERVER)[""] == key
     dialog.done(0)
     return server, maps, key
 
@@ -3855,6 +3864,83 @@ def go_on(dialog, level, answer):
     run_analyze(dialog)
     publish(dialog)
     return asked
+
+
+@pytest.mark.parametrize("retry", ["cancel", "keep", "widen", "changed"])
+def test_a_recreated_map_whose_reply_was_lost_needs_consent(make_dialog, retry):
+    server, maps, key = lost_map_copy(make_dialog, "internal", recreate=True)
+    replacement = maps[key]
+    server.map_visibility = "private"
+    dialog, _ = make_dialog(server)
+    assert dialog.sharing().level == "internal"
+    run_analyze(dialog)
+    overwrites, asked = [], []
+    dialog.overwrite_prompt = (
+        lambda info: overwrites.append(info) or publish_module.CONTINUE
+    )
+
+    def wider(copies):
+        asked.extend(copies)
+        if retry == "changed":
+            server.map_details[replacement].update(
+                visibility="restricted", groups=[{"id": GROUP}]
+            )
+        if retry == "cancel":
+            return publish_module.CANCEL
+        return publish_module.KEEP if retry == "keep" else publish_module.WIDEN
+
+    dialog.wider_prompt = wider
+    publish(dialog)
+    assert [info.map_name for info in overwrites] == [replacement]
+    assert asked == [(f"Map: {replacement}", NOW["private"], NOW["internal"])]
+    if retry in ("cancel", "changed"):
+        assert len(applies(server)) == 1
+        if retry == "changed":
+            assert (
+                "Who can open the original items changed" in dialog.messages[0].message
+            )
+        return
+    _, again = applies(server)
+    (sent,) = again["maps"]
+    assert sent["key"] == key
+    if retry == "keep":
+        assert "visibility" not in sent and "groups" not in sent
+    else:
+        assert sent["visibility"] == "internal"
+    assert identity.map_entry(QgsProject.instance(), SERVER)["map_id"] == replacement
+
+
+def test_a_recreated_map_whose_update_lacks_an_id_stops_the_retry(make_dialog):
+    server, _, _ = lost_map_copy(make_dialog, "internal", recreate=True)
+    answer = server.response
+
+    def missing_id(manifest):
+        response = answer(manifest)
+        if manifest["dry_run"]:
+            response["maps"][0].pop("map_id")
+        return response
+
+    server.response = missing_id
+    dialog, _ = make_dialog(server)
+    assert dialog.sharing().level == "internal"
+    assert not go_on(dialog, "internal", publish_module.WIDEN)
+    assert len(applies(server)) == 1
+    assert "Who can open the original items changed" in dialog.messages[0].message
+
+
+def test_a_retained_map_key_without_an_id_needs_consent(make_dialog):
+    server, maps, key = lost_map_copy(make_dialog)
+    project = QgsProject.instance()
+    # A second interrupted publish as new retained the original by key alone.
+    identity.record_map(project, SERVER, {"manifest_key": key})
+    identity.remember_new_items(project, SERVER, {"": "new-map"})
+    dialog, _ = make_dialog(server)
+    assert dialog.as_new_box.isChecked()
+    dialog.as_new_box.setChecked(False)
+    dialog.name_edit.setText("Copy")
+    asked = go_on(dialog, "internal", publish_module.CANCEL)
+    assert asked == [[(f"Map: {maps[key]}", NOW["private"], NOW["internal"])]]
+    assert len(applies(server)) == 1
 
 
 def test_a_key_now_updating_a_different_private_dataset_needs_consent(make_dialog):

@@ -2124,11 +2124,19 @@ class PublishDialog(QDialog):
             linked = self._upload_id(layer, stored, saved)
             if not linked or (found.get(key) and found[key] != linked):
                 resumed["dataset", key] = layer.id()
-        if mode == "map" and "" in fresh and self._publishes_as_new("", entry, saved):
-            resumed["map", fresh[""]] = ""
         entries = {layer.id(): stored for layer, stored in zip(included, layer_entries)}
         if mode == "map":
             entries[""] = entry
+            if self._publishes_as_new("", entry, saved):
+                if "" in fresh:
+                    resumed["map", fresh[""]] = ""
+            elif key := entry.get("manifest_key"):
+                # A lost reply can leave just the key or a deleted map's id.
+                # Without a map at Analyze, an update must identify its target.
+                linked = entry.get("map_id")
+                map_id = compare.updated_map_id(response, key)
+                if self._map_state is None or (map_id and map_id != linked):
+                    resumed["map", key] = ""
         retry = self._retry_sources(saved, entries)
         originals = []
         if publish is None and self._check_kept:
