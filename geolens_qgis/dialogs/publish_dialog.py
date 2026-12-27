@@ -3131,16 +3131,16 @@ class PublishDialog(QDialog):
         )
 
     def _discarded_keys(self, saved):
-        """Unconfirmed creates whose retry key was dropped before Analyze found an id."""
+        """Reservations dropped before Analyze could resolve their sharing."""
         fresh = self._fresh_keys.get(saved.url, {})
         found = self._unsent_sources.get(saved.url, {})
-        unconfirmed = identity.unconfirmed(self.project, saved.url)
+        possible = identity.possible_creates(self.project, saved.url)
         return {
             item: key
             for item, key in identity.new_items(self.project, saved.url).items()
             if key != fresh.get(item)
             and key not in found.get(item, {})
-            and f"{'dataset' if item else 'map'}:{key}" in unconfirmed
+            and f"{'dataset' if item else 'map'}:{key}" in possible
         }
 
     def _copy_without_id(self, item, entry, saved, unknown) -> bool:
@@ -3150,7 +3150,7 @@ class PublishDialog(QDialog):
         if not self._publishes_as_new(item, entry, saved):
             return False
         key = entry.get("manifest_key")
-        return item in unknown or bool(
+        return (item in unknown and unknown[item] != key) or bool(
             isinstance(key, str)
             and key
             and not entry.get("dataset_id" if item else "map_id")
@@ -3163,9 +3163,9 @@ class PublishDialog(QDialog):
         Recreating a deleted item under its stored key has no original.
         Unfinished copies stay listed for the sharing check on their writes."""
         visible = self._tree_visibility()
-        unknown = set(self._discarded_keys(saved))
+        unknown = self._discarded_keys(saved)
         sources = identity.copy_sources(self.project, saved.url)
-        unknown.update(item for item, ids in sources.items() if None in ids)
+        unknown.update((item, None) for item, ids in sources.items() if None in ids)
         hidden, items = [], []
         for layer in self._included():
             entry = identity.layer_entry(layer, saved.url)

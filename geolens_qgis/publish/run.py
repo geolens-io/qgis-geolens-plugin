@@ -84,6 +84,7 @@ class DatasetOutcome:
     # The date column of the row retention rule its new data paused, or "".
     retention_paused: str = ""
     job_missing: bool = False
+    create_failed: bool = False
 
     @property
     def explanation(self) -> str:
@@ -108,6 +109,10 @@ class DatasetOutcome:
             self.state = FAILED
             self.reason = job_reason(job)
             self.job_failed = True
+            self.create_failed = self.action == "create" and job.status in (
+                "failed",
+                "cancelled",
+            )
             self.cancelled = job.status == "cancelled"
 
 
@@ -363,6 +368,7 @@ class Record:
     # does, so keys aren't written into a project the publish didn't start from.
     moved: bool = field(default=False, init=False)
     started: set[str] = field(default_factory=set, init=False)
+    _fresh_creates: set[str] = field(default_factory=set, init=False)
     _previous: dict[str, _FollowedCreate] = field(default_factory=dict, init=False)
     _following: dict[str, _FollowedCreate] = field(default_factory=dict, init=False)
 
@@ -387,6 +393,10 @@ class Record:
         }
         pending = identity.unconfirmed(self.project, self.server_url)
         self.started = targets - pending
+        # Refusing a retry cannot establish that an older job wrote nothing.
+        self._fresh_creates = self.started - identity.possible_creates(
+            self.project, self.server_url
+        )
         for target in targets | compare.targets(self.manifest).keys():
             key = self._reservation_key(target)
             previous = _latest_publish.get(key)
@@ -469,8 +479,14 @@ class Record:
             resolved = self._resolved_creates(outcome)
             if resolved:
                 pending = identity.unconfirmed(self.project, self.server_url)
+                unused = self._fresh_creates & resolved
+                if outcome.map_written:
+                    unused.discard(f"map:{self.map_key}")
+                for dataset in outcome.datasets:
+                    if dataset.action != "error" and not dataset.create_failed:
+                        unused.discard(f"dataset:{dataset.key}")
                 identity.remember_unconfirmed(
-                    self.project, self.server_url, pending - resolved
+                    self.project, self.server_url, pending - resolved, unused=unused
                 )
         if not outcome.applied:
             return

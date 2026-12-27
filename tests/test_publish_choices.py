@@ -3109,6 +3109,52 @@ def stopped_layer_copy(make_dialog, monkeypatch, level):
     return dialog, server, parks, key
 
 
+@pytest.mark.parametrize("end", ["stopped", "complete", "job failed", "refused"])
+def test_publish_as_new_checks_an_accepted_copy_before_analyze(
+    request, monkeypatch, end
+):
+    open_dialog = request.getfixturevalue("make_dialog")
+    if end == "stopped":
+        first, server, parks, key = stopped_layer_copy(
+            open_dialog, monkeypatch, "internal"
+        )
+    else:
+        first, server, (parks,) = catalog_dialog(open_dialog, ("parks",), mode="layer")
+        choose_level(first, "private")
+        first.as_new_box.click()
+        run_analyze(first)
+        if end == "job failed":
+            stop_publish(first, server, 1, monkeypatch, end)
+        else:
+            if end == "refused":
+                server.apply_status = 422
+            publish(first)
+            server.apply_status = None
+        key = applies(server)[0]["datasets"][0]["key"]
+        if end == "complete":
+            server.live[key] = identity.layer_entry(parks, SERVER)["dataset_id"]
+    first.done(0)
+    project = QgsProject.instance()
+    assert identity.new_items(project, SERVER)[parks.id()] == key
+    assert f"dataset:{key}" not in identity.unconfirmed(project, SERVER)
+    linked = identity.layer_entry(parks, SERVER)
+    assert linked["manifest_key"] == (key if end == "complete" else "parks-key")
+
+    again, _ = open_dialog(server)
+    assert again.sharing().level == "internal"
+    again.as_new_box.click()
+    asked = go_on(again, "internal", publish_module.KEEP)
+    (sent,) = applies(server)[1]["datasets"]
+    assert sent["key"] not in {key, "parks-key"}
+    if end in ("stopped", "complete"):
+        audience = "unknown" if end == "stopped" else NOW["private"]
+        assert asked == [[("parks", audience, NOW["internal"])]]
+        assert sent["visibility"] == "private"
+    else:
+        assert asked == []
+        assert sent["visibility"] == "internal"
+
+
 def match_preview(server, action):
     """Skip or hold the analyzed entry. Changed inputs queue an update."""
     preview = None

@@ -169,8 +169,35 @@ def unconfirmed(project, server_url: str) -> set[str]:
     return pending
 
 
-def remember_unconfirmed(project, server_url: str, keys: set[str]) -> None:
+def _reserved(project, server_url: str) -> set[str]:
+    return {
+        f"{'dataset' if item else 'map'}:{key}"
+        for item, key in new_items(project, server_url).items()
+    }
+
+
+def _unused(project, server_url: str) -> set[str]:
+    keys = _project_entry(project, UNCONFIRMED_ENTRY, server_url).get("unused")
+    if not isinstance(keys, list):
+        return set()
+    return {key for key in keys if isinstance(key, str)}
+
+
+def possible_creates(project, server_url: str) -> set[str]:
+    """Reserved keys that could name an item, including accepted jobs with no id."""
+    return _reserved(project, server_url) - _unused(project, server_url)
+
+
+def remember_unconfirmed(
+    project, server_url: str, keys: set[str], *, unused=()
+) -> None:
     state = {"keys": sorted(keys)}
+    # A retry can use a refused key. From that point it might have an item.
+    empty = (_unused(project, server_url) | set(unused)) - keys
+    if empty:
+        empty &= _reserved(project, server_url)
+    if empty:
+        state["unused"] = sorted(empty)
     if state != _project_entry(project, UNCONFIRMED_ENTRY, server_url):
         project.writeEntry(
             PROJECT_SCOPE,
