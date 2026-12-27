@@ -76,10 +76,6 @@
         <translation>名为 {name} 的连接已存在。</translation>
     </message>
     <message>
-        <source>A feature was created, but GeoLens returned no integer ID for it. Reload the layer before synchronizing again.</source>
-        <translation>已创建一个要素，但 GeoLens 没有为它返回整数 ID。请重新加载图层后再同步。</translation>
-    </message>
-    <message>
         <source>A name for this connection in the GeoLens panel</source>
         <translation>此连接在 GeoLens 面板中的名称</translation>
     </message>
@@ -700,8 +696,8 @@
         <translation>GeoLens 作业</translation>
     </message>
     <message>
-        <source>GeoLens queued no job for it.</source>
-        <translation>GeoLens 没有为其排队任何作业。</translation>
+        <source>GeoLens may have saved the feature with QGIS ID {fid}.</source>
+        <translation>GeoLens 可能已保存 QGIS ID 为 {fid} 的要素。</translation>
     </message>
     <message>
         <source>GeoLens redirected the request to {target}. Update the server URL to match.</source>
@@ -1428,6 +1424,10 @@
         <translation>同步已停止。{changes} 请勿保存这两个图层中的任何一个。请分别导出您的修改，并用“添加要素”核对服务器上的数据，然后再重新应用修改。</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Use Add features to check the server before reapplying any edits.</source>
+        <translation>同步已停止。{changes} 请先用“添加要素”核对服务器上的数据，再重新应用修改。</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>已将 {count} 项更改同步到 GeoLens。</translation>
     </message>
@@ -1512,8 +1512,8 @@
         <translation>数据集在加载期间被服务器上的新数据替换，因此此图层已禁用同步。请重新添加后再编辑。</translation>
     </message>
     <message>
-        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
-        <translation>数据集已被替换。此处列出的所有修改均在替换前完成。服务器 ID 现在可能指向其他要素。</translation>
+        <source>The dataset was replaced. Any confirmed changes were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>数据集已被替换。所有已确认的修改均在替换前完成。服务器 ID 现在可能指向其他要素。</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>

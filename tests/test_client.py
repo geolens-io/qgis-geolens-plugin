@@ -273,6 +273,12 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "not_geolens")
         self.assertIn("isn't GeoLens's", str(raised.exception))
 
+    def test_a_boolean_is_not_a_created_feature_id(self):
+        recorder = Recorder([{"id": True}, {"gid": False}])
+        client = GeoLensClient("example.com", opener=recorder)
+        for _ in range(2):
+            self.assertEqual(client.create_feature("places", {}), (None, ""))
+
     def test_feature_writes_use_expected_methods(self):
         recorder = Recorder([{"id": 9}, {}, {}])
         client = GeoLensClient("https://example.com", opener=recorder)

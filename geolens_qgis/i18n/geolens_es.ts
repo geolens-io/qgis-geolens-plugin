@@ -76,10 +76,6 @@
         <translation>Ya existe una conexión con el nombre {name}.</translation>
     </message>
     <message>
-        <source>A feature was created, but GeoLens returned no integer ID for it. Reload the layer before synchronizing again.</source>
-        <translation>Se creó un objeto espacial, pero GeoLens no devolvió ningún ID entero para él. Vuelva a cargar la capa antes de sincronizar de nuevo.</translation>
-    </message>
-    <message>
         <source>A name for this connection in the GeoLens panel</source>
         <translation>Un nombre para esta conexión en el panel de GeoLens</translation>
     </message>
@@ -700,8 +696,8 @@
         <translation>Trabajos de GeoLens</translation>
     </message>
     <message>
-        <source>GeoLens queued no job for it.</source>
-        <translation>GeoLens no puso ningún trabajo en cola para esto.</translation>
+        <source>GeoLens may have saved the feature with QGIS ID {fid}.</source>
+        <translation>Es posible que GeoLens haya guardado el objeto espacial con el ID de QGIS {fid}.</translation>
     </message>
     <message>
         <source>GeoLens redirected the request to {target}. Update the server URL to match.</source>
@@ -1428,6 +1424,10 @@
         <translation>Se detuvo la sincronización. {changes} No guarde ninguna de las dos capas. Exporte sus cambios por separado y use «Añadir objetos espaciales» para comprobar los datos del servidor antes de volver a aplicar cualquier cambio.</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Use Add features to check the server before reapplying any edits.</source>
+        <translation>Se detuvo la sincronización. {changes} Use «Añadir objetos espaciales» para comprobar los datos del servidor antes de volver a aplicar cualquier cambio.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>Se sincronizó {count} cambio con GeoLens.</translation>
     </message>
@@ -1512,8 +1512,8 @@
         <translation>El conjunto de datos se reemplazó en el servidor mientras se cargaba, por lo que la sincronización queda desactivada para esta capa. Vuelva a añadirlo para editarlo.</translation>
     </message>
     <message>
-        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
-        <translation>Se reemplazó el conjunto de datos. Todos los cambios indicados aquí se hicieron antes del reemplazo. Los ID de servidor ahora pueden corresponder a otros objetos espaciales.</translation>
+        <source>The dataset was replaced. Any confirmed changes were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>Se reemplazó el conjunto de datos. Todos los cambios confirmados se realizaron antes del reemplazo. Los ID del servidor ahora pueden corresponder a otros objetos espaciales.</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>

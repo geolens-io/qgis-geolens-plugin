@@ -3446,11 +3446,8 @@ class PublishDialog(QDialog):
             or any(d.state == publish_run.FAILED for d in outcome.datasets)
             or (outcome.map is not None and not outcome.map_written)
         )
-        if not outcome.applied and unanswered:
-            text = tr(
-                "GeoLens didn't confirm the publish, so it may have taken some of "
-                "it. Check GeoLens before publishing again."
-            )
+        if outcome.unconfirmed or (not outcome.applied and unanswered):
+            text = publish_run.unconfirmed_text()
         elif outcome.cancelled and not outcome.applied:
             text = tr("The publish was cancelled. Nothing was published.")
         elif not outcome.applied:

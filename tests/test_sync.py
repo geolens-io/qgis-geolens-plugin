@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import threading
+from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError
@@ -770,7 +771,11 @@ def test_a_conflict_at_delete_confirmation_stops_the_send(loaded, monkeypatch):
 
 @pytest.mark.parametrize(
     "reply, expected_id",
-    [(b'{"id":99}', "99"), (b"{}", "?"), (b'{"id":88,"table_id":"777"}', "88")],
+    [
+        (b'{"id":99}', "99"),
+        (b"{}", None),
+        (b'{"id":88,"table_id":"777"}', "88"),
+    ],
 )
 def test_a_reply_cannot_store_new_ids_after_a_split_fails(
     loaded, monkeypatch, reply, expected_id
@@ -803,7 +808,13 @@ def test_a_reply_cannot_store_new_ids_after_a_split_fails(
     assert path.read_bytes() == saved
     assert [method for method, *_ in server.writes] == ["POST"]
     name = server.writes[0][3]["properties"]["name"]
-    assert _new(dock, before, f"{local_ids[name]} → {expected_id}.")
+    if expected_id is None:
+        assert _new(
+            dock, before, f"may have saved the feature with QGIS ID {local_ids[name]}."
+        )
+        assert not _new(dock, before, "Created (QGIS ID")
+    else:
+        assert _new(dock, before, f"{local_ids[name]} → {expected_id}.")
     assert _new(dock, before, "check the server before reapplying")
     if expected_id == "88":
         assert _new(dock, before, "replacement dataset")
@@ -1161,6 +1172,50 @@ def test_creates_omit_empty_local_fields_but_keep_known_nulls(loaded, patch):
     assert server.writes[-1][0:2] == ("PATCH", "/api/datasets/roads/features/99")
     assert server.writes[-1][3] == {"properties": {"name": "changed"}}
     assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [b'{"id":', b"", b"{}", b'{"id":true}', "timeout", "incomplete", 408, 502],
+)
+def test_an_unconfirmed_create_stops_the_batch_and_cannot_be_repeated(loaded, reply):
+    server = _Server()
+    saved = []
+
+    def serve(request, timeout):
+        response = server(request, timeout)
+        if request.get_method() == "POST":
+            saved.append(server.writes[-1][3]["properties"]["name"])
+            if len(saved) == 2:
+                if reply == "timeout":
+                    raise TimeoutError()
+                if reply == "incomplete":
+                    raise IncompleteRead(b"{")
+                if isinstance(reply, int):
+                    return _error(request, reply, {})
+                return BytesIO(reply)
+        return response
+
+    dock, layer = loaded(serve)
+    for name in ("P", "Q", "R"):
+        _add(layer, name)
+    assert layer.commitChanges()
+    local_ids = {f["name"]: f.id() for f in layer.getFeatures()}
+    before = _shown(dock)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert len(saved) == 2
+    assert layer.getFeature(_fid(layer, 99))["name"] == saved[0]
+    assert {f["name"] for f in layer.getFeatures()} == set(local_ids)
+    assert not layer.readOnly()
+    assert not dock.sync_button.isEnabled()
+    assert dock.has_unsynced_edits(layer)
+    assert _new(
+        dock, before, f"may have saved the feature with QGIS ID {local_ids[saved[1]]}."
+    )
+    assert _new(dock, before, "check the server before reapplying")
+    assert not _new(dock, before, "Synchronized ")
 
 
 def test_create_with_a_populated_local_field_can_be_corrected_and_retried(loaded):
@@ -1747,15 +1802,22 @@ def test_creates_wait_until_the_table_can_be_confirmed(loaded):
     assert "couldn't confirm" in _shown(dock)
 
 
-def test_a_create_into_a_replacement_stops_the_sync(loaded):
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_create_into_a_replacement_stops_the_sync(loaded, confirmed):
     dock, layer = loaded(server := _Server(created_in="777"))
+    if not confirmed:
+        server.answers["POST"] = (200, b'{"table_id":"777"}')
     _add(layer)
     _add(layer)
+    before = _shown(dock)
     dock.sync_active_layer()
     settle(dock)
     assert [method for method, *_ in server.writes] == ["POST"]
     assert layer.id() not in dock.baselines
-    assert "One new feature was added" in _shown(dock)
+    assert _new(dock, before, "One new feature was added") == confirmed
+    if not confirmed:
+        assert _new(dock, before, "may have saved the feature with QGIS ID")
+        assert _new(dock, before, "The dataset was replaced")
 
 
 @pytest.mark.parametrize(

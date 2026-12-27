@@ -159,7 +159,7 @@ class Outcome:
     cancelled: bool = False
     # Set once an apply was sent; without `applied` its outcome is unknown.
     apply_sent: bool = False
-    # A map-only follow-up can lose its answer after the first apply succeeded.
+    # Targets without a conclusive reply, including a map-only follow-up.
     unconfirmed: set[str] = field(default_factory=set)
     # The keys of the layers a map sent again held, once GeoLens wrote it.
     resent_layers: list[str] | None = None
@@ -175,6 +175,7 @@ class Outcome:
         """Whether all of it is in GeoLens, so nothing is left to publish again."""
         return (
             self.applied
+            and not self.unconfirmed
             and not self.cancelled
             and (self.map is None or self.map_written)
             and all(
@@ -373,6 +374,32 @@ class Record:
         )
 
 
+def unconfirmed_text() -> str:
+    return tr(
+        "GeoLens didn't confirm the publish, so it may have taken some of "
+        "it. Check GeoLens before publishing again."
+    )
+
+
+def _answered(kind, result) -> bool:
+    """Whether this result settles the entry or gives us a job to follow."""
+    action = result.get("action")
+    if action == "error":
+        return True
+    if action == "blocked" and kind == "dataset":
+        identifier = result.get("dataset_id")
+    elif action not in ("create", "update", "skip"):
+        return False
+    elif kind == "map":
+        identifier = result.get("map_id")
+    elif action == "skip" and result.get("job_pending") is False:
+        identifier = result.get("dataset_id")
+    else:
+        # Older servers omit job_pending even when a skip matches a running job.
+        identifier = result.get("job_id")
+    return isinstance(identifier, str) and bool(identifier.strip())
+
+
 def apply_refused(error) -> bool:
     """Whether `error`, raised by a sent apply, is GeoLens refusing it. A 5xx
     may come from a proxy after GeoLens applied the manifest."""
@@ -495,23 +522,23 @@ class PublishRun:
             if apply_refused(error):
                 self.cancel_uploads(self.upload_jobs)
             raise
-        outcome.applied = True
+        outcome.applied = bool(response["results"] or response["maps"])
         progress(55)
         outcome.messages = [
             *analyze.server_messages(
-                {"results": response.get("results") or ()},
+                {"results": response["results"]},
                 self.names,
                 self.layer_ids,
             ),
             *kept,
         ]
         self._read_datasets(response)
-        maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
-        outcome.map = maps[0] if maps else None
+        outcome.map = next(iter(response["maps"]), None)
         report(self.snapshot())
         try:
             self._wait(canceled, progress, report)
-            self._send_map_again(canceled)
+            if not outcome.unconfirmed:
+                self._send_map_again(canceled)
         except Cancelled:
             outcome.cancelled = True
             if outcome.map is not None and only_waiting_on_jobs(outcome.map):
@@ -544,16 +571,25 @@ class PublishRun:
             self.outcome.unconfirmed.update(targets)
         try:
             response = self.client.apply_manifest(manifest)
+            confirmed = {"results": [], "maps": []}
             for kind, collection in (("dataset", "results"), ("map", "maps")):
-                for result in response.get(collection) or ():
-                    if isinstance(result, dict) and (
-                        result.get("action") == "error"
-                        or result.get(f"{kind}_id")
-                        or (kind == "dataset" and result.get("job_id"))
-                    ):
+                results = response.get(collection)
+                if not isinstance(results, list) or response.get("dry_run") is True:
+                    continue
+                matches = {}
+                for result in results:
+                    if isinstance(result, dict):
                         key = result.get(f"{kind}_key")
-                        self.outcome.unconfirmed.discard(f"{kind}:{key}")
-            return response
+                        target = f"{kind}:{key}"
+                        if isinstance(key, str) and target in targets:
+                            matches[target] = None if target in matches else result
+                for target, result in matches.items():
+                    if result and _answered(kind, result):
+                        self.outcome.unconfirmed.discard(target)
+                        confirmed[collection].append(result)
+            if self.outcome.unconfirmed:
+                self.outcome.error = GeoLensError(unconfirmed_text())
+            return confirmed
         except GeoLensError as error:
             if apply_refused(error):
                 self.outcome.unconfirmed.difference_update(targets)
@@ -579,12 +615,8 @@ class PublishRun:
 
     def _read_datasets(self, response: dict[str, Any]) -> None:
         unused: dict[str, str] = {}
-        answered = set()
-        for result in response.get("results") or ():
-            if not isinstance(result, dict) or not result.get("dataset_key"):
-                continue
-            key = str(result["dataset_key"])
-            answered.add(key)
+        for result in response["results"]:
+            key = result["dataset_key"]
             ours = self.upload_jobs.get(key)
             job_id = str(result["job_id"]) if result.get("job_id") else None
             # The server answered with another job (an unchanged dataset, a
@@ -615,20 +647,11 @@ class PublishRun:
                 dataset.reason = ", ".join(
                     str(r) for r in result.get("review_reasons") or ()
                 )
-            elif action == "skip" and not result.get("job_pending"):
+            elif action == "skip" and result.get("job_pending") is False:
                 dataset.state = UNCHANGED
-            elif job_id:
-                self.jobs[job_id] = JobState(job_id, key, dataset.name)
             else:
-                # Every create and update queues a job; without one there is
-                # no proof the data landed.
-                dataset.state = PUBLISHED if dataset.dataset_id else FAILED
-                if not dataset.dataset_id:
-                    dataset.reason = tr("GeoLens queued no job for it.")
+                self.jobs[job_id] = JobState(job_id, key, dataset.name)
             self.outcome.datasets.append(dataset)
-        for key, job_id in self.upload_jobs.items():
-            if key not in answered:
-                unused[key] = job_id
         uncancelled = self.cancel_uploads(unused)
         if uncancelled:
             QgsMessageLog.logMessage(
@@ -692,6 +715,9 @@ class PublishRun:
                 if not dataset.page and dataset.dataset_id:
                     # A new dataset has no page link until its job completes.
                     dataset.page = self.client.metadata_url(dataset.dataset_id)
+            elif job.status == "not_found" and dataset.action == "skip":
+                # Losing access to an earlier job says nothing about its result.
+                continue
             elif job.status in ENDED:
                 dataset.state = FAILED
                 dataset.reason = job_reason(job)
@@ -803,9 +829,7 @@ class PublishRun:
                 )
                 return
         response = self._apply(manifest, canceled)
-        maps = [m for m in response.get("maps") or () if isinstance(m, dict)]
-        if maps:
-            outcome.map = maps[0]
+        outcome.map = next(iter(response["maps"]), None)
         if outcome.map_written:
             outcome.resent_layers = [layer["key"] for layer in layers]
             if self.refresh is not None:
@@ -872,7 +896,7 @@ class PublishTask(QgsTask):
             self.publish.execute(
                 self.isCanceled, self.setProgress, self.jobs_changed.emit
             )
-            return True
+            return self.outcome.error is None
         except Cancelled:
             self.outcome.cancelled = True
             self._release_uploads()

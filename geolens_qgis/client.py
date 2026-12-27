@@ -472,7 +472,7 @@ class GeoLensClient:
         value = body.get("id", body.get("gid"))
         table_id = body.get("table_id")
         return (
-            value if isinstance(value, int) else None,
+            value if isinstance(value, int) and not isinstance(value, bool) else None,
             table_id if isinstance(table_id, str) else "",
         )
 

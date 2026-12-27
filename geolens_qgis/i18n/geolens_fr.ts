@@ -76,10 +76,6 @@
         <translation>Une connexion nommée {name} existe déjà.</translation>
     </message>
     <message>
-        <source>A feature was created, but GeoLens returned no integer ID for it. Reload the layer before synchronizing again.</source>
-        <translation>Une entité a été créée, mais GeoLens n'a renvoyé aucun ID entier pour elle. Rechargez la couche avant de synchroniser de nouveau.</translation>
-    </message>
-    <message>
         <source>A name for this connection in the GeoLens panel</source>
         <translation>Un nom pour cette connexion dans le panneau GeoLens</translation>
     </message>
@@ -700,8 +696,8 @@
         <translation>Tâches GeoLens</translation>
     </message>
     <message>
-        <source>GeoLens queued no job for it.</source>
-        <translation>GeoLens n'a mis aucune tâche en file d'attente pour cet élément.</translation>
+        <source>GeoLens may have saved the feature with QGIS ID {fid}.</source>
+        <translation>GeoLens a peut-être enregistré l’entité dont l’ID QGIS est {fid}.</translation>
     </message>
     <message>
         <source>GeoLens redirected the request to {target}. Update the server URL to match.</source>
@@ -1428,6 +1424,10 @@
         <translation>Synchronisation arrêtée. {changes} N’enregistrez aucune des deux couches. Exportez vos modifications séparément et utilisez « Ajouter des entités » pour vérifier les données sur le serveur avant de réappliquer la moindre modification.</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Use Add features to check the server before reapplying any edits.</source>
+        <translation>Synchronisation arrêtée. {changes} Utilisez « Ajouter des entités » pour vérifier les données sur le serveur avant de réappliquer vos modifications.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>{count} modification synchronisée avec GeoLens.</translation>
     </message>
@@ -1512,8 +1512,8 @@
         <translation>Le jeu de données a été remplacé sur le serveur pendant son chargement, la synchronisation est donc désactivée pour cette couche. Ajoutez-le de nouveau pour le modifier.</translation>
     </message>
     <message>
-        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
-        <translation>Le jeu de données a été remplacé. Toutes les modifications indiquées ici ont été effectuées avant le remplacement. Les ID serveur peuvent désormais désigner d’autres entités.</translation>
+        <source>The dataset was replaced. Any confirmed changes were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>Le jeu de données a été remplacé. Toutes les modifications confirmées ont été effectuées avant le remplacement. Les ID serveur peuvent désormais désigner d’autres entités.</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>

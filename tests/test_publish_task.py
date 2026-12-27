@@ -316,6 +316,7 @@ def test_an_unchanged_dataset_frees_its_upload(make_dialog):
     (first,) = applies(server)
     job_id = first["datasets"][0]["sources"][0]["uri"].split(":", 1)[1]
     assert job_id in server.cancelled
+    assert not server.polls
     # Nothing changed, so the map was written by the first apply.
     assert identity.map_entry(QgsProject.instance(), SERVER)["map_id"] == MAP_ID
 
@@ -410,12 +411,14 @@ def test_only_a_complete_dry_run_of_unchanged_datasets_needs_no_confirmation():
     assert warning([parks, lakes]).created_map == "Town"
 
 
-def run_alone(server, manifest, names=None):
+def run_alone(server, manifest, names=None, uploads=None):
     """A PublishRun on `server`'s transport, run on this thread."""
     from geolens_qgis.client import GeoLensClient
 
     client = GeoLensClient(SERVER, "", server)
-    run = publish_run.PublishRun(client, manifest, [], names or {}, poll_seconds=0)
+    run = publish_run.PublishRun(
+        client, manifest, uploads or [], names or {}, poll_seconds=0
+    )
     return run.execute(lambda: False, lambda _value: None, lambda _jobs: None)
 
 
@@ -450,7 +453,119 @@ def test_cancel_during_a_failure_detail_read_stops_the_next_request():
     assert lakes.state == publish_run.PENDING
 
 
-def test_a_pending_job_from_an_earlier_apply_is_waited_on():
+@pytest.mark.parametrize(
+    "pending, status, state",
+    [
+        ({}, "failed", publish_run.FAILED),
+        ({}, "not_found", publish_run.PENDING),
+        ({}, "unreachable", publish_run.PENDING),
+        ({"job_pending": False}, "unreachable", publish_run.UNCHANGED),
+    ],
+)
+def test_skip_of_an_existing_dataset_needs_a_known_job_result(pending, status, state):
+    server = PublishServer()
+    server.status_error = status == "unreachable"
+    result = completed_skip("parks")
+    result.pop("job_pending")
+    result.update(pending)
+    server.job_status[result["job_id"]] = status
+    server.job_details[result["job_id"]] = {"error_message": "Missing geometry."}
+    server.response = {"accepted": True, "dry_run": False, "results": [result]}
+    outcome = run_alone(server, {"datasets": [{"key": "parks"}]})
+    assert outcome.datasets[0].state == state
+    assert outcome.finished == (state == publish_run.UNCHANGED)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {},
+        {"accepted": True, "results": []},
+        {"results": [completed_skip("parks"), completed_skip("parks")]},
+        {"results": [{"dataset_key": "parks", "action": "create", "job_id": " "}]},
+        {"results": [{"dataset_key": "parks", "action": "create"}]},
+        {"results": [{"dataset_key": "parks", "action": "update", "dataset_id": "d"}]},
+        {"results": [{"dataset_key": "parks", "action": "skip", "dataset_id": "d"}]},
+    ],
+)
+def test_incomplete_apply_keeps_the_upload_and_key(tmp_path, reply):
+    server = PublishServer()
+    server.response = reply
+    path = tmp_path / "parks.fgb"
+    path.write_bytes(b"parks")
+    entry = {"key": "parks", "sources": [{}]}
+    outcome = run_alone(server, {"datasets": [entry]}, uploads=[(entry, path)])
+    assert server.uploads and not server.cancelled
+    assert outcome.unconfirmed == {"dataset:parks"}
+    assert not outcome.finished and not outcome.took_something
+    assert "Check GeoLens before publishing again" in str(outcome.error)
+
+
+def test_partial_apply_keeps_a_confirmed_map_and_follows_the_confirmed_job():
+    server = PublishServer(runs=1)
+    server.response = {
+        "accepted": True,
+        "dry_run": False,
+        "results": [{"dataset_key": "roads", "action": "create", "job_id": "job-r"}],
+        "maps": [{"map_key": "parks", "action": "create", "map_id": MAP_ID}],
+    }
+    manifest = {
+        "datasets": [{"key": "parks"}, {"key": "roads"}],
+        "maps": [{"key": "parks"}],
+    }
+    outcome = run_alone(server, manifest)
+    assert outcome.map_written and outcome.took_something
+    assert outcome.datasets[0].dataset_id == dataset_id("job-r")
+    assert outcome.unconfirmed == {"dataset:parks"}
+    assert not outcome.finished and outcome.error is not None
+
+
+@pytest.mark.parametrize("missing", ["dataset", "map", "resend"])
+def test_partial_apply_keeps_only_confirmed_items(make_dialog, missing):
+    parks = point_layer("parks")
+    server = PublishServer(runs=0)
+    dialog, _ = make_dialog(server)
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    analyzed = list(server.uploads)
+
+    def answer(manifest):
+        response = server.answer(manifest)
+        if not manifest["dry_run"]:
+            if missing == "dataset":
+                response["results"] = []
+            elif missing == "map" or not manifest.get("datasets"):
+                response["maps"] = [
+                    {"map_key": "other", "action": "create", "map_id": "wrong"}
+                ]
+        return response
+
+    server.response = answer
+    publish(dialog)
+    (run,) = dialog.jobs.runs
+    assert run.status == "failed" and not run.outcome.finished
+    assert "Check GeoLens before publishing again" in dialog.status.text()
+    assert len(applies(server)) == (2 if missing == "resend" else 1)
+    assert server.cancelled == analyzed
+    project = QgsProject.instance()
+    first = applies(server)[0]
+    if missing == "dataset":
+        assert not identity.layer_entry(parks, SERVER)
+        pending = "dataset:" + first["datasets"][0]["key"]
+    else:
+        assert identity.layer_entry(parks, SERVER)["dataset_id"] == dataset_id(
+            server.uploads[-1]
+        )
+        pending = "map:" + first["maps"][0]["key"]
+    assert not identity.map_entry(project, SERVER)
+    assert identity.unconfirmed(project, SERVER) == {pending}
+    run_analyze(dialog)
+    assert not dialog.publish_allowed()
+    assert any("Wait and run Analyze again" in row.message for row in dialog.messages)
+
+
+@pytest.mark.parametrize("pending", [{}, {"job_pending": True}])
+def test_a_pending_job_from_an_earlier_apply_is_waited_on(pending):
     server = PublishServer(runs=2)
 
     def answer(manifest):
@@ -464,7 +579,7 @@ def test_a_pending_job_from_an_earlier_apply_is_waited_on():
                     "dataset_key": "parks",
                     "action": "skip",
                     "job_id": "earlier",
-                    "job_pending": True,
+                    **pending,
                     "message": "",
                 }
             ],

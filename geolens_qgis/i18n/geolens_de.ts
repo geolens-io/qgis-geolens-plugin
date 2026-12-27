@@ -76,10 +76,6 @@
         <translation>Eine Verbindung mit dem Namen {name} existiert bereits.</translation>
     </message>
     <message>
-        <source>A feature was created, but GeoLens returned no integer ID for it. Reload the layer before synchronizing again.</source>
-        <translation>Ein Objekt wurde angelegt, aber GeoLens hat dafür keine ganzzahlige ID zurückgegeben. Laden Sie die Ebene neu, bevor Sie erneut synchronisieren.</translation>
-    </message>
-    <message>
         <source>A name for this connection in the GeoLens panel</source>
         <translation>Ein Name für diese Verbindung im GeoLens-Bereich</translation>
     </message>
@@ -700,8 +696,8 @@
         <translation>GeoLens-Aufträge</translation>
     </message>
     <message>
-        <source>GeoLens queued no job for it.</source>
-        <translation>GeoLens hat dafür keinen Auftrag eingereiht.</translation>
+        <source>GeoLens may have saved the feature with QGIS ID {fid}.</source>
+        <translation>GeoLens hat das Objekt mit der QGIS-ID {fid} möglicherweise gespeichert.</translation>
     </message>
     <message>
         <source>GeoLens redirected the request to {target}. Update the server URL to match.</source>
@@ -1428,6 +1424,10 @@
         <translation>Synchronisierung gestoppt. {changes} Speichern Sie keinen der beiden Layer. Exportieren Sie Ihre Änderungen separat und prüfen Sie mit „Objekte hinzufügen“ die Daten auf dem Server, bevor Sie Änderungen erneut anwenden.</translation>
     </message>
     <message>
+        <source>Synchronization stopped. {changes} Use Add features to check the server before reapplying any edits.</source>
+        <translation>Synchronisierung gestoppt. {changes} Prüfen Sie die Daten auf dem Server mit „Objekte hinzufügen“, bevor Sie Änderungen erneut anwenden.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>{count} Änderung mit GeoLens synchronisiert.</translation>
     </message>
@@ -1512,8 +1512,8 @@
         <translation>Der Datensatz wurde auf dem Server ersetzt, während er geladen wurde, daher ist die Synchronisierung für diese Ebene deaktiviert. Fügen Sie ihn erneut hinzu, um ihn zu bearbeiten.</translation>
     </message>
     <message>
-        <source>The dataset was replaced. Any changes listed here were made before replacement. Server IDs may now refer to different features.</source>
-        <translation>Der Datensatz wurde ersetzt. Alle hier aufgeführten Änderungen erfolgten vor dem Ersetzen. Server-IDs können jetzt auf andere Objekte verweisen.</translation>
+        <source>The dataset was replaced. Any confirmed changes were made before replacement. Server IDs may now refer to different features.</source>
+        <translation>Der Datensatz wurde ersetzt. Alle bestätigten Änderungen erfolgten vor dem Ersetzen. Server-IDs können jetzt auf andere Objekte verweisen.</translation>
     </message>
     <message>
         <source>The existing map keeps its basemap.</source>

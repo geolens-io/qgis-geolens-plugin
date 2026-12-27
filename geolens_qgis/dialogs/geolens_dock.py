@@ -17,6 +17,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from http.client import IncompleteRead
 from itertools import zip_longest
 from threading import Event
 
@@ -1633,7 +1634,7 @@ class GeoLensDock(QDockWidget):
         if conflict:
             if error is not None:
                 self._report(error)
-            self._report_conflicted_sync(outcome)
+            self._report_stopped_sync(outcome, conflict=True)
             return
         if outcome.replaced:
             self._stop_replaced_sync(layer_id, layer if editing else None, outcome)
@@ -1650,15 +1651,15 @@ class GeoLensDock(QDockWidget):
             baseline.pop(gid, None)
         created = []
         for fid, gid, feature in outcome.created:
-            if gid is not None:
-                baseline[gid] = feature
-                created.append((fid, gid))
-        errors = list(outcome.errors)
-        unaddressable = len(created) < len(outcome.created)
+            baseline[gid] = feature
+            created.append((fid, gid))
+        errors = outcome.errors
+        unaddressable = outcome.unconfirmed is not None
         if created:
             if layer is None or not _store_created_ids(layer, created):
                 unaddressable = True
-                errors.append(
+                errors.insert(
+                    0,
                     count_text(
                         len(created),
                         tr(
@@ -1671,16 +1672,19 @@ class GeoLensDock(QDockWidget):
                             "IDs could not be stored locally. Reload the layer "
                             "before synchronizing again."
                         ),
-                    )
+                    ),
                 )
         if unaddressable:
-            # Features live on the server that this layer cannot match again.
+            # Another sync could create the same feature twice.
             self.baselines.pop(layer_id, None)
             self._update_actions()
         if error is not None:
             self._report(error)
+        if outcome.unconfirmed is not None:
+            self._report_stopped_sync(outcome, conflict=False)
+        elif error is not None:
             return
-        if errors:
+        elif errors:
             self._message(
                 tr("Synchronized {done}/{total}; {failed} failed. {error}").format(
                     done=total - len(errors),
@@ -1709,9 +1713,15 @@ class GeoLensDock(QDockWidget):
                 )
             )
 
-    def _report_conflicted_sync(self, outcome):
-        """Identify confirmed writes without touching either copy of the file."""
+    def _report_stopped_sync(self, outcome, *, conflict):
+        """Identify confirmed writes and the feature that needs checking."""
         changes = []
+        if outcome.unconfirmed is not None:
+            changes.append(
+                tr("GeoLens may have saved the feature with QGIS ID {fid}.").format(
+                    fid=outcome.unconfirmed
+                )
+            )
         if outcome.written:
             ids = ", ".join(str(gid) for gid, _ in outcome.written)
             changes.append(tr("Updated (server ID) {ids}.").format(ids=ids))
@@ -1719,10 +1729,7 @@ class GeoLensDock(QDockWidget):
             ids = ", ".join(map(str, outcome.deleted))
             changes.append(tr("Deleted (server ID) {ids}.").format(ids=ids))
         if outcome.created:
-            ids = ", ".join(
-                f"{fid} → {gid if gid is not None else '?'}"
-                for fid, gid, _ in outcome.created
-            )
+            ids = ", ".join(f"{fid} → {gid}" for fid, gid, _ in outcome.created)
             changes.append(tr("Created (QGIS ID → server ID) {ids}.").format(ids=ids))
         if outcome.created_in_replacement:
             changes.append(
@@ -1734,7 +1741,7 @@ class GeoLensDock(QDockWidget):
         elif outcome.replaced:
             changes.append(
                 tr(
-                    "The dataset was replaced. Any changes listed here were made "
+                    "The dataset was replaced. Any confirmed changes were made "
                     "before replacement. Server IDs may now refer to different "
                     "features."
                 )
@@ -1743,12 +1750,20 @@ class GeoLensDock(QDockWidget):
             # The HTTP error pattern would swallow the recovery instructions.
             changes.append(plain_error(outcome.errors[0]))
         if changes:
-            self._message(
+            message = (
                 tr(
                     "Synchronization stopped. {changes} Do not save either "
                     "layer. Export your edits separately and use Add features to "
                     "check the server before reapplying any edits."
-                ).format(changes=" ".join(changes)),
+                )
+                if conflict
+                else tr(
+                    "Synchronization stopped. {changes} Use Add features to "
+                    "check the server before reapplying any edits."
+                )
+            )
+            self._message(
+                message.format(changes=" ".join(changes)),
                 Qgis.MessageLevel.Critical,
                 duration=0,
             )
@@ -2025,6 +2040,9 @@ class GeoLensDock(QDockWidget):
         self._update_actions()
         if layer is not None:
             layer.startEditing()
+        if outcome.unconfirmed is not None:
+            self._report_stopped_sync(outcome, conflict=False)
+            return
         if outcome.created_in_replacement:
             text = tr(
                 "This dataset was replaced on the GeoLens server after the "
@@ -2112,7 +2130,8 @@ class _SyncOutcome:
     written: list[tuple[int, dict]] = field(default_factory=list)
     deleted: list[int] = field(default_factory=list)
     # (QGIS feature id, server gid, feature)
-    created: list[tuple[int, int | None, dict]] = field(default_factory=list)
+    created: list[tuple[int, int, dict]] = field(default_factory=list)
+    unconfirmed: int | None = None
     errors: list[str] = field(default_factory=list)
     replaced: bool = False
     created_in_replacement: bool = False
@@ -2198,28 +2217,32 @@ def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates
     for fid, feature in creates:
         if outcome.stop.is_set():
             return outcome
+        # A timeout or an unreadable reply can follow a committed POST.
+        # Keep the ID even if the task fails while reading the response.
+        outcome.unconfirmed = fid
         try:
             gid, created_in = client.create_feature(dataset_id, feature)
+        except IncompleteRead:
+            return outcome
         except GeoLensError as error:
+            status = error.status
+            if status is None or not 400 <= status < 500 or status == 408:
+                return outcome
+            outcome.unconfirmed = None
             if _dataset_replaced(error):
                 outcome.replaced = True
                 return outcome
             outcome.errors.append(str(error))
             continue
-        outcome.created.append((fid, gid, feature))
         if created_in and table_id and created_in != table_id:
-            outcome.replaced = outcome.created_in_replacement = True
-            return outcome
+            outcome.replaced = True
         if gid is None:
-            # The feature exists on the server but cannot be addressed, so
-            # a second sync would create it again. The dock drops the
-            # baseline, and the layer has to be reloaded first.
-            outcome.errors.append(
-                tr(
-                    "A feature was created, but GeoLens returned no integer "
-                    "ID for it. Reload the layer before synchronizing again."
-                )
-            )
+            return outcome
+        outcome.unconfirmed = None
+        outcome.created.append((fid, gid, feature))
+        if outcome.replaced:
+            outcome.created_in_replacement = True
+            return outcome
     return outcome
 
 
