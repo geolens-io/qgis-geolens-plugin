@@ -1174,6 +1174,27 @@ def test_creates_omit_empty_local_fields_but_keep_known_nulls(loaded, patch):
     assert not dock.has_unsynced_edits(layer)
 
 
+def test_a_created_id_is_visible_when_a_render_keeps_the_old_file(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    _add(layer)
+    assert layer.commitChanges()
+    previous = json.loads(Path(layer.source().split("|")[0]).read_text())["features"]
+    commit = layer.commitChanges
+
+    def save_with_old_reader():
+        saved = commit()
+        if saved:
+            _show_older(layer, previous)
+        return saved
+
+    monkeypatch.setattr(layer, "commitChanges", save_with_old_reader)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    assert _in_file(layer)[99][1]["name"] == "new"
+    assert layer.getFeature(_fid(layer, 99))["name"] == "new"
+
+
 @pytest.mark.parametrize(
     "reply",
     [b'{"id":', b"", b"{}", b'{"id":true}', "timeout", "incomplete", 408, 502],
@@ -1216,6 +1237,91 @@ def test_an_unconfirmed_create_stops_the_batch_and_cannot_be_repeated(loaded, re
     )
     assert _new(dock, before, "check the server before reapplying")
     assert not _new(dock, before, "Synchronized ")
+
+
+def test_a_created_id_still_hidden_after_reload_stops_sync(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    _add(layer)
+    assert layer.commitChanges()
+    previous = json.loads(Path(layer.source().split("|")[0]).read_text())["features"]
+    fid = next(f.id() for f in layer.getFeatures() if f["name"] == "new")
+    reload_layer = geolens_dock._reload
+
+    def reload_with_old_reader(target):
+        reload_layer(target)
+        if server.writes:
+            _show_older(target, previous)
+
+    before = _shown(dock)
+    with monkeypatch.context() as patch:
+        patch.setattr(geolens_dock, "_reload", reload_with_old_reader)
+        dock.sync_active_layer()
+        settle(dock)
+    assert _in_file(layer)[99][1]["name"] == "new"
+    assert not dock.sync_button.isEnabled()
+    assert _new(dock, before, f"{fid} → 99.")
+    assert not _new(dock, before, "Synchronized ")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+
+
+@pytest.mark.parametrize("failure", ["stopRendering", "reloadData"])
+def test_a_failed_id_save_keeps_the_unconfirmed_create_warning(
+    loaded, monkeypatch, failure
+):
+    server = _Server()
+
+    def serve(request, timeout):
+        response = server(request, timeout)
+        if request.get_method() == "POST":
+            server.answers["POST"] = (200, b"")
+        return response
+
+    dock, layer = loaded(serve)
+    _add(layer, "P")
+    _add(layer, "Q")
+    assert layer.commitChanges()
+    local_ids = {f["name"]: f.id() for f in layer.getFeatures()}
+    target = (
+        dock.iface.mapCanvas() if failure == "stopRendering" else layer.dataProvider()
+    )
+    original = getattr(target, failure)
+    failed = False
+
+    def fail_once():
+        nonlocal failed
+        if server.writes and not failed:
+            failed = True
+            raise RuntimeError("provider unavailable")
+        return original()
+
+    before = _shown(dock)
+    with monkeypatch.context() as patch:
+        patch.setattr(target, failure, fail_once)
+        dock.sync_active_layer()
+        settle(dock)
+    assert failed
+
+    def refuse_delete(*args):
+        pytest.fail("Sync offered to delete the confirmed feature")
+
+    monkeypatch.setattr(QMessageBox, "question", refuse_delete)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST", "POST"]
+    confirmed, uncertain = [
+        local_ids[body["properties"]["name"]] for *_, body in server.writes
+    ]
+    assert _new(dock, before, f"{confirmed} → 99.")
+    assert _new(dock, before, f"may have saved the feature with QGIS ID {uncertain}.")
+    assert _new(dock, before, "check the server before reapplying")
+    assert not dock.sync_button.isEnabled()
+    assert dock.has_unsynced_edits(layer)
+    if failure == "reloadData":
+        assert (
+            _in_file(layer)[99][1]["name"] == server.writes[0][3]["properties"]["name"]
+        )
 
 
 def test_create_with_a_populated_local_field_can_be_corrected_and_retried(loaded):

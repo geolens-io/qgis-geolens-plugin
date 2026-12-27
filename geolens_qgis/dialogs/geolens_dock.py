@@ -1656,7 +1656,18 @@ class GeoLensDock(QDockWidget):
         errors = outcome.errors
         unaddressable = outcome.unconfirmed is not None
         if created:
-            if layer is None or not _store_created_ids(layer, created):
+            stored = False
+            try:
+                if layer is not None:
+                    # A render can start while the POSTs are in flight.
+                    self.iface.mapCanvas().stopRendering()
+                    stored = _store_created_ids(layer, created)
+                    if stored and not _created_ids_visible(layer, created):
+                        unaddressable = True
+            except Exception as exc:  # broad: a provider failure must not allow a retry
+                unaddressable = True
+                QgsMessageLog.logMessage(str(exc), LOG_TAG, Qgis.MessageLevel.Warning)
+            if not stored:
                 unaddressable = True
                 errors.insert(
                     0,
@@ -1680,7 +1691,7 @@ class GeoLensDock(QDockWidget):
             self._update_actions()
         if error is not None:
             self._report(error)
-        if outcome.unconfirmed is not None:
+        if unaddressable:
             self._report_stopped_sync(outcome, conflict=False)
         elif error is not None:
             return
@@ -2151,6 +2162,17 @@ def _store_created_ids(layer, created):
         if not layer.changeAttributeValue(fid, index, gid):
             return False
     return layer.commitChanges()
+
+
+def _created_ids_visible(layer, created):
+    """Check that the provider now shows the IDs on the rows that were sent."""
+    _reload(layer)
+    expected = dict(created)
+    for feature in layer.getFeatures():
+        fid = feature.id()
+        if fid in expected and feature.attribute("_geolens_gid") != expected.pop(fid):
+            return False
+    return not expected
 
 
 def _send_edits(outcome, client, dataset_id, table_id, updates, deletes, creates, gids):
