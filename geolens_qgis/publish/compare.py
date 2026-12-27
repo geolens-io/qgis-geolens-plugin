@@ -67,10 +67,11 @@ class Overwrite:
     changes: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _dataset_inputs(entry: dict) -> dict:
+def _dataset_inputs(entry: dict, manifest: dict) -> tuple[dict, str | None]:
     # Analyze and Publish stage separate uploads. GeoLens compares their checksums.
     sources = [{**s, "uri": s["checksum"]} for s in entry["sources"]]
-    return {**entry, "sources": sources}
+    # Even a fallback requested only by a map applies to every dataset job.
+    return {**entry, "sources": sources}, manifest.get("public_fallback")
 
 
 def targets(manifest) -> dict[str, dict]:
@@ -102,7 +103,7 @@ def creations(manifest, response) -> dict[str, dict]:
     return entries
 
 
-def guarded_datasets(manifest, response) -> dict[str, dict]:
+def guarded_datasets(manifest, response) -> dict[str, tuple[dict, str | None]]:
     """Inputs that must match for GeoLens to skip or hold a replacement."""
     guarded = {
         r.get("dataset_key")
@@ -110,18 +111,18 @@ def guarded_datasets(manifest, response) -> dict[str, dict]:
         if isinstance(r, dict) and r.get("action") in ("skip", "blocked")
     }
     return {
-        entry["key"]: _dataset_inputs(entry)
+        entry["key"]: _dataset_inputs(entry, manifest)
         for entry in (manifest or {}).get("datasets") or ()
         if entry["key"] in guarded
     }
 
 
-def changed_inputs(guarded, datasets) -> set[str]:
+def changed_inputs(guarded, manifest) -> set[str]:
     """Entries that could now replace data. Publish as new uses different keys."""
     return {
         d["key"]
-        for d in datasets
-        if d["key"] in guarded and _dataset_inputs(d) != guarded[d["key"]]
+        for d in (manifest or {}).get("datasets") or ()
+        if d["key"] in guarded and _dataset_inputs(d, manifest) != guarded[d["key"]]
     }
 
 

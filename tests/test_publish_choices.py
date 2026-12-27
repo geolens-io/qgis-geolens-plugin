@@ -3036,7 +3036,11 @@ def match_preview(server, action):
         nonlocal preview
         response = server.answer(manifest)
         (entry,) = manifest["datasets"]
-        inputs = without_upload(entry), entry.get("publication")
+        inputs = (
+            without_upload(entry),
+            entry.get("publication"),
+            manifest.get("public_fallback"),
+        )
         if preview is None:
             assert manifest["dry_run"]
             preview = inputs
@@ -3082,6 +3086,34 @@ def test_quota_counts_only_creates_under_reserved_keys(
             (held,) = dialog.jobs.runs[0].outcome.datasets
             assert held.state == publish_run.HELD
             assert held.dataset_id == server.live[key]
+
+
+@pytest.mark.parametrize("level", ["private", "public"])
+def test_held_copy_checks_only_the_fallback_sent(make_dialog, monkeypatch, level):
+    dialog, server, _, key = stopped_layer_copy(make_dialog, monkeypatch, level)
+    server.document["me"]["remaining_dataset_quota"] = 0
+    server.details[server.live[key]]["visibility"] = level
+    choose_level(dialog, level)
+    match_preview(server, "blocked")
+    run_analyze(dialog)
+    assert "A051" in codes(dialog)
+    preview = server.manifests[-1]
+    assert preview["datasets"][0]["visibility"] == level
+    assert "public_fallback" not in preview
+    dialog.public_fallback.setChecked(True)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    publish(dialog)
+    if level == "private":
+        assert "public_fallback" not in applies(server)[1]
+        assert dialog.jobs.runs[0].outcome.datasets[0].state == publish_run.HELD
+        return
+
+    assert len(applies(server)) == 1
+    assert "Run Analyze again." in dialog.messages[0].message
+    run_analyze(dialog)
+    assert "A051" not in codes(dialog)
+    publish(dialog)
+    assert applies(server)[1]["public_fallback"] == "internal"
 
 
 @pytest.mark.parametrize("change", ["sharing", "source"])
@@ -4090,6 +4122,28 @@ def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
         )
     else:
         assert sent["publication"]["intent"] == "draft"
+
+
+def test_a_map_refresh_cannot_change_the_fallback_for_a_held_dataset(make_dialog):
+    dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
+    server.details["id-parks-key"] = {"visibility": "public", "groups": []}
+    choose_level(dialog, "public")
+    dialog.public_fallback.setChecked(True)
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    match_preview(server, "blocked")
+    run_analyze(dialog)
+    preview = server.manifests[-1]
+    assert "A051" in codes(dialog)
+    assert "visibility" not in preview["datasets"][0]
+    assert preview["maps"][0]["visibility"] == "public"
+    assert preview["public_fallback"] == "internal"
+
+    # Once the map is public, the refresh omits its visibility and the fallback.
+    server.on_upload = lambda: server.prior.update(visibility="public")
+    publish(dialog)
+    assert not applies(server)
+    assert server.cancelled == server.uploads and len(server.uploads) == 2
+    assert "Run Analyze again." in dialog.messages[0].message
 
 
 @pytest.mark.parametrize("action", ["skip", "blocked"])

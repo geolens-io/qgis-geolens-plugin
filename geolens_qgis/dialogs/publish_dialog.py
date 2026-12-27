@@ -520,7 +520,7 @@ def apply_check(client, originals, owners, first_datasets, shown, agreed, guarde
 
     def check(canceled, manifest):
         datasets = manifest.get("datasets") or ()
-        if compare.changed_inputs(guarded, datasets):
+        if compare.changed_inputs(guarded, manifest):
             raise GeoLensError(changed)
         entries = {owners[d["key"]]: d for d in datasets or first_datasets}
         if manifest.get("maps"):
@@ -2774,7 +2774,7 @@ class PublishDialog(QDialog):
         elif self._stale(
             saved,
             selection=selection,
-            datasets=datasets,
+            manifest=result_draft.manifest,
             rows=rows,
             publish=publish,
         ):
@@ -3112,14 +3112,14 @@ class PublishDialog(QDialog):
         return hidden + items
 
     def _stale(
-        self, saved, *, selection=None, datasets=(), rows=(), publish=None
+        self, saved, *, selection=None, manifest=None, rows=(), publish=None
     ) -> bool:
         """Whether what Analyze compared no longer describes the publish, so
         Analyze must run again; says why in Messages. `publish` holds what the
         user agreed to about copies."""
         shown = self.sharing()
         changed = (
-            compare.changed_inputs(publish["guarded"], datasets) if publish else set()
+            compare.changed_inputs(publish["guarded"], manifest) if publish else set()
         )
         if changed:
             # Analyze must check the same sharing fields that invalidated
