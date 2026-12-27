@@ -3169,6 +3169,43 @@ def test_quota_counts_only_creates_under_reserved_keys(
             assert held.dataset_id == server.live[key]
 
 
+@pytest.mark.parametrize(
+    "choice", [publish_module.CANCEL, publish_module.CONTINUE, publish_module.AS_NEW]
+)
+def test_a_held_copy_warns_before_upload_after_another_publish(
+    make_dialog, monkeypatch, choice
+):
+    dialog, server, parks, key = stopped_layer_copy(make_dialog, monkeypatch, "private")
+    server.document["publish_create_only"] = True
+    match_preview(server, "blocked")
+    run_analyze(dialog)
+    assert "A051" in codes(dialog)
+    analyzed = list(server.uploads)
+    (first,) = applies(server)
+
+    # Another session published different data under this key without changing
+    # sharing. Apply would update the copy even with the same inputs as Analyze.
+    server.response = server.answer
+    asked = []
+    dialog.overwrite_prompt = lambda info: asked.append(info) or choice
+    publish(dialog)
+    if choice == publish_module.CANCEL:
+        assert server.uploads == analyzed and applies(server) == [first]
+        assert identity.layer_entry(parks, SERVER)["manifest_key"] == "parks-key"
+        assert identity.new_items(QgsProject.instance(), SERVER)[parks.id()] == key
+    else:
+        (sent,) = applies(server)[1]["datasets"]
+        if choice == publish_module.CONTINUE:
+            assert sent["key"] == key and "create_only" not in sent
+        else:
+            assert sent["key"] not in {"parks-key", key} and sent["create_only"] is True
+        assert dialog.jobs.runs[0].outcome.datasets[0].state == publish_run.PUBLISHED
+    assert len(asked) == 1
+    summary = summary_of(asked)
+    assert "Data: parks" in summary and "may overwrite edits" in summary
+    assert "replaces or updates" not in summary
+
+
 @pytest.mark.parametrize("level", ["private", "public"])
 def test_held_copy_checks_only_the_fallback_sent(make_dialog, monkeypatch, level):
     dialog, server, _, key = stopped_layer_copy(make_dialog, monkeypatch, level)

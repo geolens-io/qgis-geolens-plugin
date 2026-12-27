@@ -19,6 +19,7 @@ MAP_ENTRY = "map/{server}"
 SHARING_ENTRY = "sharing/{server}"
 DETAILS_ENTRY = "details/{server}"
 NEW_ENTRY = "new/{server}"
+COPY_SOURCES_ENTRY = "copy_sources/{server}"
 UNCONFIRMED_ENTRY = "unconfirmed/{server}"
 
 
@@ -126,6 +127,25 @@ def remember_new_items(project, server_url: str, items: dict[str, str]) -> None:
             PROJECT_SCOPE,
             _project_key(NEW_ENTRY, server_hash(server_url)),
             json.dumps(items, separators=(",", ":")),
+        )
+
+
+def copy_sources(project, server_url: str) -> dict[str, list[str]]:
+    """Additional source ids Analyze found for pending copies, by layer id or map."""
+    found = _project_entry(project, COPY_SOURCES_ENTRY, server_url)
+    return {
+        item: ids
+        for item, ids in found.items()
+        if isinstance(ids, list) and all(isinstance(i, str) and i.strip() for i in ids)
+    }
+
+
+def remember_copy_sources(project, server_url: str, sources: dict[str, list[str]]):
+    if sources != copy_sources(project, server_url):
+        project.writeEntry(
+            PROJECT_SCOPE,
+            _project_key(COPY_SOURCES_ENTRY, server_hash(server_url)),
+            json.dumps(sources, separators=(",", ":")),
         )
 
 

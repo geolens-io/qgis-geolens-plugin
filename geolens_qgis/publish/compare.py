@@ -66,6 +66,7 @@ class Overwrite:
     styling: str = ""
     changes: list[tuple[str, str]] = field(default_factory=list)
     reused: list[str] = field(default_factory=list)
+    # Layers Analyze expects to skip or hold for review. Apply can still replace them.
     skipped: list[str] = field(default_factory=list)
 
 
@@ -226,11 +227,11 @@ def overwrite(
     replaces_map = bool(map_entry.get("map_id")) and bool(map_layers(manifest))
     updated = updated_keys(response)
     # Apply compares with the latest job under each key. Another publish
-    # can turn even a completed skip into a replacement after Analyze.
+    # can supersede a completed skip or a review hold after Analyze.
     skipped = [
         str(r["dataset_key"])
         for r in results
-        if r.get("action") == "skip" and r.get("dataset_key")
+        if r.get("action") in ("skip", "blocked") and r.get("dataset_key")
     ]
     if not (replaces_map or published_keys or updated or skipped or edited):
         return None

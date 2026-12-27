@@ -468,8 +468,19 @@ def layers_changed_text() -> str:
     )
 
 
-def existing_copies(client, response, keys):
-    """Read the copies a dry run found under keys this publish is reusing."""
+def read_copy(client, item, target, *, made=False):
+    if not isinstance(target, str) or not target.strip():
+        raise SharingUnread()
+    read = client.dataset_detail if item else client.map_detail
+    state = raw_sharing(read(target))
+    if state is None or state is UNREAD:
+        raise SharingUnread()
+    label = target if item else tr("Map: {name}").format(name=target)
+    return Original(item, target, label, state, None, made=made)
+
+
+def existing_copies(client, response, keys, *, made=True):
+    """Read copies Analyze found, as targets or as sources for new copies."""
     targets = {}
     for collection, kind in (("results", "dataset"), ("maps", "map")):
         for result in response.get(collection) or ():
@@ -479,14 +490,7 @@ def existing_copies(client, response, keys):
             if item is None:
                 continue
             target = result.get(f"{kind}_id")
-            if not isinstance(target, str) or not target.strip():
-                raise SharingUnread()
-            read = client.dataset_detail if item else client.map_detail
-            state = raw_sharing(read(target))
-            if state is None or state is UNREAD:
-                raise SharingUnread()
-            label = target if item else tr("Map: {name}").format(name=target)
-            targets[item] = Original(item, target, label, state, None, made=True)
+            targets[item] = read_copy(client, item, target, made=made)
     return targets
 
 
@@ -1023,6 +1027,9 @@ class PublishDialog(QDialog):
         # so each Analyze and the publish after it use the same ones.
         self._fresh_keys: dict[str, dict[str, str]] = {}
         self._key_owners: dict[str, str] = {}
+        # Before the first upload the project still names the previous copy.
+        self._unsent_sources: dict[str, dict[str, list[str]]] = {}
+        self._recovered: list[Original] = []
         # The server the General fields and the ticks belong to, what they were
         # filled with there, and what the user changed since, by server.
         self._shown_server = ""
@@ -2107,6 +2114,29 @@ class PublishDialog(QDialog):
                 resumed["dataset", key] = layer.id()
         if mode == "map" and "" in fresh and self._publishes_as_new("", entry, saved):
             resumed["map", fresh[""]] = ""
+        recovered = {}
+        if self._before_as_new is not None:
+            # Publish as new drops the keys Analyze checked. Items it found
+            # under those keys are now sources, even without a project link.
+            known = {
+                (o.item, o.id) for o in self._originals(saved) if isinstance(o.id, str)
+            }
+            recovered = {
+                ("dataset", key): item
+                for key, item in self._key_owners.items()
+                if found.get(key)
+                and (not isinstance(found[key], str) or (item, found[key]) not in known)
+            }
+            for spec in self.last_manifest.get("maps") or ():
+                key = spec["key"]
+                map_id = compare.updated_map_id(response, key)
+                if map_id and ("", map_id) not in known:
+                    recovered["map", key] = ""
+        entries = {layer.id(): stored for layer, stored in zip(included, layer_entries)}
+        if mode == "map":
+            entries[""] = entry
+        retry = self._retry_sources(saved, entries)
+        originals = []
         if publish is None and self._check_kept:
             if self._linked_keys(saved) != self._analyzed_keys:
                 self._check_kept.clear()
@@ -2122,13 +2152,20 @@ class PublishDialog(QDialog):
             document = client.capabilities(strict=True)["document"]
             if not document.get("me"):
                 return document, None, {}, ""
-            if publish is not None:
-                try:
+            try:
+                originals.extend(
+                    read_copy(client, item, target) for item, target in retry
+                )
+                if publish is not None:
                     publish["targets"] = existing_copies(client, response, resumed)
-                except GeoLensError as error:
-                    if error.status == 401:
-                        raise
-                    raise GeoLensError(copies_changed_text(originals=True)) from error
+                    found_copies = existing_copies(
+                        client, response, recovered, made=False
+                    )
+                    originals.extend(found_copies.values())
+            except GeoLensError as error:
+                if error.status == 401:
+                    raise
+                raise GeoLensError(copies_changed_text(originals=True)) from error
             try:
                 prior, states = read_sharing(client, mode, entry, layer_entries)
             except Exception as error:  # broad: unread sharing must not be guessed
@@ -2156,16 +2193,20 @@ class PublishDialog(QDialog):
             name = str((prior or {}).get("name") or "") if mode == "map" else ""
             return document, map_state, states, name
 
+        def failed(error):
+            self._forget_as_new()
+            self._show_messages([read_failed_message(error)])
+
         self._run(
             tr("Analyzing…") if publish is None else tr("Preparing the publish…"),
             read,
-            lambda value: self._checked_connection(saved, value, publish),
-            failed=lambda error: self._show_messages([read_failed_message(error)]),
+            lambda value: self._checked_connection(saved, value, publish, originals),
+            failed=failed,
             defer=True,
             publishing=publish is not None,
         )
 
-    def _checked_connection(self, saved, value, publish=None):
+    def _checked_connection(self, saved, value, publish, originals):
         document, map_state, states, map_name = value
         self.document = document
         if (
@@ -2173,6 +2214,7 @@ class PublishDialog(QDialog):
             and states is not None
             and self._existence_changed(saved, map_state, states)
         ):
+            self._forget_as_new()
             return
         # Compared with what the server holds now, not when the dialog opened:
         # another publish, or one whose answer was lost, may have changed it.
@@ -2187,12 +2229,20 @@ class PublishDialog(QDialog):
             self._dataset_states = {**self._dataset_states, **read}
         rows = analyze.connection_checks(document, map_publish=self.mode == "map")
         if any(row.code in ("A080", "A001") for row in rows):
+            self._forget_as_new()
             self._show_messages(rows)
             return
+        self._recovered = originals
         if publish is not None and not self._ask_about_copies(saved, publish):
             self._forget_as_new()
             self.status.setText(tr("The publish was cancelled. Nothing was sent."))
             return
+        if self._before_as_new is not None:
+            unsent = self._unsent_sources.setdefault(saved.url, {})
+            for original in originals:
+                ids = unsent.setdefault(original.item, [])
+                if original.id not in ids:
+                    ids.append(original.id)
         layers = self._included()
         selected = [lid for lid, box in self.selected_only.items() if box.isChecked()]
         plan = plan_export(layers, saved.url, selected)
@@ -2495,7 +2545,7 @@ class PublishDialog(QDialog):
                 and (source := self._selection_source(c.layer, saved))
             }
             self._analyzed_hidden_fields = hidden_found
-        originals = self._originals(saved)
+        originals = [*self._originals(saved), *self._recovered]
         agreed = publish["agreed"] if publish else {}
         copies_sent = {}
         for original in originals:
@@ -3029,7 +3079,11 @@ class PublishDialog(QDialog):
         """Ask before widening access beyond the original or an existing copy.
         Record consent in `publish` and return False on cancellation."""
         shown = self.sharing()
-        checks = [*self._originals(saved), *publish["targets"].values()]
+        checks = [
+            *self._originals(saved),
+            *self._recovered,
+            *publish["targets"].values(),
+        ]
         wider = [o for o in checks if opens_wider(o.state, shown)]
         if not wider:
             return True
@@ -4044,29 +4098,50 @@ class PublishDialog(QDialog):
         items = {layer.id() for layer in self.layers}
         return items | {""} if self.mode == "map" else items
 
+    def _retry_sources(self, saved, entries):
+        """Extra sources of included copies the project hasn't linked yet."""
+        pending = identity.new_items(self.project, saved.url)
+        sources = identity.copy_sources(self.project, saved.url)
+        unsent = self._unsent_sources.get(saved.url, {})
+        retry = []
+        for item, stored in entries.items():
+            # Apply can record a new key before the job returns its dataset id.
+            same = item in pending and pending[item] == stored.get("manifest_key")
+            waiting = same and item != "" and not stored.get("dataset_id")
+            if not waiting and not self._publishes_as_new(item, stored, saved):
+                continue
+            if same and not waiting:
+                # A completed copy is now the original for a fresh publish.
+                sources.pop(item, None)
+            retry.extend(
+                (item, target) for target in unsent.get(item, sources.get(item, ()))
+            )
+        return retry
+
     def _remember_as_new(self, saved, record):
         """Save the new keys so a lost reply doesn't cause a second copy."""
-        mine = self._items()
-        items = {
-            item: key
-            for item, key in identity.new_items(self.project, saved.url).items()
-            if item not in mine
-        }
-        fresh = self._fresh_keys.get(saved.url, {})
+        sent = {item: key for key, item in record.layer_ids.items()}
+        if record.map_key:
+            sent[""] = record.map_key
+        items = identity.new_items(self.project, saved.url)
+        sources = identity.copy_sources(self.project, saved.url)
+        unsent = self._unsent_sources.get(saved.url, {})
         entries = {
             layer.id(): identity.layer_entry(layer, saved.url) for layer in self.layers
         }
         entries[""] = identity.map_entry(self.project, saved.url)
-        for item in mine & fresh.keys():
-            sent = (
-                record.layer_ids.get(fresh[item]) == item
-                if item
-                else record.map_key == fresh[item]
-            )
-            if (
-                sent and entries[item].get("manifest_key") != fresh[item]
-            ) or self._publishes_as_new(item, entries[item], saved):
-                items[item] = fresh[item]
+        for item in sent:
+            sources.pop(item, None)
+            unsent.pop(item, None)
+        for original in self._recovered:
+            if original.item in sent:
+                sources.setdefault(original.item, []).append(original.id)
+        for item, key in sent.items():
+            if item in sources or entries[item].get("manifest_key") != key:
+                items[item] = key
+            else:
+                items.pop(item, None)
+        identity.remember_copy_sources(self.project, saved.url, sources)
         # A pending copy still carries its original's key, even if this
         # publish left the copy unticked or opened only the original.
         for item in items.keys() - {""}:
