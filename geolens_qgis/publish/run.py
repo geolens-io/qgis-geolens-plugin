@@ -82,6 +82,12 @@ class DatasetOutcome:
     groups: list[str] = field(default_factory=list)
     # The date column of the row retention rule its new data paused, or "".
     retention_paused: str = ""
+    job_missing: bool = False
+
+    def missing_skip(self, job: JobState) -> None:
+        # Keep PENDING until the result is known, including for unfinished copies.
+        self.job_missing = True
+        self.reason = f"{job_reason(job)} {unconfirmed_text()}"
 
 
 def job_reason(job: JobState) -> str:
@@ -400,11 +406,37 @@ def _answered(kind, result) -> bool:
     return isinstance(identifier, str) and bool(identifier.strip())
 
 
+def _conflicting_jobs(results, uploads) -> set[str]:
+    """Keys whose jobs can't be safely followed or cancelled."""
+    owners: dict[str, set[str]] = {}
+    conflicts = set()
+    for key, job_id in uploads.items():
+        owners.setdefault(job_id, set()).add(key)
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        key = result.get("dataset_key")
+        job_id = result.get("job_id")
+        if not isinstance(key, str) or not isinstance(job_id, str):
+            continue
+        if not job_id.strip():
+            continue
+        owners.setdefault(job_id, set()).add(key)
+        # Creates claim the staged upload. Sharing-only updates and skips
+        # can legitimately name another job for the same key.
+        ours = uploads.get(key)
+        if ours and result.get("action") == "create" and ours != job_id:
+            conflicts.add(key)
+    for keys in owners.values():
+        if len(keys) > 1:
+            conflicts.update(keys)
+    return conflicts
+
+
 def apply_refused(error) -> bool:
-    """Whether `error`, raised by a sent apply, is GeoLens refusing it. A 5xx
-    may come from a proxy after GeoLens applied the manifest."""
+    """A timeout or proxy failure may arrive after GeoLens applied the manifest."""
     status = getattr(error, "status", None)
-    return status is not None and status < 500
+    return status is not None and 400 <= status < 500 and status != 408
 
 
 def _basemap_kept(map_result: dict[str, Any]) -> bool:
@@ -533,7 +565,15 @@ class PublishRun:
             *kept,
         ]
         self._read_datasets(response)
-        outcome.map = next(iter(response["maps"]), None)
+        first_map = outcome.map = next(iter(response["maps"]), None)
+        rows = analyze.server_messages(
+            {"maps": response["maps"]}, self.names, self.layer_ids
+        )
+        # A077 describes a change already made, even if waiting or the next
+        # apply fails and we never get another map result.
+        lowered = next((row for row in rows if row.code == "A077"), None)
+        if lowered:
+            outcome.messages.append(lowered)
         report(self.snapshot())
         try:
             self._wait(canceled, progress, report)
@@ -547,9 +587,12 @@ class PublishRun:
                     "the map wasn't updated. Publish again once the jobs finish."
                 )
         if outcome.map is not None:
-            rows = analyze.server_messages(
-                {"maps": [outcome.map]}, self.names, self.layer_ids
-            )
+            if outcome.map is not first_map:
+                rows = analyze.server_messages(
+                    {"maps": [outcome.map]}, self.names, self.layer_ids
+                )
+            if lowered:
+                rows = [row for row in rows if row.code != "A077"]
             if outcome.map_waiting:
                 # Said once for the map, not again for each of its layers.
                 rows = [row for row in rows if row.code != NOT_READY]
@@ -583,6 +626,9 @@ class PublishRun:
                         target = f"{kind}:{key}"
                         if isinstance(key, str) and target in targets:
                             matches[target] = None if target in matches else result
+                if kind == "dataset":
+                    for key in _conflicting_jobs(results, self.upload_jobs):
+                        matches.pop(f"dataset:{key}", None)
                 for target, result in matches.items():
                     if result and _answered(kind, result):
                         self.outcome.unconfirmed.discard(target)
@@ -716,14 +762,18 @@ class PublishRun:
                     # A new dataset has no page link until its job completes.
                     dataset.page = self.client.metadata_url(dataset.dataset_id)
             elif job.status == "not_found" and dataset.action == "skip":
-                # Losing access to an earlier job says nothing about its result.
-                continue
+                dataset.missing_skip(job)
+                self.outcome.unconfirmed.add(f"dataset:{dataset.key}")
+                if self.outcome.map and only_waiting_on_jobs(self.outcome.map):
+                    self.outcome.map_waiting = unconfirmed_text()
             elif job.status in ENDED:
                 dataset.state = FAILED
                 dataset.reason = job_reason(job)
                 dataset.job_failed = True
                 dataset.cancelled = job.status == "cancelled"
-            # Anything else is still running on the server: PENDING.
+            elif dataset.action == "skip" and not dataset.dataset_id:
+                # Jobs may lose sight of the earlier job after the task ends.
+                self.outcome.unconfirmed.add(f"dataset:{dataset.key}")
 
     def _sleep(self, canceled):
         end = time.monotonic() + self.poll_seconds
@@ -769,23 +819,32 @@ class PublishRun:
             return
         if not only_waiting_on_jobs(result):
             return
-        states = {d.key: d for d in outcome.datasets}
         if any(d.state == PENDING for d in outcome.datasets):
             outcome.map_waiting = tr(
                 "GeoLens is still writing some of the data, so the map wasn't "
                 "updated. Publish again once the jobs finish."
             )
             return
-        # A layer whose dataset was never created has nothing to show.
-        layers = [
-            layer
-            for layer in sent[0].get("layers") or ()
-            if not (
-                layer.get("dataset_key") in states
-                and states[layer["dataset_key"]].state == FAILED
-                and not states[layer["dataset_key"]].dataset_id
-            )
-        ]
+        layers = sent[0].get("layers") or []
+        keys = {layer.get("dataset_key") for layer in layers}
+        failed = {
+            d.key: d for d in outcome.datasets if d.state == FAILED and d.key in keys
+        }
+        if failed:
+            # Omitting a layer can remove it from an existing map. A refusal
+            # can omit even an existing dataset's id. Only a new map can omit
+            # a failed create, and A052 names an existing map or sends null.
+            if (
+                "map_id" not in result
+                or result["map_id"] is not None
+                or any(row.code == "A077" for row in outcome.messages)
+                or any(d.action != "create" or d.dataset_id for d in failed.values())
+            ):
+                outcome.map_waiting = tr("Run Analyze and publish again.")
+                return
+            layers = [
+                layer for layer in layers if layer.get("dataset_key") not in failed
+            ]
         if not layers:
             outcome.map_waiting = tr(
                 "None of the map's layers could be published, so the map wasn't "

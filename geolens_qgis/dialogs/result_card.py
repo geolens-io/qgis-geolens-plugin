@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 from dataclasses import dataclass, field
 
-from qgis.PyQt.QtCore import Qt, QUrl
+from qgis.PyQt.QtCore import QObject, Qt, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices, QGuiApplication
 from qgis.PyQt.QtWidgets import (
     QFormLayout,
@@ -19,6 +19,10 @@ from qgis.PyQt.QtWidgets import (
 
 from ..i18n import tr
 from ..publish import run as publish_run
+
+
+class _Updates(QObject):
+    changed = pyqtSignal()
 
 
 @dataclass
@@ -35,6 +39,7 @@ class Card:
     # (name, dataset link) per layer no longer in the map.
     removed: list[tuple[str, str | None]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    updates: _Updates = field(default_factory=_Updates)
 
 
 def audience(visibility: str | None, groups: list[str]) -> str:
@@ -53,12 +58,14 @@ def audience(visibility: str | None, groups: list[str]) -> str:
 
 
 CANCELLED = "cancelled"
+UNKNOWN = "unknown"
 STATE_TEXT = {
     publish_run.PUBLISHED: lambda: tr("published"),
     publish_run.UNCHANGED: lambda: tr("unchanged"),
     publish_run.FAILED: lambda: tr("failed"),
     publish_run.HELD: lambda: tr("held for review"),
     publish_run.PENDING: lambda: tr("still being written"),
+    UNKNOWN: lambda: tr("unknown"),
     CANCELLED: lambda: tr("cancelled"),
 }
 
@@ -87,13 +94,21 @@ def card_for(
         if len(levels) == 1:
             card.visibility = levels.pop()
             card.groups = sorted({g for d in outcome.datasets for g in d.groups})
+    update_status(card, outcome)
+    return card
+
+
+def update_status(card: Card, outcome) -> None:
+    card.datasets.clear()
     for dataset in outcome.datasets:
         state = CANCELLED if dataset.cancelled else dataset.state
+        if dataset.job_missing:
+            state = UNKNOWN
         reason = dataset.reason
         if dataset.job_failed:
             reason = f"{reason} {publish_run.failure_fix(dataset.cancelled)}".strip()
         card.datasets.append((dataset.name, dataset.page, state, reason))
-    card.notes += [
+    card.notes = [
         publish_run.retention_text(dataset.name, dataset.retention_paused)
         for dataset in outcome.datasets
         if dataset.retention_paused
@@ -102,7 +117,7 @@ def card_for(
         card.notes.append(outcome.map_waiting)
     if outcome.error is not None:
         card.notes.append(str(outcome.error))
-    return card
+    card.updates.changed.emit()
 
 
 class ResultCard(QWidget):
@@ -141,27 +156,44 @@ class ResultCard(QWidget):
         if card.embed:
             self.embed_edit = self._link_row(form, tr("Embed code:"), card.embed, False)
         layout.addLayout(form)
+        self._datasets = []
         if card.datasets:
             layout.addWidget(QLabel(tr("Data:")))
-            for name, page, state, reason in card.datasets:
-                text = STATE_TEXT.get(state, lambda: state)()
-                if reason:
-                    text = f"{text}: {reason}"
-                layout.addWidget(self._item_label(name, page, text))
+            for _ in card.datasets:
+                label = QLabel()
+                self._datasets.append(label)
+                layout.addWidget(label)
         if card.removed:
             layout.addWidget(QLabel(tr("No longer in the map, still on the server:")))
             for name, link in card.removed:
-                layout.addWidget(self._item_label(name, link, ""))
-        for note in card.notes:
-            label = QLabel(note)
+                label = QLabel()
+                self._set_item(label, name, link, "")
+                layout.addWidget(label)
+        self._notes = []
+        for _ in card.notes:
+            label = QLabel()
+            self._notes.append(label)
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             layout.addWidget(label)
         layout.addStretch(1)
 
-    def _item_label(self, name, link, text):
+        card.updates.changed.connect(self._refresh)
+        self._refresh()
+
+    def _refresh(self):
+        for label, (name, page, state, reason) in zip(
+            self._datasets, self.card.datasets
+        ):
+            text = STATE_TEXT.get(state, lambda: state)()
+            if reason:
+                text = f"{text}: {reason}"
+            self._set_item(label, name, page, text)
+        for label, note in zip(self._notes, self.card.notes):
+            label.setText(note)
+
+    def _set_item(self, label, name, link, text):
         plain = f"{name}: {text}" if text else name
-        label = QLabel()
         label.setWordWrap(True)
         label.setAccessibleName(plain)
         if link:
@@ -174,7 +206,6 @@ class ResultCard(QWidget):
         else:
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setText(plain)
-        return label
 
     def _link_row(self, form, caption, value, openable):
         edit = QLineEdit(value)

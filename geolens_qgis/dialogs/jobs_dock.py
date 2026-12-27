@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import shutil
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsTask
@@ -29,7 +29,7 @@ from qgis.PyQt.QtWidgets import (
 from ..client import GeoLensError
 from ..i18n import tr
 from ..publish import run as publish_run
-from .result_card import Card, ResultCard
+from .result_card import Card, ResultCard, update_status
 
 LOG_TAG = "GeoLens"
 # How often jobs still running on the server are asked about once their
@@ -68,8 +68,15 @@ class Run:
     def polling_stopped(self) -> bool:
         return self.poll_failures >= publish_run.MAX_POLL_FAILURES
 
+    def missing_skip(self, job):
+        if self.outcome and job.status == "not_found":
+            for dataset in self.outcome.datasets:
+                if dataset.job_id == job.job_id and dataset.action == "skip":
+                    return dataset
+        return None
+
     def job_status(self, job: publish_run.JobState) -> str:
-        if self.polling_stopped and not job.ended:
+        if self.missing_skip(job) or (self.polling_stopped and not job.ended):
             return tr("unknown")
         return status_text("held" if job.held else job.status)
 
@@ -234,6 +241,12 @@ class JobsDock(QDockWidget):
         for run in self.runs:
             status = status_text(run.status)
             if (
+                run.status == FINISHED
+                and run.outcome
+                and any(d.job_missing for d in run.outcome.datasets)
+            ):
+                status = tr("unknown")
+            elif (
                 run.status == FINISHED
                 and run.outcome
                 and any(
@@ -439,6 +452,9 @@ class JobsDock(QDockWidget):
                     job.progress = entry.get("progress")
                     job.step = str(entry.get("current_step") or "")
                     job.retention_paused = publish_run.paused_column(entry)
+                    dataset = run.missing_skip(job)
+                    if dataset:
+                        self._missing_skip(run, dataset, job)
             self._refresh()
             if not self._unwatched_open_jobs():
                 self.timer.stop()
@@ -455,11 +471,30 @@ class JobsDock(QDockWidget):
         task.taskTerminated.connect(lambda: self._keep.pop(id(task), None))
         QgsApplication.taskManager().addTask(task)
 
+    def _missing_skip(self, run, dataset, job):
+        dataset.missing_skip(job)
+        outcome = run.outcome
+        if outcome.map_waiting:
+            outcome.map_waiting = publish_run.unconfirmed_text()
+            outcome.messages = [
+                (
+                    replace(m, message=outcome.map_waiting)
+                    if m.code == publish_run.NOT_READY
+                    else m
+                )
+                for m in outcome.messages
+            ]
+        if run.card:
+            update_status(run.card, outcome)
+
     def messages_text(self, run: Run, job=None) -> str:
         if job is not None:
             lines = [f"{job.name}: {run.job_status(job)}"]
+            missing = run.missing_skip(job)
             reason = publish_run.job_reason(job)
-            if reason:
+            if missing:
+                lines.append(missing.reason)
+            elif reason:
                 lines += [reason, publish_run.failure_fix(job.status == "cancelled")]
             lines += job.review_reasons
             lines.append(_retention_note(job))
