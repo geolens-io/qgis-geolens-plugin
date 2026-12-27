@@ -77,8 +77,9 @@ class QgisTransport:
 
     def abort(self) -> None:
         """Cancel the request in flight. Safe to call from another thread."""
-        if self._feedback is not None:
-            self._feedback.cancel()
+        feedback = self._feedback
+        if feedback is not None:
+            feedback.cancel()
 
     def __call__(self, request: Request, timeout: float | None = None) -> _Response:
         url = request.full_url
@@ -111,7 +112,7 @@ class QgisTransport:
             network_request.setTransferTimeout(int(timeout * 1000))
         feedback = self._feedback = QgsFeedback()
         method = request.get_method()
-        device = None
+        failure = ""
         if hasattr(request.data, "fileno"):
             # A file body is posted from disk; QFile reads it in chunks.
             if method != "POST":
@@ -119,13 +120,17 @@ class QgisTransport:
             device = QFile(request.data.name)
             if not device.open(QIODevice.OpenModeFlag.ReadOnly):
                 raise GeoLensError(device.errorString())
-            payload = QByteArray()
+            try:
+                reply = self._send_write(network_request, device, feedback)
+            finally:
+                # Windows must release the handle before upload() unlinks the body.
+                device.close()
+        elif method == "PATCH":
+            reply = self._send_write(
+                network_request, QByteArray(request.data or b""), feedback
+            )
         else:
             payload = QByteArray(request.data or b"")
-        failure = ""
-        if method == "PATCH":
-            reply = self._send_patch(network_request, payload, feedback)
-        else:
             blocking = QgsBlockingNetworkRequest()
             if self.upload_progress is not None:
                 blocking.uploadProgress.connect(self.upload_progress)
@@ -137,10 +142,7 @@ class QgisTransport:
                     QgsBlockingNetworkRequest.RequestFlag.EmptyResponseIsValid,
                 )
             elif method == "POST":
-                body = device if device is not None else payload
-                error = blocking.post(network_request, body, True, feedback)
-                if device is not None:
-                    device.close()
+                error = blocking.post(network_request, payload, True, feedback)
             elif method == "PUT":
                 error = blocking.put(network_request, payload, feedback)
             elif method == "DELETE":
@@ -171,29 +173,47 @@ class QgisTransport:
             raise OSError(failure)
         return _Response(body)
 
-    def _send_patch(
-        self, request: QNetworkRequest, payload: QByteArray, feedback: QgsFeedback
+    def _send_write(
+        self,
+        request: QNetworkRequest,
+        payload: QByteArray | QFile,
+        feedback: QgsFeedback,
     ) -> QgsNetworkReplyContent:
-        """Send a PATCH, which QgsBlockingNetworkRequest has no method for.
+        """Send a file POST or PATCH through the thread's network manager.
 
-        A redirect is refused, not followed: the request carries the credential.
+        Refuse redirects so the credential and body stay on the chosen server.
         """
         request.setAttribute(
             QNetworkRequest.Attribute.RedirectPolicyAttribute,
             QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
         )
-        reply = QgsNetworkAccessManager.instance().sendCustomRequest(
-            request, b"PATCH", payload
-        )
-        loop = QEventLoop()
-        reply.finished.connect(loop.quit)
-        feedback.canceled.connect(reply.abort)
-        if not reply.isFinished():
-            # Clicks wait, so a second sync can't start inside this one.
-            loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-        content = QgsNetworkReplyContent(reply)
-        content.setContent(reply.readAll())
-        reply.deleteLater()
+        manager = QgsNetworkAccessManager.instance()
+        progress = None
+        if isinstance(payload, QFile):
+            reply = manager.post(request, payload)
+            # Queued upload progress can touch the file even after abort()
+            # emits finished. Keep the device alive until Qt deletes the reply.
+            payload.setParent(reply)
+            progress = self.upload_progress
+            if progress is not None:
+                reply.uploadProgress.connect(progress)
+        else:
+            reply = manager.sendCustomRequest(request, b"PATCH", payload)
+        try:
+            loop = QEventLoop()
+            reply.finished.connect(loop.quit)
+            feedback.canceled.connect(reply.abort)
+            if feedback.isCanceled():
+                reply.abort()
+            if not reply.isFinished():
+                # Clicks wait, so a second sync can't start inside this one.
+                loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            content = QgsNetworkReplyContent(reply)
+            content.setContent(reply.readAll())
+        finally:
+            reply.deleteLater()
+            if progress is not None:
+                reply.uploadProgress.disconnect(progress)
         status = content.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         if isinstance(status, int) and 300 <= status < 400:
             location = bytes(content.rawHeader(b"Location")).decode("latin-1")
