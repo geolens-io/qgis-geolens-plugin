@@ -791,6 +791,111 @@ def test_a_pending_job_from_an_earlier_apply_is_waited_on(pending):
     assert outcome.map_written
 
 
+def skip_at_apply(server, pending):
+    def answer(manifest):
+        response = server.answer(manifest)
+        if not manifest["dry_run"]:
+            result = response["results"][0]
+            result.update(action="skip", job_id="earlier", links={})
+            result.pop("job_pending")
+            result.update(pending)
+            response["results"] = [result]
+        return response
+
+    server.response = answer
+
+
+@pytest.mark.parametrize("pending", [{}, {"job_pending": True}])
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("status", ["failed", "cancelled", "complete", "not_found"])
+def test_skip_retry_after_project_reopen(
+    request, monkeypatch, tmp_path, pending, late, status
+):
+    from test_publish_choices import geojson_layer
+
+    open_dialog = request.getfixturevalue("make_dialog")
+    project = QgsProject.instance()
+    parks = project.addMapLayer(geojson_layer(tmp_path, "parks"))
+    published(parks, "parks-key")
+    layer_id = parks.id()
+    server = PublishServer()
+    server.document["server"]["version"] = "1.35.0"
+    skip_at_apply(server, pending)
+    server.job_status["earlier"] = status
+    dialog, _ = open_dialog(server, mode="layer", layers=[parks])
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    if late:
+        monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    publish(dialog)
+    dock = dialog.jobs
+    (run,) = dock.runs
+    key = "dataset:parks-key"
+    if late:
+        assert identity.unconfirmed(project, SERVER) == {key}
+        if status == "cancelled":
+            dock.select(run, "earlier")
+            dock.cancel_selected()
+        else:
+            dock.poll()
+        wait_for(lambda: run.jobs["earlier"].ended)
+    unknown = status == "not_found"
+    assert run.outcome.unconfirmed == ({key} if unknown else set())
+    assert ("Check GeoLens before publishing again" in dialog.status.text()) == unknown
+    dialog.done(0)
+    path = str(tmp_path / "parks.qgz")
+    assert project.write(path)
+    project.clear()
+    assert project.read(path)
+    assert identity.unconfirmed(project, SERVER) == ({key} if unknown else set())
+    again, _ = open_dialog(server, mode="layer", layers=[project.mapLayer(layer_id)])
+    again.sharing_combo.setCurrentIndex(1)
+    run_analyze(again)
+    assert server.manifests[-1]["datasets"][0]["key"] == "parks-key"
+    assert again.publish_allowed() == (not unknown)
+
+
+@pytest.mark.parametrize("reserved", ["prior", "newer", "other project"])
+def test_late_skip_does_not_release_another_reservation(request, monkeypatch, reserved):
+    open_dialog = request.getfixturevalue("make_dialog")
+    project = QgsProject.instance()
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server = PublishServer()
+    server.document["publish_create_only"] = True
+    skip_at_apply(server, {})
+    server.job_status["earlier"] = "failed"
+    keys = {"dataset:parks-key", "dataset:other"}
+    if reserved == "prior":
+        identity.remember_unconfirmed(project, SERVER, keys)
+    else:
+        identity.remember_unconfirmed(project, SERVER, {"dataset:other"})
+    dialog, _ = open_dialog(server, mode="layer", layers=[parks])
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    publish(dialog)
+    dock = dialog.jobs
+    dock.timer.stop()
+    (run,) = dock.runs
+    assert identity.unconfirmed(project, SERVER) == keys
+    dialog.done(0)
+    if reserved == "other project":
+        project.clear()
+        identity.remember_unconfirmed(project, SERVER, keys)
+    elif reserved == "newer":
+        newer, _ = open_dialog(server, mode="layer", layers=[parks])
+        newer.sharing_combo.setCurrentIndex(1)
+        run_analyze(newer)
+        server.apply_status = 504
+        publish(newer)
+        assert newer.jobs.runs[0].outcome.unconfirmed == {"dataset:parks-key"}
+    dock.poll()
+    wait_for(lambda: run.jobs["earlier"].ended)
+    assert not run.outcome.unconfirmed
+    assert identity.unconfirmed(project, SERVER) == keys
+
+
 @pytest.mark.parametrize(
     "pending, other_unknown, identifier",
     [
@@ -810,17 +915,7 @@ def test_a_late_skip_confirms_only_its_own_dataset(
     server = PublishServer(runs=0)
     server.extra["earlier"] = {"dataset_id": identifier}
 
-    def answer(manifest):
-        response = server.answer(manifest)
-        if not manifest["dry_run"]:
-            result = response["results"][0]
-            result.update(action="skip", job_id="earlier")
-            result.pop("job_pending")
-            result.update(pending)
-            response["results"] = [result]
-        return response
-
-    server.response = answer
+    skip_at_apply(server, pending)
     dialog, _ = open_dialog(server, mode="layer", layers=layers)
     dialog.sharing_combo.setCurrentIndex(1)
     run_analyze(dialog)
@@ -842,6 +937,7 @@ def test_a_late_skip_confirms_only_its_own_dataset(
     else:
         assert not dataset.dataset_id
     assert outcome.unconfirmed == targets
+    assert identity.unconfirmed(QgsProject.instance(), SERVER) == targets
     assert outcome.finished == (not targets)
     assert dialog.status.text().startswith("Published to") == (not targets)
     assert ("Check GeoLens before publishing again" in dialog.status.text()) == bool(

@@ -15,6 +15,7 @@ import traceback
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
+from weakref import WeakValueDictionary
 
 from qgis.core import Qgis, QgsMessageLog, QgsTask
 from qgis.PyQt.QtCore import pyqtSignal
@@ -213,19 +214,22 @@ class Outcome:
     # The keys of the layers a map sent again held, once GeoLens wrote it.
     resent_layers: list[str] | None = None
 
-    def settle_job(self, dataset: DatasetOutcome, job: JobState, client) -> None:
+    def settle_job(self, dataset: DatasetOutcome, job: JobState, client) -> str | None:
+        """Return the provisional create reservation a late reply resolves."""
         dataset.settle(job, client)
         if dataset.action == "skip":
             target = f"dataset:{dataset.key}"
-            if dataset.job_missing or (
-                not dataset.dataset_id and dataset.state != FAILED
+            if (dataset.dataset_id and dataset.state in (PUBLISHED, HELD)) or (
+                dataset.state == FAILED and job.status in ("failed", "cancelled")
             ):
+                if target in self.unconfirmed:
+                    self.unconfirmed.remove(target)
+                    return target
+            elif dataset.job_missing or not dataset.dataset_id:
                 # Jobs may lose sight of an earlier apply's job after the task ends.
                 self.unconfirmed.add(target)
                 if self.map and only_waiting_on_jobs(self.map):
                     self.map_waiting = unconfirmed_text()
-            elif dataset.dataset_id and dataset.state in (PUBLISHED, HELD):
-                self.unconfirmed.discard(target)
         elif dataset.action == "update" and dataset.state in (FAILED, HELD):
             # A queued replacement's restore advice assumes it overwrote the data.
             self.messages = [
@@ -237,6 +241,7 @@ class Outcome:
                 )
                 for row in self.messages
             ]
+        return None
 
     def map_advice(self, fallback: str) -> str:
         if self.unconfirmed:
@@ -308,6 +313,10 @@ def update_job(jobs, outcome, entry, error) -> DatasetOutcome | None:
     return dataset if job.ended else None
 
 
+# Separate dialogs may publish the same key while Jobs still follows an older run.
+_latest_publish = WeakValueDictionary()
+
+
 @dataclass
 class Record:
     """What a publish writes to the project once it ends.
@@ -347,11 +356,28 @@ class Record:
     moved: bool = field(default=False, init=False)
     started: set[str] = field(default_factory=set, init=False)
 
+    def _reservation_key(self, target):
+        return id(self.project), identity.server_hash(self.server_url), target
+
     def begin_creates(self, targets: set[str]) -> None:
         """Keep an interrupted publish safe if the project is saved mid-task."""
         pending = identity.unconfirmed(self.project, self.server_url)
         self.started = targets - pending
+        for target in targets | compare.targets(self.manifest).keys():
+            _latest_publish[self._reservation_key(target)] = self
         identity.remember_unconfirmed(self.project, self.server_url, pending | targets)
+
+    def release_create(self, target: str) -> None:
+        """Release only this run's reservation, without replaying its project edits."""
+        if self.moved or target not in self.started:
+            return
+        if _latest_publish.get(self._reservation_key(target)) is not self:
+            return
+        pending = identity.unconfirmed(self.project, self.server_url)
+        if target in pending:
+            identity.remember_unconfirmed(
+                self.project, self.server_url, pending - {target}
+            )
 
     def __post_init__(self):
         self.project.cleared.connect(self._cleared)
@@ -369,10 +395,6 @@ class Record:
         return {}
 
     def write(self, outcome: "Outcome") -> None:
-        try:
-            self.project.cleared.disconnect(self._cleared)
-        except (TypeError, RuntimeError):
-            pass
         if not self.moved:
             resolved = self.started - outcome.unconfirmed
             resolved.update(
