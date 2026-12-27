@@ -472,10 +472,7 @@ def existing_copies(client, response, keys):
     targets = {}
     for collection, kind in (("results", "dataset"), ("maps", "map")):
         for result in response.get(collection) or ():
-            if not isinstance(result, dict) or result.get("action") not in (
-                "update",
-                "skip",
-            ):
+            if not compare.existing_result(result):
                 continue
             item = keys.get((kind, result.get(f"{kind}_key")))
             if item is None:
@@ -503,7 +500,7 @@ def copy_audience(entry, current):
     )
 
 
-def apply_check(client, originals, owners, first_datasets, shown, agreed, skipped):
+def apply_check(client, originals, owners, first_datasets, shown, agreed, guarded):
     """Check the outgoing entries against the dry run and copy consent.
 
     `owners` maps dataset keys to layer ids. A map-only retry still checks
@@ -523,7 +520,7 @@ def apply_check(client, originals, owners, first_datasets, shown, agreed, skippe
 
     def check(canceled, manifest):
         datasets = manifest.get("datasets") or ()
-        if compare.changed_skips(skipped, datasets):
+        if compare.changed_inputs(guarded, datasets):
             raise GeoLensError(changed)
         entries = {owners[d["key"]]: d for d in datasets or first_datasets}
         if manifest.get("maps"):
@@ -2816,7 +2813,7 @@ class PublishDialog(QDialog):
                 analyzed_rows,
             )
             confirm = None
-            if originals or targets or publish["skipped"]:
+            if originals or targets or publish["guarded"]:
                 confirm = apply_check(
                     self.connection.client,
                     [*originals, *targets.values()],
@@ -2824,7 +2821,7 @@ class PublishDialog(QDialog):
                     datasets,
                     shown,
                     agreed,
-                    publish["skipped"],
+                    publish["guarded"],
                 )
             self._send_publish(
                 saved,
@@ -2972,8 +2969,8 @@ class PublishDialog(QDialog):
                 )
                 self._put_up_as_new(saved)
                 self._show_as_new()
-        skipped = compare.skipped_datasets(self.last_manifest, self._dry_run)
-        self._start({"agreed": {}, "shown": None, "skipped": skipped})
+        guarded = compare.guarded_datasets(self.last_manifest, self._dry_run)
+        self._start({"agreed": {}, "shown": None, "guarded": guarded})
 
     def _forget_as_new(self):
         """Take back the overwrite warning's Publish as new when the publish is
@@ -3122,11 +3119,11 @@ class PublishDialog(QDialog):
         user agreed to about copies."""
         shown = self.sharing()
         changed = (
-            compare.changed_skips(publish["skipped"], datasets) if publish else set()
+            compare.changed_inputs(publish["guarded"], datasets) if publish else set()
         )
         if changed:
             # Analyze must check the same sharing fields that invalidated
-            # the skip. Publish still reads the targets and asks for consent.
+            # the skip or hold. Publish still reads the targets and asks for consent.
             self._check_wider = {
                 key for key in changed if self._key_owners[key] in publish["agreed"]
             }

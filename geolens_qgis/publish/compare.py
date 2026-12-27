@@ -102,26 +102,26 @@ def creations(manifest, response) -> dict[str, dict]:
     return entries
 
 
-def skipped_datasets(manifest, response) -> dict[str, dict]:
-    """The dataset entries GeoLens would leave unchanged in the dry run."""
-    skipped = {
+def guarded_datasets(manifest, response) -> dict[str, dict]:
+    """Inputs that must match for GeoLens to skip or hold a replacement."""
+    guarded = {
         r.get("dataset_key")
         for r in (response or {}).get("results") or ()
-        if isinstance(r, dict) and r.get("action") == "skip"
+        if isinstance(r, dict) and r.get("action") in ("skip", "blocked")
     }
     return {
         entry["key"]: _dataset_inputs(entry)
         for entry in (manifest or {}).get("datasets") or ()
-        if entry["key"] in skipped
+        if entry["key"] in guarded
     }
 
 
-def changed_skips(skipped, datasets) -> set[str]:
-    """Skips that could now replace data. Publish as new uses different keys."""
+def changed_inputs(guarded, datasets) -> set[str]:
+    """Entries that could now replace data. Publish as new uses different keys."""
     return {
         d["key"]
         for d in datasets
-        if d["key"] in skipped and _dataset_inputs(d) != skipped[d["key"]]
+        if d["key"] in guarded and _dataset_inputs(d) != guarded[d["key"]]
     }
 
 

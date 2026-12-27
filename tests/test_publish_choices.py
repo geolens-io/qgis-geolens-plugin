@@ -3028,6 +3028,32 @@ def stopped_layer_copy(make_dialog, monkeypatch, level):
     return dialog, server, parks, key
 
 
+def match_preview(server, action):
+    """Skip or hold the analyzed entry. Changed inputs queue an update."""
+    preview = None
+
+    def answer(manifest):
+        nonlocal preview
+        response = server.answer(manifest)
+        (entry,) = manifest["datasets"]
+        inputs = without_upload(entry), entry.get("publication")
+        if preview is None:
+            assert manifest["dry_run"]
+            preview = inputs
+        if inputs == preview:
+            (result,) = response["results"]
+            result["action"] = action
+            if action == "blocked":
+                result.update(
+                    job_id="held-job",
+                    run_id="held-run",
+                    review_reasons=["destructive_schema_change"],
+                )
+        return response
+
+    server.response = answer
+
+
 @pytest.mark.parametrize("action", ["create", "update", "skip", "blocked"])
 def test_quota_counts_only_creates_under_reserved_keys(
     make_dialog, monkeypatch, action
@@ -3037,20 +3063,7 @@ def test_quota_counts_only_creates_under_reserved_keys(
     if action == "create":
         del server.live[key]
     elif action in ("skip", "blocked"):
-
-        def answer(manifest):
-            response = server.answer(manifest)
-            (result,) = response["results"]
-            result["action"] = action
-            if action == "blocked":
-                result.update(
-                    job_id="held-job",
-                    run_id="held-run",
-                    review_reasons=["destructive_schema_change"],
-                )
-            return response
-
-        server.response = answer
+        match_preview(server, action)
     run_analyze(dialog)
     assert server.manifests[-1]["dry_run"]
     assert ("A012" in codes(dialog)) == (action == "create")
@@ -3069,6 +3082,50 @@ def test_quota_counts_only_creates_under_reserved_keys(
             (held,) = dialog.jobs.runs[0].outcome.datasets
             assert held.state == publish_run.HELD
             assert held.dataset_id == server.live[key]
+
+
+@pytest.mark.parametrize("change", ["sharing", "source"])
+def test_changed_held_copy_needs_a_new_overwrite_check(
+    make_dialog, monkeypatch, change
+):
+    dialog, server, parks, key = stopped_layer_copy(
+        make_dialog, monkeypatch, "internal"
+    )
+    server.document["me"]["remaining_dataset_quota"] = 0
+    assert server.details[server.live[key]]["visibility"] == "private"
+    match_preview(server, "blocked")
+    run_analyze(dialog)
+    assert "A051" in codes(dialog)
+    wider, asked = [], []
+    dialog.wider_prompt = lambda copies: wider.append(copies) or publish_module.WIDEN
+    dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
+    if change == "sharing":
+        choose_level(dialog, "internal")
+    else:
+        fid = next(parks.getFeatures()).id()
+        assert parks.dataProvider().changeAttributeValues({fid: {0: "renamed"}})
+    publish(dialog)
+    assert len(applies(server)) == 1
+    assert not dialog.publish_allowed()
+    assert "Run Analyze again." in dialog.messages[0].message
+    assert len(wider) == (1 if change == "sharing" else 0)
+
+    run_analyze(dialog)
+    assert "A051" not in codes(dialog)
+    asked.clear()
+    publish(dialog)
+    (warning,) = asked
+    assert warning.datasets == ["parks"]
+    (sent,) = applies(server)[1]["datasets"]
+    assert sent["key"] == key
+    if change == "sharing":
+        assert len(wider) == 2
+        assert sent["visibility"] == "internal"
+    else:
+        assert (
+            sent["sources"][0]["checksum"]
+            != applies(server)[0]["datasets"][0]["sources"][0]["checksum"]
+        )
 
 
 @pytest.mark.parametrize(
@@ -4035,17 +4092,13 @@ def test_changing_a_skipped_web_layer_needs_a_new_overwrite_check(
         assert sent["publication"]["intent"] == "draft"
 
 
-def test_a_sharing_refresh_cannot_turn_a_skip_into_an_update(make_dialog):
+@pytest.mark.parametrize("action", ["skip", "blocked"])
+def test_a_sharing_refresh_cannot_turn_a_skip_or_hold_into_an_update(
+    make_dialog, action
+):
     dialog, server, _ = catalog_dialog(make_dialog, ("parks",), mode="layer")
     dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
-
-    def answer(manifest):
-        response = server.answer(manifest)
-        if manifest["dry_run"]:
-            response["results"][0]["action"] = "skip"
-        return response
-
-    server.response = answer
+    match_preview(server, action)
     run_analyze(dialog)
     assert "visibility" not in server.manifests[-1]["datasets"][0]
 
