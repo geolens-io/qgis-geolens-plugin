@@ -3705,7 +3705,7 @@ class PublishDialog(QDialog):
             new.difference_update(
                 r.get("dataset_key")
                 for r in response.get("results") or ()
-                if isinstance(r, dict) and r.get("action") in ("update", "skip")
+                if compare.existing_result(r)
             )
         rows = []
         if len(new) > quota:

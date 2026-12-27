@@ -82,16 +82,21 @@ def targets(manifest) -> dict[str, dict]:
     }
 
 
+def existing_result(result) -> bool:
+    """Whether the dry run found an existing item under this key."""
+    return isinstance(result, dict) and result.get("action") in (
+        "update",
+        "skip",
+        "blocked",
+    )
+
+
 def creations(manifest, response) -> dict[str, dict]:
     """Entries Analyze expects to create, including fresh keys chosen afterward."""
     entries = targets(manifest)
     for kind, collection in (("dataset", "results"), ("map", "maps")):
         for result in (response or {}).get(collection) or ():
-            if isinstance(result, dict) and result.get("action") in (
-                "update",
-                "skip",
-                "blocked",
-            ):
+            if existing_result(result):
                 key = result.get(f"{kind}_key")
                 entries.pop(f"{kind}:{key}", None)
     return entries

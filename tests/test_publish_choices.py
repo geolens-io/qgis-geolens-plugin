@@ -3028,7 +3028,7 @@ def stopped_layer_copy(make_dialog, monkeypatch, level):
     return dialog, server, parks, key
 
 
-@pytest.mark.parametrize("action", ["create", "update", "skip"])
+@pytest.mark.parametrize("action", ["create", "update", "skip", "blocked"])
 def test_quota_counts_only_creates_under_reserved_keys(
     make_dialog, monkeypatch, action
 ):
@@ -3036,12 +3036,19 @@ def test_quota_counts_only_creates_under_reserved_keys(
     server.document["me"]["remaining_dataset_quota"] = 0
     if action == "create":
         del server.live[key]
-    elif action == "skip":
+    elif action in ("skip", "blocked"):
 
         def answer(manifest):
-            result = server.answer(manifest)
-            result["results"][0]["action"] = "skip"
-            return result
+            response = server.answer(manifest)
+            (result,) = response["results"]
+            result["action"] = action
+            if action == "blocked":
+                result.update(
+                    job_id="held-job",
+                    run_id="held-run",
+                    review_reasons=["destructive_schema_change"],
+                )
+            return response
 
         server.response = answer
     run_analyze(dialog)
@@ -3052,10 +3059,16 @@ def test_quota_counts_only_creates_under_reserved_keys(
         dialog.overwrite_prompt = lambda info: publish_module.AS_NEW
         publish(dialog)
         assert "A012" in codes(dialog) and len(applies(server)) == 1
-    elif action == "skip":
+    elif action in ("skip", "blocked"):
         dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+        if action == "blocked":
+            assert "A051" in codes(dialog)
         publish(dialog)
         assert applies(server)[1]["datasets"][0]["key"] == key
+        if action == "blocked":
+            (held,) = dialog.jobs.runs[0].outcome.datasets
+            assert held.state == publish_run.HELD
+            assert held.dataset_id == server.live[key]
 
 
 @pytest.mark.parametrize(
