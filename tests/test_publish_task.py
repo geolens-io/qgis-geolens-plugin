@@ -272,6 +272,8 @@ def test_publish_uploads_applies_waits_and_sends_the_map_again(make_dialog):
     map_entry = identity.map_entry(QgsProject.instance(), SERVER)
     assert map_entry["map_id"] == MAP_ID
     assert map_entry["link"] == VIEWER
+    assert dialog.jobs.tree.topLevelItem(0).text(0) == "Map (work)"
+    assert dialog.result_card.card.title == "Map"
     assert dialog.result_card.link_edit.text() == VIEWER
     assert dialog.result_card.audience_label.text() == (
         "Everyone in your organization can open it."
@@ -365,6 +367,8 @@ def test_an_unchanged_web_layer_keeps_the_note_without_asking_to_overwrite(make_
     assert not asked
     (sent,) = applies(server)
     assert sent["datasets"][0]["key"] == "parks-key"
+    assert dialog.jobs.tree.topLevelItem(0).text(0) == "parks (work)"
+    assert dialog.result_card.card.title == "parks"
     assert server.cancelled == server.uploads
 
 

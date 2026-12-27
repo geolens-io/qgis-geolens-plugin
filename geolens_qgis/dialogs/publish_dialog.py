@@ -3301,8 +3301,10 @@ class PublishDialog(QDialog):
         )
         folder, self._export_folder = self._export_folder, None
         names = dict(result_draft.names)
-        title = self._analyzed_name or (
-            next(iter(names.values()), "") if names else tr("Map")
+        title = (
+            record.map_name
+            or self._analyzed_name
+            or next(iter(names.values()), tr("Map"))
         )
 
         drawn = []
@@ -3430,11 +3432,15 @@ class PublishDialog(QDialog):
         self._publish_run = None
         outcome = run.outcome
         if outcome.took_something and not run.record.moved:
-            # Pending copies and failed layers still have their old details.
             filled, collection = self._remembered_fields(self._submitted_server)
             if self.mode == "map" and not outcome.map_written:
-                # Keep the last remote values as the baseline for the map itself.
-                del filled["name"], filled["description"]
+                # A pending copy remembers its submitted fields for retry.
+                # An unwritten update still uses the linked map's remote values.
+                linked_key = identity.map_entry(self.project, run.server_url).get(
+                    "manifest_key"
+                )
+                if not run.record.map_key or run.record.map_key == linked_key:
+                    del filled["name"], filled["description"]
             if server == self._shown_server:
                 self._filled.update(filled)
                 self._sent_collection = collection

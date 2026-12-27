@@ -2388,6 +2388,18 @@ def test_the_question_names_the_map_as_geolens_does(make_dialog):
     assert not applies(server)
 
 
+def edit_name_during_export(dialog, monkeypatch, name):
+    export_task = publish_module.ExportTask
+
+    def edit_during_export(*args):
+        task = export_task(*args)
+        monkeypatch.setattr(publish_module, "ExportTask", export_task)
+        dialog.name_edit.setText(name)
+        return task
+
+    monkeypatch.setattr(publish_module, "ExportTask", edit_during_export)
+
+
 @pytest.mark.parametrize(
     "typed, expected, catalog",
     [("   ", "Map", "QGIS project"), ("x" * 510, "x" * 255, "x" * 500)],
@@ -2401,14 +2413,7 @@ def test_a_name_edited_during_export_is_saved_for_next_time(
     dialog.overwrite_prompt = lambda info: asked.append(info) or publish_module.CONTINUE
     run_analyze(dialog)
     dialog.name_edit.setText(typed)
-    export_task = publish_module.ExportTask
-
-    def edit_during_export(*args):
-        task = export_task(*args)
-        dialog.name_edit.setText("Next draft")
-        return task
-
-    monkeypatch.setattr(publish_module, "ExportTask", edit_during_export)
+    edit_name_during_export(dialog, monkeypatch, "Next draft")
     publish(dialog)
     first, retry = applies(server)
     assert "datasets" not in retry
@@ -2419,6 +2424,8 @@ def test_a_name_edited_during_export_is_saved_for_next_time(
         assert entry["layers"][0]["dataset_key"] == "parks-key"
         assert sent["catalog"]["title"] == catalog
     assert asked[0].new_name == expected
+    assert dialog.jobs.tree.topLevelItem(0).text(0) == f"{expected} (work)"
+    assert dialog.result_card.card.title == expected
     project = QgsProject.instance()
     assert identity.map_entry(project, SERVER)["name"] == expected
     assert identity.remembered_details(project, SERVER)["name"] == typed
@@ -2823,8 +2830,13 @@ def test_a_partial_copy_retries_explicitly_cleared_fields(make_dialog, switch):
     assert retried == [(None, None, None)] * 2
 
 
-@pytest.mark.parametrize("case", ["during", "after", "stay", "untouched", "revert"])
-def test_a_cancelled_update_keeps_the_unwritten_map_draft(make_dialog, case):
+@pytest.mark.parametrize(
+    "case",
+    ["during", "after", "stay", "untouched", "revert", "copy export", "copy cancelled"],
+)
+def test_a_cancelled_update_keeps_the_unwritten_map_draft(
+    make_dialog, monkeypatch, case
+):
     save_connection(SavedConnection("staging", STAGING, ""))
     dialog, server, _ = catalog_dialog(make_dialog, ("parks",))
     project = QgsProject.instance()
@@ -2843,8 +2855,12 @@ def test_a_cancelled_update_keeps_the_unwritten_map_draft(make_dialog, case):
     )
     if case != "untouched":
         fill(dialog, **expected)
-    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    copy = case in ("copy export", "copy cancelled")
+    choice = publish_module.AS_NEW if copy else publish_module.CONTINUE
+    dialog.overwrite_prompt = lambda info: choice
     run_analyze(dialog)
+    if case == "copy export":
+        edit_name_during_export(dialog, monkeypatch, "Town online")
     server.stuck.add("job-2")
     dialog.publish()
     combo = dialog.connection_combo
@@ -2858,6 +2874,10 @@ def test_a_cancelled_update_keeps_the_unwritten_map_draft(make_dialog, case):
         server.stuck.clear()
     outcome = dialog.jobs.runs[0].outcome
     assert outcome.cancelled and outcome.took_something and not outcome.map_written
+    if case == "copy cancelled":
+        dialog.name_edit.setText("Town online")
+    if copy:
+        expected["name"] = "Town online"
     if case == "untouched":
         expected = {"name": "Renamed online", "description": "Edited online"}
         server.prior.update(expected)
@@ -2870,7 +2890,12 @@ def test_a_cancelled_update_keeps_the_unwritten_map_draft(make_dialog, case):
     (entry,) = server.manifests[-1]["maps"]
     assert {key: entry.get(key, "") for key in expected} == expected
     remembered = identity.remembered_details(project, SERVER)
-    assert {key: remembered[key] for key in previous} == previous
+    if copy:
+        assert identity.map_entry(project, SERVER)["map_id"] == MAP_ID
+        assert entry["key"] == applies(server)[0]["maps"][0]["key"] != "map-key"
+        assert remembered["name"] == "Proposed plan"
+    else:
+        assert {key: remembered[key] for key in previous} == previous
 
 
 def test_a_collection_renamed_in_geolens_is_still_the_one_sent(make_dialog):
