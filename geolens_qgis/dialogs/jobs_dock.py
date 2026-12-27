@@ -71,7 +71,7 @@ class Run:
     def missing_skip(self, job):
         if self.outcome and job.status == "not_found":
             for dataset in self.outcome.datasets:
-                if dataset.job_id == job.job_id and dataset.action == "skip":
+                if dataset.job_id == job.job_id and dataset.job_missing:
                     return dataset
         return None
 
@@ -207,8 +207,7 @@ class JobsDock(QDockWidget):
             else:
                 run.status = FINISHED
             run.progress = 100.0
-            for job in task.publish.snapshot():
-                run.jobs[job.job_id] = job
+            run.jobs = {job.job_id: job for job in task.publish.snapshot()}
             try:
                 on_finished(run)
             except Exception as error:  # broad: a slot must not raise into Qt
@@ -229,9 +228,9 @@ class JobsDock(QDockWidget):
         self._refresh()
 
     def _jobs_changed(self, run, snapshot):
-        for job in snapshot:
-            run.jobs[job.job_id] = job
-        self._refresh()
+        if run.task is not None:
+            run.jobs = {job.job_id: job for job in snapshot}
+            self._refresh()
 
     # Tree
 
@@ -447,14 +446,7 @@ class JobsDock(QDockWidget):
             for run, job in open_jobs:
                 answer = (found.get(id(run.client)) or {}).get(job.job_id)
                 if answer:
-                    entry, job.error = answer
-                    job.status = str(entry.get("status") or job.status)
-                    job.progress = entry.get("progress")
-                    job.step = str(entry.get("current_step") or "")
-                    job.retention_paused = publish_run.paused_column(entry)
-                    dataset = run.missing_skip(job)
-                    if dataset:
-                        self._missing_skip(run, dataset, job)
+                    self._update_job(run, job, *answer)
             self._refresh()
             if not self._unwatched_open_jobs():
                 self.timer.stop()
@@ -471,11 +463,17 @@ class JobsDock(QDockWidget):
         task.taskTerminated.connect(lambda: self._keep.pop(id(task), None))
         QgsApplication.taskManager().addTask(task)
 
-    def _missing_skip(self, run, dataset, job):
-        dataset.missing_skip(job)
+    def _update_job(self, run, job, entry, error):
         outcome = run.outcome
+        dataset = publish_run.update_job(run.jobs, outcome, entry, error)
+        if dataset is None:
+            return
+        dataset.settle(job, run.client)
         if outcome.map_waiting:
-            outcome.map_waiting = publish_run.unconfirmed_text()
+            advice = outcome.map_waiting
+            if all(j.ended for j in run.jobs.values()):
+                advice = tr("Run Analyze and publish again.")
+            outcome.map_waiting = outcome.map_advice(advice)
             outcome.messages = [
                 (
                     replace(m, message=outcome.map_waiting)
@@ -495,8 +493,9 @@ class JobsDock(QDockWidget):
             if missing:
                 lines.append(missing.reason)
             elif reason:
-                lines += [reason, publish_run.failure_fix(job.status == "cancelled")]
-            lines += job.review_reasons
+                lines.append(reason)
+                if not job.held:
+                    lines.append(publish_run.failure_fix(job.status == "cancelled"))
             lines.append(_retention_note(job))
             return "\n".join(line for line in lines if line)
         lines = []
@@ -508,8 +507,8 @@ class JobsDock(QDockWidget):
                 where = f" [{message.layer}]" if message.layer else ""
                 lines.append(f"{message.code}{where}: {message.message}")
             for dataset in outcome.datasets:
-                if dataset.reason:
-                    lines.append(f"{dataset.name}: {dataset.reason}")
+                if reason := dataset.explanation:
+                    lines.append(f"{dataset.name}: {reason}")
                 if dataset.job_failed:
                     lines.append(publish_run.failure_fix(dataset.cancelled))
         lines += [_retention_note(job) for job in run.jobs.values()]

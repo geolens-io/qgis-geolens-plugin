@@ -1015,6 +1015,7 @@ class PublishDialog(QDialog):
         self._dry_names: dict[str, str] = {}
         self._publish_task: publish_run.PublishTask | None = None
         self._publish_run: Run | None = None
+        self._displayed_run: Run | None = None
         self._thumbnail_job = None
         self.result_card: ResultCard | None = None
         self.result_tab: QWidget | None = None
@@ -1029,6 +1030,7 @@ class PublishDialog(QDialog):
         self._build_ui()
         self._fill_connections()
         self.project.layersWillBeRemoved.connect(self._layers_removed)
+        self.project.cleared.connect(self._stop_following)
         self.project.layerTreeRoot().visibilityChanged.connect(self._show_layer_names)
         self.jobs.run_finished.connect(self._run_finished)
 
@@ -1547,6 +1549,7 @@ class PublishDialog(QDialog):
         return self.connection_combo.currentData()
 
     def _connection_chosen(self, *_):
+        self._stop_following()
         self._generation += 1
         self.connection = None
         self.document = {}
@@ -2016,6 +2019,7 @@ class PublishDialog(QDialog):
         (a dict its steps keep their answers in) the publish itself."""
         if self.busy:
             return
+        self._stop_following()
         self._show_layer_names()
         if publish is None:
             # An Analyze that is cancelled takes nothing back.
@@ -3411,34 +3415,61 @@ class PublishDialog(QDialog):
                 )
             )
             return
-        rows = list(outcome.messages)
-        if outcome.error is not None:
-            rows.append(analyze.error_message(outcome.error))
-        for dataset in outcome.datasets:
-            if dataset.state == publish_run.FAILED and dataset.reason:
-                if not any(r.key == dataset.key for r in rows):
-                    rows.append(
-                        analyze.Message(
-                            "A099",
-                            analyze.WARNING if dataset.cancelled else analyze.ERROR,
-                            dataset.reason,
-                            layer=dataset.name,
-                            fix=(
-                                publish_run.failure_fix(dataset.cancelled)
-                                if dataset.job_failed
-                                else ""
-                            ),
-                            key=dataset.key,
-                        )
-                    )
         self._set_busy(False)
-        self._show_messages(rows)
+        self._show_outcome(run)
         # What Analyze found no longer describes the server.
         self.analyzed = False
         self._dry_run = None
         self._show_as_new()
         if run.card is not None and outcome.applied:
             self._show_result(run.card)
+            if not run.record.moved and any(not job.ended for job in run.jobs.values()):
+                self._displayed_run = run
+                run.card.updates.changed.connect(self._refresh_outcome)
+        self._update_publish()
+
+    @pyqtSlot()
+    def _stop_following(self):
+        if self._displayed_run is not None:
+            self._displayed_run.card.updates.changed.disconnect(self._refresh_outcome)
+            self._displayed_run = None
+
+    @pyqtSlot()
+    def _refresh_outcome(self):
+        if self._displayed_run is not None:
+            self._show_outcome(self._displayed_run, refresh=True)
+
+    @staticmethod
+    def _outcome_messages(outcome):
+        rows = list(outcome.messages)
+        if outcome.error is not None:
+            rows.append(analyze.error_message(outcome.error))
+        for dataset in outcome.datasets:
+            held = dataset.state == publish_run.HELD
+            if not (held or dataset.job_missing or dataset.state == publish_run.FAILED):
+                continue
+            if not dataset.explanation or any(r.key == dataset.key for r in rows):
+                continue
+            rows.append(
+                analyze.Message(
+                    "A051" if held else "A099",
+                    analyze.WARNING if held or dataset.cancelled else analyze.ERROR,
+                    dataset.explanation,
+                    layer=dataset.name,
+                    fix=(
+                        publish_run.failure_fix(dataset.cancelled)
+                        if dataset.job_failed
+                        else ""
+                    ),
+                    key=dataset.key,
+                )
+            )
+        return rows
+
+    def _show_outcome(self, run, *, refresh=False):
+        outcome = run.outcome
+        rows = self._outcome_messages(outcome)
+        self._show_messages(rows, refresh=refresh)
         unanswered = outcome.apply_sent and not publish_run.apply_refused(outcome.error)
         pending = any(d.state == publish_run.PENDING for d in outcome.datasets)
         problems = (
@@ -3446,12 +3477,18 @@ class PublishDialog(QDialog):
             or any(d.state == publish_run.FAILED for d in outcome.datasets)
             or (outcome.map is not None and not outcome.map_written)
         )
-        if outcome.unconfirmed or (not outcome.applied and unanswered):
+        if (
+            outcome.unconfirmed
+            or any(d.job_missing for d in outcome.datasets)
+            or (not outcome.applied and unanswered)
+        ):
             text = publish_run.unconfirmed_text()
         elif outcome.cancelled and not outcome.applied:
             text = tr("The publish was cancelled. Nothing was published.")
         elif not outcome.applied:
             text = tr("Nothing was published. See Messages.")
+        elif any(d.state == publish_run.HELD for d in outcome.datasets):
+            text = f"{outcome.map_waiting} {publish_run.review_text()}".strip()
         elif outcome.map_waiting:
             text = outcome.map_waiting
         elif pending:
@@ -3473,7 +3510,6 @@ class PublishDialog(QDialog):
                     "Save the project, so the next publish updates these items."
                 )
         self.status.setText(text)
-        self._update_publish()
 
     def _show_result(self, card):
         if self.result_tab is not None:
@@ -3799,10 +3835,10 @@ class PublishDialog(QDialog):
         super().resizeEvent(event)
         self._cap_item_column()
 
-    def _show_messages(self, rows):
+    def _show_messages(self, rows, *, refresh=False):
         rows = sorted(rows, key=lambda row: SEVERITY_ORDER.get(row.severity, 3))
         self.messages = rows
-        self.analyzed = self._layer_edits == self._analyze_edits
+        self.analyzed = not refresh and self._layer_edits == self._analyze_edits
         table = self.messages_table
         table.setRowCount(0)
         style = self.style()
@@ -3849,7 +3885,8 @@ class PublishDialog(QDialog):
         self.no_messages.setVisible(not rows)
         if self.tabs.indexOf(self.messages_tab) < 0:
             self.tabs.addTab(self.messages_tab, tr("Messages"))
-        self.tabs.setCurrentWidget(self.messages_tab)
+        if not refresh:
+            self.tabs.setCurrentWidget(self.messages_tab)
         if rows:
             table.setCurrentCell(0, 0)
         counts = [sum(1 for r in rows if r.severity == s) for s in SEVERITY_ORDER]
@@ -4013,6 +4050,7 @@ class PublishDialog(QDialog):
                 self.layers_table.removeRow(row)
 
     def done(self, result):
+        self._stop_following()
         try:
             self.project.layersWillBeRemoved.disconnect(self._layers_removed)
         except TypeError:

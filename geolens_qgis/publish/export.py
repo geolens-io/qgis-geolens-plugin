@@ -13,7 +13,6 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
-from urllib.parse import urlparse
 from xml.parsers import expat
 
 from qgis.PyQt.QtCore import QMetaType
@@ -25,6 +24,7 @@ from qgis.core import (
     QgsVectorLayerFeatureSource,
 )
 
+from ..client import same_server
 from .style.units import enum_name
 
 VECTOR = "vector"
@@ -132,11 +132,6 @@ class ExportError(RuntimeError):
     pass
 
 
-def _server_key(url: str) -> str:
-    parsed = urlparse(url.strip())
-    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{parsed.path.rstrip('/')}"
-
-
 def plan_export(
     layers: Iterable,
     server_url: str,
@@ -149,7 +144,6 @@ def plan_export(
     """
     plan = ExportPlan()
     selected_ids = set(selected_only)
-    target = _server_key(server_url)
     for layer in layers:
         layer_id, name = layer.id(), layer.name()
         if layer.customProperty("geolens/temporary_copy") is True:
@@ -172,7 +166,7 @@ def plan_export(
             dataset_id
             and loaded_from
             and layer_id not in selected_ids
-            and _server_key(str(loaded_from)) == target
+            and same_server(str(loaded_from), server_url)
         ):
             plan.references.append(
                 Reference(

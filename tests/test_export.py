@@ -752,9 +752,19 @@ def tagged(layer, server, dataset_id="abc"):
     return layer
 
 
-def test_a_layer_from_the_target_server_becomes_a_reference(tmp_path):
-    layer = tagged(memory_layer("Point", "points"), SERVER + "/")
-    task = run([layer], tmp_path)
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        (SERVER + "/", SERVER),
+        (SERVER + ":443/catalog", SERVER + "/catalog"),
+        (SERVER + "/catalog", SERVER + ":443/catalog"),
+        ("http://gis.example.org:80", "http://gis.example.org"),
+        ("http://gis.example.org", "http://gis.example.org:80"),
+    ],
+)
+def test_a_layer_from_the_target_server_becomes_a_reference(tmp_path, source, target):
+    layer = tagged(memory_layer("Point", "points"), source)
+    task = run([layer], tmp_path, server=target)
     assert task.result.exported == []
     (reference,) = task.result.references
     assert (reference.layer_id, reference.dataset_id) == (layer.id(), "abc")
@@ -769,8 +779,11 @@ def test_a_selected_only_layer_from_the_target_server_is_exported(tmp_path):
     assert feature_count(task.result.exported[0].path) == 2
 
 
-def test_a_layer_from_another_geolens_is_exported(tmp_path):
-    layer = tagged(memory_layer("Point", "points"), "https://other.example.org")
+@pytest.mark.parametrize(
+    "source", ["https://other.example.org", SERVER + "/catalog", SERVER + ":8443"]
+)
+def test_a_layer_from_another_geolens_is_exported(tmp_path, source):
+    layer = tagged(memory_layer("Point", "points"), source)
     task = run([layer], tmp_path)
     assert task.result.references == []
     assert len(task.result.exported) == 1

@@ -1220,6 +1220,10 @@
         <translation>Resultado</translation>
     </message>
     <message>
+        <source>Review the replacement in GeoLens.</source>
+        <translation>Revisa el reemplazo en GeoLens.</translation>
+    </message>
+    <message>
         <source>Row retention was paused for {name}, because the new data has rows older than the rule on {column} keeps. No row was deleted. To turn retention on again, review it under Structure → Retention on the dataset's page and save it.</source>
         <translation>La retención de filas se puso en pausa para {name} porque los datos nuevos tienen filas más antiguas de lo que conserva la regla sobre {column}. No se eliminó ninguna fila. Para volver a activar la retención, revísela en Estructura → Retención en la página del conjunto de datos y guárdela.</translation>
     </message>
@@ -1554,6 +1558,10 @@
     <message>
         <source>The map this project was published to no longer exists in GeoLens, so this publish makes a new one.</source>
         <translation>El mapa en el que se publicó este proyecto ya no existe en GeoLens, así que esta publicación crea uno nuevo.</translation>
+    </message>
+    <message>
+        <source>The map wasn't updated. Check GeoLens Jobs.</source>
+        <translation>No se actualizó el mapa. Consulta Trabajos de GeoLens.</translation>
     </message>
     <message>
         <source>The map's styling is replaced with this project's, including edits made in GeoLens.</source>

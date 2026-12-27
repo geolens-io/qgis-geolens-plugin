@@ -478,9 +478,23 @@ def test_skip_of_an_existing_dataset_needs_a_known_job_result(pending, status, s
     assert outcome.finished == (state == publish_run.UNCHANGED)
 
 
-@pytest.mark.parametrize("late", [False, True])
-@pytest.mark.parametrize("known", [False, True])
-def test_a_missing_skip_job_needs_verification(make_dialog, monkeypatch, late, known):
+@pytest.mark.parametrize(
+    "late, known, move_on, mode",
+    [
+        (False, False, None, "map"),
+        (False, True, None, "map"),
+        (True, False, None, "map"),
+        (True, True, None, "map"),
+        (True, True, "analyze", "map"),
+        (True, True, "project", "map"),
+        (True, True, "close", "map"),
+        (False, True, None, "layer"),
+        (True, True, None, "layer"),
+    ],
+)
+def test_a_missing_skip_job_needs_verification(
+    make_dialog, monkeypatch, late, known, move_on, mode
+):
     parks = point_layer("parks")
     server = PublishServer()
     server.job_status["earlier"] = "not_found"
@@ -496,7 +510,9 @@ def test_a_missing_skip_job_needs_verification(make_dialog, monkeypatch, late, k
         return response
 
     server.response = answer
-    dialog, _ = make_dialog(server)
+    dialog, _ = make_dialog(
+        server, mode=mode, layers=[parks] if mode == "layer" else None
+    )
     dialog.sharing_combo.setCurrentIndex(1)
     run_analyze(dialog)
     if late:
@@ -507,9 +523,31 @@ def test_a_missing_skip_job_needs_verification(make_dialog, monkeypatch, late, k
     (job,) = run.jobs.values()
     if late:
         assert dock.tree.topLevelItem(0).text(1) == "still being written"
+        if move_on:
+            dock.timer.stop()
+        if move_on == "analyze":
+            run_analyze(dialog)
+        elif move_on == "project":
+            QgsProject.instance().clear()
+        elif move_on == "close":
+            dialog.close()
+        before = dialog.status.text(), list(dialog.messages), dialog.analyzed
         dock.poll()
         wait_for(lambda: job.ended)
+        if move_on:
+            assert job.status == "not_found"
+            assert (dialog.status.text(), dialog.messages, dialog.analyzed) == before
+            return
     assert job.status == "not_found"
+    assert "Check GeoLens before publishing again" in dialog.status.text()
+    assert all("still writing" not in row.message for row in dialog.messages)
+    if known:
+        assert any(
+            "Check GeoLens before publishing again" in row.message
+            for row in dialog.messages
+        )
+    assert dialog.tabs.currentWidget() is dialog.result_card
+    assert not dialog.publish_allowed()
     top = dock.tree.topLevelItem(0)
     assert top.text(1) == top.child(0).text(1) == "unknown"
     assert not dock.timer.isActive()
@@ -753,6 +791,95 @@ def test_a_pending_job_from_an_earlier_apply_is_waited_on(pending):
     assert outcome.map_written
 
 
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("mode", ["map", "layer"])
+@pytest.mark.parametrize(
+    "result, status, state",
+    [
+        ("held", "held for review", publish_run.HELD),
+        ("accepted", "complete", publish_run.PUBLISHED),
+        ("failed", "failed", publish_run.FAILED),
+    ],
+)
+def test_replacement_job_in_the_publish_and_jobs_dock(
+    request, monkeypatch, late, mode, result, status, state
+):
+    open_dialog = request.getfixturevalue("make_dialog")
+    parks = point_layer("parks")
+    published(parks, "parks-key")
+    server = PublishServer(dataset_action="update", runs=0)
+    target = "id-parks-key"
+    server.details[target] = {"visibility": "internal", "groups": []}
+    server.dataset_override = lambda *_: {"dataset_id": target}
+    server.job_status["job-2"] = "failed"
+    reasons = ["destructive_schema_change", "feature_count_drop"]
+    if result != "failed":
+        server.extra["job-2"] = {
+            "dataset_id": target,
+            "error_code": "review_required",
+            "refresh_run": {"status": "blocked", "review_reasons": reasons},
+        }
+    if result == "accepted":
+        server.extra["job-2"]["accepted_by_job_id"] = "job-accept"
+        server.extra["job-accept"] = {"dataset_id": target}
+    dialog, _ = open_dialog(
+        server, mode=mode, layers=[parks] if mode == "layer" else None
+    )
+    dialog.overwrite_prompt = lambda info: publish_module.CONTINUE
+    dialog.sharing_combo.setCurrentIndex(1)
+    run_analyze(dialog)
+    if late:
+        monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
+    publish(dialog)
+    dock = dialog.jobs
+    (run,) = dock.runs
+    (dataset,) = run.outcome.datasets
+    if late:
+        assert dataset.state == publish_run.PENDING
+        dock.poll()
+        wait_for(lambda: not dock._polling)
+        if result == "accepted":
+            assert list(run.jobs) == ["job-accept"] and dock.timer.isActive()
+            dock.poll()
+            wait_for(lambda: not dock._polling)
+    (job,) = run.jobs.values()
+    assert job.ended and not dock.timer.isActive()
+    expected_id = "job-accept" if result == "accepted" else "job-2"
+    assert job.job_id == dataset.job_id == expected_id
+    assert dataset.dataset_id == target
+    assert identity.layer_entry(parks, SERVER)["dataset_id"] == target
+    dock.select(run, job.job_id)
+    assert not dock.cancel_button.isEnabled()
+    assert dock.tree.topLevelItem(0).child(0).text(1) == status
+    assert dataset.state == state
+    if result == "held":
+        assert "Review the replacement in GeoLens." in dialog.status.text()
+        assert any(
+            row.code == "A051" and all(reason in row.message for reason in reasons)
+            for row in dialog.messages
+        )
+    messages = [dock.messages_text(run, job), dock.messages_text(run)]
+    reopened = dock.show_result()
+    for card in (dialog.result_card, reopened):
+        labels = card.findChildren(QLabel)
+        messages.append(
+            " ".join(label.accessibleName() or label.text() for label in labels)
+        )
+    reopened.close()
+    for text in messages:
+        assert "still being written" not in text and "still writing" not in text
+        if result == "held":
+            assert "Review the replacement in GeoLens." in text
+            assert all(reason in text for reason in reasons)
+            assert "publish again" not in text.lower()
+            assert "couldn't publish" not in text
+        elif result == "failed":
+            assert "Check the layer in QGIS" in text
+        else:
+            assert "held for review" not in text
+            assert "Check the layer in QGIS" not in text
+
+
 def test_an_accepted_held_replacement_is_followed_to_its_new_job():
     server = PublishServer(runs=0)
     server.extra["job-1"] = {"accepted_by_job_id": "job-accept"}
@@ -852,8 +979,19 @@ PAUSED_NOTE = (
 )
 
 
-@pytest.mark.parametrize("paused", [True, False, None])
-def test_a_publish_that_paused_row_retention_says_so(make_dialog, paused):
+@pytest.mark.parametrize(
+    "paused, late, mode",
+    [
+        (True, False, "map"),
+        (False, False, "map"),
+        (None, False, "map"),
+        (True, True, "map"),
+        (True, True, "layer"),
+    ],
+)
+def test_a_publish_that_paused_row_retention_says_so(
+    make_dialog, monkeypatch, paused, late, mode
+):
     parks = point_layer("parks")
     published(parks, "parks-key")
     server = PublishServer(dataset_action="update")
@@ -861,22 +999,32 @@ def test_a_publish_that_paused_row_retention_says_so(make_dialog, paused):
     if paused is not None:
         value = {"column": "seen_at", "days": 30} if paused else None
         server.extra["job-2"] = {"retention_paused": value}
-    dialog, _ = make_dialog(server)
+    dialog, _ = make_dialog(
+        server, mode=mode, layers=[parks] if mode == "layer" else None
+    )
     dialog.overwrite_prompt = lambda info: "continue"
     dialog.sharing_combo.setCurrentIndex(1)
     run_analyze(dialog)
+    if late:
+        monkeypatch.setattr(publish_run, "DEADLINE_SECONDS", 0)
     publish(dialog)
     (run,) = dialog.jobs.runs
     (job,) = run.jobs.values()
+    if late:
+        dialog.jobs.poll()
+        wait_for(lambda: job.ended)
     assert job.job_id == "job-2"
     assert run.status == "finished"
     assert run.outcome.datasets[0].state == publish_run.PUBLISHED
-    assert dialog.status.text().startswith("Published to")
+    if not late or mode == "layer":
+        assert dialog.status.text().startswith("Published to")
     notes = [label.text() for label in dialog.result_card.findChildren(QLabel)]
     dock = dialog.jobs
     child = dock.tree.topLevelItem(0).child(0)
     if paused:
-        assert PAUSED_NOTE in notes
+        assert notes.count(PAUSED_NOTE) == 1
+        if late and mode == "map":
+            assert run.outcome.map_waiting in notes
         assert child.text(1) == "complete, row retention paused"
         assert child.toolTip(1) == (
             "<p>complete, row retention paused</p>" f"<p>{html.escape(PAUSED_NOTE)}</p>"

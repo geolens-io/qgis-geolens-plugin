@@ -84,14 +84,53 @@ class DatasetOutcome:
     retention_paused: str = ""
     job_missing: bool = False
 
-    def missing_skip(self, job: JobState) -> None:
-        # Keep PENDING until the result is known, including for unfinished copies.
-        self.job_missing = True
-        self.reason = f"{job_reason(job)} {unconfirmed_text()}"
+    @property
+    def explanation(self) -> str:
+        return review_text(self.reason) if self.state == HELD else self.reason
+
+    def settle(self, job: JobState, client) -> None:
+        """Show the result of a job whether the task or the dock saw it end."""
+        self.retention_paused = job.retention_paused
+        if job.held:
+            self.state = HELD
+            self.reason = ", ".join(job.review_reasons)
+        elif job.status == "complete":
+            self.state = PUBLISHED
+            if not self.page and self.dataset_id:
+                # A new dataset has no page link until its job completes.
+                self.page = client.metadata_url(self.dataset_id)
+        elif job.status == "not_found" and self.action == "skip":
+            # Keep PENDING until the result is known, including for unfinished copies.
+            self.job_missing = True
+            self.reason = f"{job_reason(job)} {unconfirmed_text()}"
+        elif job.ended:
+            self.state = FAILED
+            self.reason = job_reason(job)
+            self.job_failed = True
+            self.cancelled = job.status == "cancelled"
+
+
+def blocked_refresh(entry):
+    run = entry.get("refresh_run")
+    if isinstance(run, dict) and run.get("status") == "blocked":
+        return run
+    return None
+
+
+def review_reasons(result) -> list[str]:
+    reasons = result.get("review_reasons")
+    return [str(r) for r in reasons] if isinstance(reasons, list) else []
+
+
+def review_text(reason: str = "") -> str:
+    instruction = tr("Review the replacement in GeoLens.")
+    return f"{instruction} {reason}".strip()
 
 
 def job_reason(job: JobState) -> str:
     """Why an ended `job` published nothing, as a sentence."""
+    if job.held:
+        return review_text(", ".join(job.review_reasons))
     if job.status == "cancelled":
         return tr("The job was cancelled, so this layer's data wasn't published.")
     if job.status == "not_found":
@@ -122,7 +161,11 @@ def failure_fix(cancelled: bool) -> str:
 def read_error(client, entry: dict[str, Any]) -> str:
     """Why the job of a status `entry` failed, "" for one that didn't or gives
     no reason."""
-    if entry.get("status") != "failed":
+    if (
+        entry.get("status") != "failed"
+        or entry.get("accepted_by_job_id")
+        or blocked_refresh(entry)
+    ):
         return ""
     try:
         return client.job_error(str(entry.get("id") or ""))
@@ -170,6 +213,13 @@ class Outcome:
     # The keys of the layers a map sent again held, once GeoLens wrote it.
     resent_layers: list[str] | None = None
 
+    def map_advice(self, fallback: str) -> str:
+        if any(d.job_missing for d in self.datasets):
+            return unconfirmed_text()
+        if any(d.state == HELD for d in self.datasets):
+            return tr("The map wasn't updated. Check GeoLens Jobs.")
+        return fallback
+
     @property
     def map_written(self) -> bool:
         return bool(
@@ -196,6 +246,36 @@ class Outcome:
         return self.applied and (
             self.map_written or any(d.state != FAILED for d in self.datasets)
         )
+
+
+def update_job(jobs, outcome, entry, error) -> DatasetOutcome | None:
+    """Update the matching job and return its dataset when the job ends."""
+    job = jobs.get(str(entry.get("id") or ""))
+    if job is None:
+        return None
+    datasets = outcome.datasets if outcome else ()
+    dataset = next(
+        (d for d in datasets if d.job_id == job.job_id and d.key == job.key), None
+    )
+    following = entry.get("accepted_by_job_id")
+    if isinstance(following, str) and following.strip() and following not in jobs:
+        # Someone accepted the held replacement: its new job publishes it.
+        del jobs[job.job_id]
+        jobs[following] = JobState(following, job.key, job.name)
+        if dataset:
+            dataset.job_id = following
+        return None
+    job.status = str(entry.get("status") or job.status)
+    job.progress = entry.get("progress")
+    job.step = str(entry.get("current_step") or "")
+    job.error = error
+    job.retention_paused = paused_column(entry)
+    if run := blocked_refresh(entry):
+        job.held = True
+        job.review_reasons = review_reasons(run)
+    if dataset and not dataset.dataset_id and entry.get("dataset_id"):
+        dataset.dataset_id = str(entry["dataset_id"])
+    return dataset if job.ended else None
 
 
 @dataclass
@@ -594,6 +674,7 @@ class PublishRun:
             if lowered:
                 rows = [row for row in rows if row.code != "A077"]
             if outcome.map_waiting:
+                outcome.map_waiting = outcome.map_advice(outcome.map_waiting)
                 # Said once for the map, not again for each of its layers.
                 rows = [row for row in rows if row.code != NOT_READY]
                 rows.append(
@@ -690,9 +771,7 @@ class PublishRun:
                 dataset.reason = _text(result)
             elif action == "blocked":
                 dataset.state = HELD
-                dataset.reason = ", ".join(
-                    str(r) for r in result.get("review_reasons") or ()
-                )
+                dataset.reason = ", ".join(review_reasons(result))
             elif action == "skip" and result.get("job_pending") is False:
                 dataset.state = UNCHANGED
             else:
@@ -739,7 +818,9 @@ class PublishRun:
                 failures = 0
             for entry in entries:
                 self._check(canceled)
-                self._update_job(entry)
+                update_job(
+                    self.jobs, self.outcome, entry, read_error(self.client, entry)
+                )
             done = sum(1 for job in self.jobs.values() if job.ended)
             progress(55 + 40 * done / max(1, len(self.jobs)))
             report(self.snapshot())
@@ -752,26 +833,16 @@ class PublishRun:
             job = self.jobs.get(dataset.job_id or "")
             if job is None:
                 continue
-            dataset.retention_paused = job.retention_paused
-            if job.held:
-                dataset.state = HELD
-                dataset.reason = ", ".join(job.review_reasons)
-            elif job.status == "complete":
-                dataset.state = PUBLISHED
-                if not dataset.page and dataset.dataset_id:
-                    # A new dataset has no page link until its job completes.
-                    dataset.page = self.client.metadata_url(dataset.dataset_id)
-            elif job.status == "not_found" and dataset.action == "skip":
-                dataset.missing_skip(job)
+            dataset.settle(job, self.client)
+            if dataset.job_missing:
                 self.outcome.unconfirmed.add(f"dataset:{dataset.key}")
                 if self.outcome.map and only_waiting_on_jobs(self.outcome.map):
                     self.outcome.map_waiting = unconfirmed_text()
-            elif job.status in ENDED:
-                dataset.state = FAILED
-                dataset.reason = job_reason(job)
-                dataset.job_failed = True
-                dataset.cancelled = job.status == "cancelled"
-            elif dataset.action == "skip" and not dataset.dataset_id:
+            elif (
+                dataset.state == PENDING
+                and dataset.action == "skip"
+                and not dataset.dataset_id
+            ):
                 # Jobs may lose sight of the earlier job after the task ends.
                 self.outcome.unconfirmed.add(f"dataset:{dataset.key}")
 
@@ -780,36 +851,6 @@ class PublishRun:
         while time.monotonic() < end:
             self._check(canceled)
             time.sleep(min(0.1, self.poll_seconds))
-
-    def _update_job(self, entry: dict[str, Any]) -> None:
-        job = self.jobs.get(str(entry.get("id") or ""))
-        if job is None:
-            return
-        following = entry.get("accepted_by_job_id")
-        if following and str(following) not in self.jobs:
-            # Someone accepted the held replacement: its new job publishes it.
-            del self.jobs[job.job_id]
-            job.job_id = str(following)
-            job.held = False
-            job.status = "pending"
-            self.jobs[job.job_id] = job
-            for dataset in self.outcome.datasets:
-                if dataset.key == job.key:
-                    dataset.job_id = job.job_id
-            return
-        job.status = str(entry.get("status") or job.status)
-        job.progress = entry.get("progress")
-        job.step = str(entry.get("current_step") or "")
-        job.error = read_error(self.client, entry)
-        job.retention_paused = paused_column(entry)
-        run = entry.get("refresh_run")
-        if isinstance(run, dict) and run.get("status") == "blocked":
-            job.held = True
-            job.review_reasons = [str(r) for r in run.get("review_reasons") or ()]
-        if entry.get("dataset_id"):
-            for dataset in self.outcome.datasets:
-                if dataset.key == job.key:
-                    dataset.dataset_id = str(entry["dataset_id"])
 
     def _send_map_again(self, canceled) -> None:
         outcome = self.outcome

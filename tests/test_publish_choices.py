@@ -1144,9 +1144,11 @@ NOW = {
 }
 
 
-def selection_dialog(open_dialog, *, referenced=False, hidden=False):
+def selection_dialog(
+    open_dialog, *, referenced=False, hidden=False, source=SERVER + "/"
+):
     parks, _ = selected_parks()
-    parks.setCustomProperty("geolens/server", SERVER + "/")
+    parks.setCustomProperty("geolens/server", source)
     parks.setCustomProperty("geolens/dataset_id", "source-id")
     if referenced:
         identity.record_layer(
@@ -1172,10 +1174,21 @@ def selection_dialog(open_dialog, *, referenced=False, hidden=False):
 
 @pytest.mark.parametrize("referenced", [False, True])
 @pytest.mark.parametrize("answer", [publish_module.KEEP, publish_module.WIDEN])
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        (SERVER + "/", SERVER),
+        (SERVER + ":443/", SERVER),
+        (SERVER + "/", SERVER + ":443"),
+    ],
+)
 def test_a_selection_needs_consent_to_open_wider_than_its_source(
-    make_dialog, referenced, answer
+    make_dialog, referenced, answer, source, target
 ):
-    dialog, server, _ = selection_dialog(make_dialog, referenced=referenced)
+    save_connection(SavedConnection("work", target, ""))
+    dialog, server, _ = selection_dialog(
+        make_dialog, referenced=referenced, source=source
+    )
     asked = publish_as_new(dialog, answer=answer, how="box")
     assert asked == [("parks", NOW["private"], NOW["internal"])]
     assert server.manifests[0]["datasets"][0]["visibility"] == "private"

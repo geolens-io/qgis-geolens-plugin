@@ -104,7 +104,7 @@ def update_status(card: Card, outcome) -> None:
         state = CANCELLED if dataset.cancelled else dataset.state
         if dataset.job_missing:
             state = UNKNOWN
-        reason = dataset.reason
+        reason = dataset.explanation
         if dataset.job_failed:
             reason = f"{reason} {publish_run.failure_fix(dataset.cancelled)}".strip()
         card.datasets.append((dataset.name, dataset.page, state, reason))
@@ -169,13 +169,8 @@ class ResultCard(QWidget):
                 label = QLabel()
                 self._set_item(label, name, link, "")
                 layout.addWidget(label)
-        self._notes = []
-        for _ in card.notes:
-            label = QLabel()
-            self._notes.append(label)
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            label.setWordWrap(True)
-            layout.addWidget(label)
+        self._notes = QVBoxLayout()
+        layout.addLayout(self._notes)
         layout.addStretch(1)
 
         card.updates.changed.connect(self._refresh)
@@ -189,8 +184,14 @@ class ResultCard(QWidget):
             if reason:
                 text = f"{text}: {reason}"
             self._set_item(label, name, page, text)
-        for label, note in zip(self._notes, self.card.notes):
-            label.setText(note)
+        # A job can pause retention after the card has opened.
+        for index, note in enumerate(self.card.notes):
+            if index == self._notes.count():
+                label = QLabel()
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setWordWrap(True)
+                self._notes.addWidget(label)
+            self._notes.itemAt(index).widget().setText(note)
 
     def _set_item(self, label, name, link, text):
         plain = f"{name}: {text}" if text else name

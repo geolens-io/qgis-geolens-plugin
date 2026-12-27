@@ -1220,6 +1220,10 @@
         <translation>结果</translation>
     </message>
     <message>
+        <source>Review the replacement in GeoLens.</source>
+        <translation>请在 GeoLens 中检查替换内容。</translation>
+    </message>
+    <message>
         <source>Row retention was paused for {name}, because the new data has rows older than the rule on {column} keeps. No row was deleted. To turn retention on again, review it under Structure → Retention on the dataset's page and save it.</source>
         <translation>{name} 的行保留期限已暂停，因为新数据中有些行早于 {column} 规则的保留范围。没有删除任何行。如需重新启用保留期限，请在数据集页面的“结构 → 保留期限”中检查该规则并保存。</translation>
     </message>
@@ -1554,6 +1558,10 @@
     <message>
         <source>The map this project was published to no longer exists in GeoLens, so this publish makes a new one.</source>
         <translation>此项目以前发布到的地图在 GeoLens 中已不存在，因此本次发布会创建新地图。</translation>
+    </message>
+    <message>
+        <source>The map wasn't updated. Check GeoLens Jobs.</source>
+        <translation>地图未更新。请查看“GeoLens 作业”。</translation>
     </message>
     <message>
         <source>The map's styling is replaced with this project's, including edits made in GeoLens.</source>
