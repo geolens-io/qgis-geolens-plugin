@@ -55,7 +55,7 @@ GeoLens writes are per-feature and are not transactional. The plugin reports par
 
 Wait for Sync to finish before unloading or updating the plugin. If you interrupt Sync, check which edits reached GeoLens before retrying. The server can still apply a request the plugin already sent.
 
-**Synchronize or export before you quit QGIS.** Edits you save in a layer added with **Add features** go to a temporary file on your computer until you synchronize them. The plugin keeps that file when you quit with edits it hasn't sent, so a saved project still shows them, but your system can delete temporary files at any time. After a restart you can't synchronize that layer. Export it, use **Add features** again and apply your edits to the fresh copy.
+**Synchronize or export before you quit QGIS.** Edits you save in a layer added with **Add features** go to a temporary file on your computer until you synchronize them. The plugin keeps that file when you quit with edits it hasn't sent, so a saved project still shows them, but your system can delete temporary files at any time. If QGIS has shown "Two layers were editing the same file", export both layers before you quit. When there is no room for a second file, the plugin moves the original layer into memory, and a saved project can't keep its edits. Such a layer's source, under **Layer Properties → Information**, starts with `/vsimem/`. After a restart you can't synchronize that layer. Export it, use **Add features** again and apply your edits to the fresh copy.
 
 Keep the `_geolens_gid` column. Leave its value unchanged on existing features and clear it on new copies. If Sync reports that it can't match the IDs, export your edits before reloading the layer with **Add features**.
 
@@ -117,7 +117,7 @@ Analyze lists each layer it skips and the style settings it knows GeoLens can't 
 
 ### Before you change plugin versions
 
-Updating or removing the plugin deletes the temporary files behind layers added with **Add features**. From 0.3.0 on, a file with edits you haven't synchronized stays. Still save a copy of those edits, and check recently synchronized features on the server. To go back, install [0.2.2 from GitHub](https://github.com/geolens-io/qgis-geolens-plugin/releases/tag/v0.2.2) with **Install from ZIP**. Published maps and datasets stay on the server.
+Updating or removing the plugin deletes the temporary files behind layers added with **Add features**. From 0.3.0 on, a file on disk stays if it has edits you haven't synchronized or its layer is in edit mode. A layer the plugin moved into memory lasts only until you close QGIS, so export it first. Still save a copy of those edits, and check recently synchronized features on the server. To go back, install [0.2.2 from GitHub](https://github.com/geolens-io/qgis-geolens-plugin/releases/tag/v0.2.2) with **Install from ZIP**. Published maps and datasets stay on the server.
 
 Plugin 0.2.2 sends no feature versions, even to GeoLens 1.38. If you roll back to 0.2.2, agree on one editor per feature and use **Add features** to load a fresh copy before editing. Sync can overwrite or delete someone else's changes without warning.
 
