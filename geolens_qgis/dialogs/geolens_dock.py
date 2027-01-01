@@ -279,6 +279,7 @@ class GeoLensDock(QDockWidget):
         # baseline is out of the project.
         self._baseline_layers: dict[str, str] = {}
         self._emptied_layers: set[str] = set()
+        self._field_types: dict[str, _FieldTypes] = {}
         self._filtered_deletions: dict[str, set[int]] = {}
         self._storing_ids = None
         # Files that may hold saved edits GeoLens doesn't have, by _file_key.
@@ -1415,7 +1416,9 @@ class GeoLensDock(QDockWidget):
             syncable = unidentified == 0
             refusal = ""
             if syncable:
-                refusal = self._start_sync_baseline(layer, before, after, snapshots)
+                refusal = self._start_sync_baseline(
+                    layer, before, after, snapshots, detail
+                )
                 syncable = not refusal
             layer.setCustomProperty("geolens/editable", syncable)
             if syncable:
@@ -1615,6 +1618,22 @@ class GeoLensDock(QDockWidget):
                     "QGIS was still reading an older copy of this layer, so "
                     "nothing was sent. Synchronize again."
                 ),
+                Qgis.MessageLevel.Warning,
+                duration=0,
+            )
+            return
+        types = self._field_types[layer.id()]
+        types.check(_file_key(layer))
+        sent = [changes.get("properties", {}) for _, changes in updates]
+        inexact = types.inexact(sent + [row["properties"] for _, row in creates])
+        if inexact:
+            self._message(
+                tr(
+                    "QGIS can't read the saved values of these fields exactly, so "
+                    "nothing was sent: {fields}. Your edits are still in this "
+                    "layer. Use Add features to load a fresh copy and redo your "
+                    "other edits there. Change these fields in GeoLens."
+                ).format(fields=", ".join(inexact)),
                 Qgis.MessageLevel.Warning,
                 duration=0,
             )
@@ -1920,7 +1939,7 @@ class GeoLensDock(QDockWidget):
                 duration=0,
             )
 
-    def _start_sync_baseline(self, layer, table_before, table_after, snapshots):
+    def _start_sync_baseline(self, layer, table_before, table_after, snapshots, detail):
         """Return the reason sync is refused, or "" after recording the baseline.
 
         QGIS rewrites values on load, so compare edits with its normalized
@@ -1960,6 +1979,7 @@ class GeoLensDock(QDockWidget):
                 if fingerprint is not None:
                     feature["feature_fingerprint"] = fingerprint
             self.baselines[layer.id()] = baseline
+            self._field_types[layer.id()] = _field_types(layer, baseline, detail)
             layer.setCustomProperty("geolens/table_id", table_after)
             return ""
         self.baselines.pop(layer.id(), None)
@@ -2164,20 +2184,7 @@ class GeoLensDock(QDockWidget):
         from osgeo import gdal
 
         # A previous split can already have moved the owner into GDAL memory.
-        data = None
-        if path.startswith("/vsimem/"):
-            stat = gdal.VSIStatL(path)
-            if stat is None:
-                raise OSError
-            source = gdal.VSIFOpenL(path, "rb")
-            if not source:
-                raise OSError
-            try:
-                data = gdal.VSIFReadL(1, stat.size, source)
-                if not data or len(data) != stat.size:
-                    raise OSError
-            finally:
-                gdal.VSIFCloseL(source)
+        data = _file_bytes(path) if path.startswith("/vsimem/") else None
         try:
             folder = tempfile.mkdtemp(prefix="geolens_")
             self._copy_dirs.append(folder)
@@ -2217,6 +2224,9 @@ class GeoLensDock(QDockWidget):
             self._saves[layer.id()] += 1
         original = self._baseline_layers.get(key)
         self._filtered_deletions.pop(layer.id(), None)
+        if before_save and original in self.baselines:
+            self._field_types[original].check(key)
+            self._field_types[original].check_entered(layer)
         if original not in self.baselines or layer is self._storing_ids:
             return
         if _edits_change_ids(layer):
@@ -2324,6 +2334,7 @@ class GeoLensDock(QDockWidget):
         self._feature_files.clear()
         self._baseline_layers.clear()
         self._emptied_layers.clear()
+        self._field_types.clear()
         self._filtered_deletions.clear()
         self._conflicted_files.clear()
         for folder in self._copy_dirs:
@@ -2359,6 +2370,64 @@ class GeoLensDock(QDockWidget):
         # Hiding retains in-memory API keys, baselines, and tile refresh timers.
         event.ignore()
         self.hide()
+
+
+@dataclass
+class _FieldTypes:
+    """The types of a layer's fields when it was loaded, to find values that
+    QGIS no longer reads as they were entered.
+
+    A GeoJSON file names no types. QGIS works them out from all the values each
+    time it opens the file, so one edit can change how it reads a whole field.
+    """
+
+    # QGIS's name for the type of each field.
+    read: dict[str, str]
+    # The server's column types.
+    declared: dict[str, str]
+    misread: set[str] = field(default_factory=set)
+
+    def check(self, path):
+        """Note the fields that QGIS will now read differently from `path`.
+
+        Run it before each save, too. A save writes the values as QGIS read
+        them, and the file then no longer shows that they were changed.
+        """
+        self.misread |= _misread_fields(path, self.read)
+
+    def check_entered(self, layer):
+        """Note the integer fields with an unsaved number they can't hold.
+
+        QGIS saves a different number, even when it reports a failed save.
+        """
+        edits = layer.editBuffer()
+        rows = [
+            dict(enumerate(row.attributes())) for row in edits.addedFeatures().values()
+        ]
+        rows += edits.changedAttributeValues().values()
+        for index, one in enumerate(layer.fields()):
+            if one.typeName() in ("Integer", "Integer64") and not all(
+                _holds(one, row.get(index)) for row in rows
+            ):
+                self.misread.add(one.name())
+
+    def inexact(self, sent):
+        """The fields that the property dicts in `sent` give a wrong value."""
+        return sorted(
+            {
+                name
+                for properties in sent
+                for name, value in properties.items()
+                if value is not None
+                and (
+                    name in self.misread
+                    or (
+                        self.declared.get(name) not in ("double precision", "real")
+                        and _may_be_rounded(value)
+                    )
+                )
+            }
+        )
 
 
 @dataclass
@@ -2668,6 +2737,102 @@ def _clean_feature(feature):
     }
 
 
+def _field_types(layer, baseline, detail):
+    declared = {
+        column["name"]: column["type"] for column in detail.get("column_info") or []
+    }
+    filled = {
+        name
+        for feature in baseline.values()
+        for name, value in feature["properties"].items()
+        if value is not None
+    }
+    kinds = _type_names(layer)
+    retyped_text = {
+        name: "String"
+        for name, kind in kinds.items()
+        if kind != "String" and declared.get(name, "").startswith(("text", "char"))
+    }
+    misread = _misread_fields(_file_key(layer), retyped_text) if retyped_text else set()
+    # Without values, QGIS reads a date column as text until it has a date.
+    return _FieldTypes(
+        {
+            name: kind
+            for name, kind in kinds.items()
+            if name in filled or not declared.get(name, "").startswith(("date", "time"))
+        },
+        declared,
+        # QGIS reads text that mixes dates and times as JSON, and would send
+        # new text in quotes.
+        misread
+        | {
+            name
+            for name, kind in kinds.items()
+            if kind == "JSON" and declared.get(name, "json") not in ("json", "jsonb")
+        },
+    )
+
+
+def _type_names(layer):
+    return {one.name(): one.typeName() for one in layer.fields()}
+
+
+def _misread_fields(path, expected):
+    """The fields whose type in `path` isn't the `expected` one and whose
+    values differ from the text of the file when QGIS reads them."""
+    from osgeo import gdal
+
+    # QGIS shares open files by path, so a layer on this one could later be
+    # given the contents from before a save.
+    copy = f"/vsimem/geolens_{uuid.uuid4().hex}.geojson"
+    try:
+        data = _file_bytes(path)
+        gdal.FileFromMemBuffer(copy, data)
+        layer = QgsVectorLayer(copy, "", "ogr")
+        if not layer.isValid():
+            raise ValueError(path)
+        retyped = [
+            name
+            for name, kind in _type_names(layer).items()
+            if expected.get(name, kind) != kind
+        ]
+        if not retyped:
+            return set()
+        written = [row["properties"] or {} for row in json.loads(data)["features"]]
+        read = [row["properties"] for _, _, row in _exported_features(layer)]
+        return {
+            name
+            for name in retyped
+            if Counter(_frozen(row.get(name)) for row in written)
+            != Counter(_frozen(row.get(name)) for row in read)
+        }
+    except (OSError, ValueError, LookupError, TypeError, RuntimeError):
+        # The values can't be checked, so none of them may be sent.
+        return set(expected)
+    finally:
+        # Unlink raises for a missing file once a plugin turns on GDAL exceptions.
+        if gdal.VSIStatL(copy) is not None:
+            gdal.Unlink(copy)
+
+
+def _holds(number_field, value):
+    if not isinstance(value, (int, float)):
+        return True
+    try:
+        return number_field.convertCompatible(value) == value
+    except ValueError:
+        return False
+
+
+def _may_be_rounded(value):
+    """Whether `value` holds a float too large to tell from its neighbors."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return any(map(_may_be_rounded, value))
+    return isinstance(value, float) and abs(value) >= 2**53
+
+
 _SENT_DECIMALS = 12
 
 
@@ -2682,6 +2847,26 @@ def _file_key(layer) -> str:
     # GDAL also takes the driver's name in front of the path.
     path = re.sub(r"^geojson:", "", _file_path(layer), flags=re.IGNORECASE)
     return _path_key(path)
+
+
+def _file_bytes(path):
+    """The contents of `path`, which can be a file in GDAL's memory."""
+    from osgeo import gdal
+
+    if not path.startswith("/vsimem/"):
+        with open(path, "rb") as source:
+            return source.read()
+    stat = gdal.VSIStatL(path)
+    source = gdal.VSIFOpenL(path, "rb") if stat else None
+    if not source:
+        raise OSError(path)
+    try:
+        data = gdal.VSIFReadL(1, stat.size, source)
+    finally:
+        gdal.VSIFCloseL(source)
+    if not data or len(data) != stat.size:
+        raise OSError(path)
+    return bytes(data)
 
 
 def _path_key(path):

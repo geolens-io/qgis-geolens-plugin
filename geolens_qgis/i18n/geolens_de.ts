@@ -1168,6 +1168,10 @@
         <translation>Wird veröffentlicht…</translation>
     </message>
     <message>
+        <source>QGIS can't read the saved values of these fields exactly, so nothing was sent: {fields}. Your edits are still in this layer. Use Add features to load a fresh copy and redo your other edits there. Change these fields in GeoLens.</source>
+        <translation>QGIS kann die gespeicherten Werte dieser Felder nicht exakt lesen, daher wurde nichts gesendet: {fields}. Ihre Änderungen sind weiterhin in dieser Ebene. Laden Sie mit „Objekte hinzufügen“ eine neue Kopie und wiederholen Sie dort Ihre übrigen Änderungen. Ändern Sie diese Felder in GeoLens.</translation>
+    </message>
+    <message>
         <source>QGIS could not create the GeoLens feature layer</source>
         <translation>QGIS konnte die GeoLens-Objektebene nicht erstellen</translation>
     </message>

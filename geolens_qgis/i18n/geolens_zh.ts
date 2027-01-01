@@ -1168,6 +1168,10 @@
         <translation>正在发布…</translation>
     </message>
     <message>
+        <source>QGIS can't read the saved values of these fields exactly, so nothing was sent: {fields}. Your edits are still in this layer. Use Add features to load a fresh copy and redo your other edits there. Change these fields in GeoLens.</source>
+        <translation>QGIS 无法精确读取这些字段已保存的值，因此未发送任何内容：{fields}。您的编辑仍保留在此图层中。请使用“添加要素”加载新副本，并在其中重做其他编辑。请在 GeoLens 中修改这些字段。</translation>
+    </message>
+    <message>
         <source>QGIS could not create the GeoLens feature layer</source>
         <translation>QGIS 无法创建 GeoLens 要素图层</translation>
     </message>
