@@ -1,12 +1,15 @@
-"""Syncing layer edits: partial writes, and refusal after a table replacement."""
+"""Syncing layer edits, partial writes and conflicts with changes on the server."""
 
 import json
 import os
 import shutil
+import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
@@ -15,17 +18,20 @@ import pytest
 pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
+    Qgis,
     QgsFeature,
     QgsField,
     QgsGeometry,
     QgsPointXY,
     QgsProject,
     QgsVectorLayer,
+    QgsVectorLayerUtils,
 )
 from qgis.PyQt.QtCore import (  # noqa: E402
     QCoreApplication,
     QDate,
     QDateTime,
+    QLocale,
     QMetaType,
     QSettings,
     QTime,
@@ -36,6 +42,10 @@ from dock_tasks import settle  # noqa: E402
 
 from geolens_qgis.dialogs import geolens_dock  # noqa: E402
 
+UPGRADE_WARNING = (
+    "Pause Sync during upgrades and rollbacks. Older servers can "
+    "overwrite or delete newer edits without warning."
+)
 TABLE_ID = "4242"
 FEATURES = [
     {
@@ -49,7 +59,19 @@ FEATURES = [
 ]
 
 
+LINES = [
+    {
+        **feature,
+        "geometry": {"type": "LineString", "coordinates": [[0, y], [10, y]]},
+    }
+    for y, feature in zip((0, 5), FEATURES)
+]
+
 FAIL = object()
+
+
+def _guard(version):
+    return {"table_id": [TABLE_ID], "expected_feature_version": [version]}
 
 
 class _Server:
@@ -66,10 +88,18 @@ class _Server:
         table_ids=(TABLE_ID,),
         replaced=False,
         created_in=TABLE_ID,
+        features=None,
     ):
         self.table_ids = list(table_ids)
         self.replaced = replaced
         self.created_in = created_in
+        self.detail = {"id": "roads", "origin": "upload"}
+        self.rows_table_id = TABLE_ID
+        self.next_gid = 99
+        self.patch_count = 0
+        self.returns_versions = True
+        self.features = {f["id"]: f for f in features or FEATURES}
+        self.versions = {gid: f"loaded-{gid}" for gid in self.features}
         self.writes = []
         self.gate = None
         self.writing = threading.Event()
@@ -83,7 +113,8 @@ class _Server:
                 self.writing.set()
                 self.gate.wait(10)
             body = json.loads(request.data) if request.data else None
-            self.writes.append((method, url.path, parse_qs(url.query), body))
+            query = parse_qs(url.query)
+            self.writes.append((method, url.path, query, body))
             if method in self.answers:
                 status, reply = self.answers[method]
                 if status >= 400:
@@ -93,8 +124,39 @@ class _Server:
                 detail = {"code": "dataset_replaced", "message": "Read it again."}
                 return _error(request, 409, {"detail": detail})
             reply = {}
+            if method in ("PATCH", "DELETE"):
+                gid = int(url.path.rsplit("/", 1)[1])
+                # The server accepts unconditional writes from older clients.
+                expected = query.get("expected_feature_version")
+                if expected is not None and expected != [self.versions[gid]]:
+                    detail = {"code": "feature_changed", "message": "Read it again."}
+                    return _error(request, 409, {"detail": detail})
+                if method == "PATCH":
+                    self.patch_count += 1
+                    self.versions[gid] = f"patched-{gid}-{self.patch_count}"
+                    current = self.features[gid]
+                    self.features[gid] = {
+                        **current,
+                        **body,
+                        "properties": {
+                            **current["properties"],
+                            **body.get("properties", {}),
+                        },
+                    }
+                    reply = {
+                        **self.features[gid],
+                        "table_id": TABLE_ID,
+                        "feature_version": self.versions[gid],
+                    }
+                else:
+                    del self.features[gid]
+                    del self.versions[gid]
             if method == "POST":
-                reply = {"id": 99}
+                gid = self.next_gid
+                self.next_gid += 1
+                self.versions[gid] = f"created-{gid}"
+                self.features[gid] = {**body, "id": gid}
+                reply = {**self.features[gid], "feature_version": self.versions[gid]}
                 if self.created_in is not None:
                     reply["table_id"] = self.created_in
             return BytesIO(json.dumps(reply).encode())
@@ -104,11 +166,36 @@ class _Server:
                 self.table_ids.pop(0)
             if table_id is FAIL:
                 return _error(request, 500, {"detail": "Database unavailable"})
-            single = {**FEATURES[0]}
+            gid = int(url.path.rsplit("/", 1)[1])
+            single = self.features[gid].copy()
+            if self.returns_versions:
+                single["feature_version"] = self.versions[gid]
             if table_id is not None:
                 single["table_id"] = table_id
             return BytesIO(json.dumps(single).encode())
+        if url.path == "/api/datasets/roads/rows/":
+            query = parse_qs(url.query)
+            limit = int(query.get("limit", ["50"])[0])
+            after = int(query.get("after", ["0"])[0])
+            if query.get("gid") == ["0"]:
+                gids = [0] if 0 in self.versions else []
+            else:
+                gids = sorted(gid for gid in self.versions if gid > after)[:limit]
+            page = {
+                "table_id": self.rows_table_id,
+                "rows": [{"gid": gid} for gid in gids],
+                "feature_versions": (
+                    [self.versions[gid] for gid in gids]
+                    if query.get("with_feature_versions") == ["true"]
+                    else None
+                ),
+                "next_cursor": gids[-1] if len(gids) == limit else None,
+            }
+            if not self.returns_versions:
+                del page["feature_versions"]
+            return BytesIO(json.dumps(page).encode())
         bodies = {
+            "/api/datasets/roads": self.detail,
             "/api/search/datasets/": {
                 "features": [
                     {
@@ -120,7 +207,7 @@ class _Server:
             "/api/capabilities": {"flags": {"enable_dataset_editing": True}},
             "/api/collections/roads/items": {
                 "type": "FeatureCollection",
-                "features": FEATURES,
+                "features": list(self.features.values()),
             },
         }
         if url.path not in bodies:
@@ -141,10 +228,12 @@ def profile(qgis_app):
 
 
 @pytest.fixture
-def loaded(qgis_iface, profile):
+def loaded(qgis_iface, profile, tmp_path, monkeypatch):
     """Load roads into a dock, then hand back (dock, layer) for a given server."""
     from geolens_qgis.dialogs import GeoLensDock
 
+    # Unloading keeps files with unsent edits.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     docks = []
 
     def load(server):
@@ -192,6 +281,697 @@ def _add(layer, name="new"):
     assert layer.addFeature(feature)
 
 
+@pytest.mark.parametrize("saved_first", [False, True])
+@pytest.mark.parametrize(
+    "edit", ["copy", "replace", "unknown", "clear", "swap", "drop", "rename"]
+)
+def test_ambiguous_feature_ids_stop_all_writes(loaded, monkeypatch, edit, saved_first):
+    dock, layer = loaded(server := _Server())
+    shown = _shown(dock)
+    questions = []
+
+    def confirm(*args):
+        questions.append(args)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    first = _fid(layer, 1)
+    index = layer.fields().indexOf("_geolens_gid")
+    _rename(layer, 2, "D")
+    if edit in ("copy", "replace"):
+        copy = layer.getFeature(first)
+        copy.setAttribute("name", "copy")
+        if edit == "replace":
+            assert layer.deleteFeature(first)
+        assert layer.addFeature(copy)
+    elif edit == "swap":
+        _swap_ids(layer)
+    elif edit == "drop":
+        assert layer.deleteAttribute(index)
+    elif edit == "rename":
+        assert layer.renameAttribute(index, "former_id")
+    else:
+        gid = 42 if edit == "unknown" else None
+        assert layer.changeAttributeValue(first, index, gid)
+    if saved_first:
+        assert layer.commitChanges()
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert not questions
+    assert not server.writes
+    assert _new(dock, shown, "_geolens_gid")
+    assert dock.has_unsynced_edits(layer)
+    if not saved_first:
+        assert layer.isModified()
+        assert layer.rollBack()
+        assert not dock.has_unsynced_edits(layer)
+
+
+def _swap_ids(layer):
+    first, second = _fid(layer, 1), _fid(layer, 2)
+    index = layer.fields().indexOf("_geolens_gid")
+    assert layer.changeAttributeValue(first, index, 2)
+    assert layer.changeAttributeValue(second, index, 1)
+
+
+@pytest.fixture
+def buffered_group(loaded):
+    dock, layer = loaded(server := _Server())
+    assert layer.rollBack()
+    project = QgsProject.instance()
+    previous = project.transactionMode()
+    other = project.addMapLayer(
+        QgsVectorLayer("Point?crs=EPSG:4326&field=name:string", "Notes", "memory")
+    )
+    assert project.setTransactionMode(Qgis.TransactionMode.BufferedGroups)
+    try:
+        assert project.startEditing(layer)
+        assert layer.isEditable() and other.isEditable()
+        yield project, dock, layer, other, server
+    finally:
+        group = project.editBufferGroup()
+        if group is not None and group.isEditing():
+            ok, errors = project.rollBack()
+            assert ok, errors
+        if project.transactionMode() != previous:
+            assert project.setTransactionMode(previous)
+
+
+def test_a_grouped_save_of_swapped_ids_stays_blocked_after_changing_mode(
+    buffered_group,
+):
+    project, dock, layer, _, server = buffered_group
+    shown = _shown(dock)
+    _swap_ids(layer)
+    ok, errors = project.commitChanges()
+    assert ok, errors
+    assert _in_file(layer)[1][1]["name"] == "C"
+    assert project.setTransactionMode(Qgis.TransactionMode.Disabled)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert _new(dock, shown, "_geolens_gid")
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_sync_leaves_other_grouped_edits_for_a_manual_save(buffered_group):
+    project, dock, layer, other, server = buffered_group
+    _rename(layer, 2, "D")
+    if hasattr(layer, "beforeCommitChecks"):
+        _swap_ids(layer)
+        layer.undoStack().undo()
+        layer.undoStack().undo()
+    _add(other, "unsaved")
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert layer.isModified() and other.isModified()
+    assert other.dataProvider().featureCount() == 0
+    assert "Stop editing the group and save any edits" in _shown(dock)
+    ok, errors = project.commitChanges()
+    assert ok, errors
+    assert other.dataProvider().featureCount() == 1
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/2",
+            _guard("loaded-2"),
+            {"properties": {"name": "D"}},
+        )
+    ]
+
+
+@pytest.mark.parametrize("discard", ["undo", "rollback"])
+def test_sync_after_discarding_a_group_id_swap(buffered_group, discard):
+    project, dock, layer, _, server = buffered_group
+    original = _in_file(layer)
+    before = _shown(dock)
+    has_checks = hasattr(layer, "beforeCommitChecks")
+
+    _swap_ids(layer)
+    if discard == "rollback":
+        ok, errors = project.rollBack()
+        assert ok, errors
+        assert not layer.isEditable()
+        if has_checks:
+            assert not dock.has_unsynced_edits(layer)
+        assert project.startEditing(layer)
+    else:
+        layer.undoStack().undo()
+        layer.undoStack().undo()
+    assert _in_file(layer) == original
+    assert layer.getFeature(_fid(layer, 2))["name"] == "C"
+    _rename(layer, 2, "D")
+    checks = []
+    if has_checks:
+        layer.beforeCommitChecks.connect(lambda *_: checks.append(True))
+    ok, errors = project.commitChanges()
+    assert ok, errors
+    assert not layer.isEditable()
+    if has_checks:
+        assert checks
+    saved = _in_file(layer)
+    names = {gid: props["name"] for gid, (_, props) in saved.items()}
+    assert names == {1: "A", 2: "D"}
+
+    shown = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert _in_file(layer) == saved
+    if not has_checks:
+        # A grouped save could have written the IDs without reporting success.
+        assert not server.writes
+        assert _new(dock, before, "_geolens_gid")
+        assert _new(dock, shown, "Reload it with Add features")
+        assert dock.has_unsynced_edits(layer)
+        return
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/2",
+            _guard("loaded-2"),
+            {"properties": {"name": "D"}},
+        )
+    ]
+    assert not dock.has_unsynced_edits(layer)
+
+
+def test_a_saved_group_still_in_edit_mode_explains_how_to_sync(buffered_group):
+    project, dock, layer, other, server = buffered_group
+    _rename(layer, 2, "D")
+    ok, errors = project.commitChanges(False)
+    assert ok, errors
+    assert layer.isEditable() and other.isEditable()
+    assert not layer.isModified() and not other.isModified()
+    assert _in_file(layer)[2][1]["name"] == "D"
+    before = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert layer.isEditable() and other.isEditable()
+    instructed = _new(dock, before, "Stop editing")
+
+    ok, errors = project.commitChanges()
+    assert ok, errors
+    assert not layer.isEditable() and not other.isEditable()
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/2",
+            _guard("loaded-2"),
+            {"properties": {"name": "D"}},
+        )
+    ]
+    assert instructed
+
+
+def test_a_grouped_create_stores_its_id_and_uses_it_for_the_next_edit(buffered_group):
+    project, dock, layer, other, server = buffered_group
+    _add(layer)
+    ok, errors = project.commitChanges()
+    assert ok, errors
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    assert _in_file(layer)[99][1]["name"] == "new"
+    assert not dock.has_unsynced_edits(layer)
+    assert not other.isEditable()
+    assert other.dataProvider().featureCount() == 0
+
+    assert project.startEditing(layer)
+    _rename(layer, 99, "changed")
+    ok, errors = project.commitChanges()
+    assert ok, errors
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST", "PATCH"]
+    assert server.writes[-1][1] == "/api/datasets/roads/features/99"
+    assert server.writes[-1][2] == _guard("created-99")
+    assert server.writes[-1][3] == {"properties": {"name": "changed"}}
+
+
+def test_a_create_reply_leaves_a_reopened_group_untouched(buffered_group):
+    project, dock, layer, other, server = buffered_group
+    _add(layer)
+    ok, errors = project.commitChanges()
+    assert ok, errors
+    fid = next(f.id() for f in layer.getFeatures() if f["name"] == "new")
+    path = Path(layer.source().split("|")[0])
+    saved = path.read_bytes()
+    before = _shown(dock)
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: reopen the group during the POST
+        assert layer.readOnly()
+        assert layer.setReadOnly(False)
+        assert project.startEditing(other)
+        assert layer.isEditable() and other.isEditable()
+        _add(other, "unsaved")
+    finally:
+        server.gate.set()
+        settle(dock)
+    assert layer.isEditable() and not layer.isModified()
+    assert path.read_bytes() == saved
+    assert other.isEditable() and other.isModified()
+    assert [f["name"] for f in other.getFeatures()] == ["unsaved"]
+    assert other.dataProvider().featureCount() == 0
+    assert _new(dock, before, f"{fid} → 99.")
+    assert _new(dock, before, "could not be stored locally")
+    assert dock.has_unsynced_edits(layer)
+
+    ok, errors = project.rollBack()
+    assert ok, errors
+    assert not other.isEditable()
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+
+
+@pytest.mark.parametrize("save", [False, True])
+def test_an_id_swap_by_a_duplicate_survives_the_original_reopening(
+    loaded, tmp_path, save
+):
+    dock, layer = loaded(server := _Server())
+    assert layer.rollBack()
+    project = QgsProject.instance()
+    original = layer.id()
+    path = str(tmp_path / "original.qgz")
+    assert project.write(path)
+    copy = project.addMapLayer(layer.clone())
+    project.removeMapLayer(original)
+    assert copy.startEditing()
+    _swap_ids(copy)
+    if save:
+        assert copy.commitChanges()
+        assert _in_file(copy)[1][1]["name"] == "C"
+    else:
+        assert copy.rollBack()
+    project.clear()
+    assert project.read(path)
+    layer = project.mapLayer(original)
+    dock.iface.setActiveLayer(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert dock.has_unsynced_edits(layer) == save
+    if not save:
+        assert layer.startEditing()
+        _rename(layer, 2, "D")
+        dock.sync_active_layer()
+        settle(dock)
+        assert server.writes == [
+            (
+                "PATCH",
+                "/api/datasets/roads/features/2",
+                _guard("loaded-2"),
+                {"properties": {"name": "D"}},
+            )
+        ]
+
+
+def test_an_id_swap_written_without_a_save_completion_blocks_a_retry(loaded):
+    dock, layer = loaded(server := _Server())
+    _swap_ids(layer)
+    # Simulate a failure after the provider has written the attributes but
+    # before QGIS reports a successful save.
+    layer.committedAttributeValuesChanges.connect(lambda *_: layer.blockSignals(True))
+    try:
+        assert layer.commitChanges()
+        assert layer.signalsBlocked()
+    finally:
+        layer.blockSignals(False)
+    assert _in_file(layer)[1][1]["name"] == "C"
+    assert layer.startEditing()
+    assert layer.commitChanges()
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_undoing_an_id_change_sends_only_the_other_edit(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    _rename(layer, 2, "D")
+    index = layer.fields().indexOf("_geolens_gid")
+    assert layer.changeAttributeValue(_fid(layer, 1), index, 2)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    layer.undoStack().undo()
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/2",
+            _guard("loaded-2"),
+            {"properties": {"name": "D"}},
+        )
+    ]
+
+
+def test_a_cleared_copy_can_replace_a_deleted_feature_after_confirmation(
+    loaded, monkeypatch
+):
+    dock, layer = loaded(server := _Server())
+    first = _fid(layer, 1)
+    copy = layer.getFeature(first)
+    copy.setAttribute("_geolens_gid", None)
+    copy.setAttribute("name", "copy")
+    assert layer.deleteFeature(first)
+    assert layer.addFeature(copy)
+    assert layer.commitChanges()
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(answers))
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert server.writes == [
+        ("DELETE", "/api/datasets/roads/features/1", _guard("loaded-1"), None),
+        (
+            "POST",
+            "/api/datasets/roads/features/",
+            {},
+            {
+                "type": "Feature",
+                "geometry": FEATURES[0]["geometry"],
+                "properties": {
+                    "name": "copy",
+                    "score": 1.5,
+                    "seen": "2024-01-02T10:11:12.000",
+                },
+            },
+        ),
+    ]
+    assert layer.getFeature(_fid(layer, 99))["name"] == "copy"
+    assert not dock.has_unsynced_edits(layer)
+
+
+def _replace_and_reopen_without_ids(
+    dock, layer, tmp_path, *, subset="", copies=(1,), surviving_ids=()
+):
+    project = QgsProject.instance()
+    original = layer.id()
+    path = str(tmp_path / "replacement.qgz")
+    assert project.write(path)
+    if subset:
+        assert layer.rollBack()
+        assert layer.setSubsetString(subset)
+        assert layer.startEditing()
+    replacements = [layer.getFeature(_fid(layer, gid)) for gid in copies]
+    assert layer.deleteFeatures([f.id() for f in layer.getFeatures()])
+    for replacement in replacements:
+        replacement.setAttribute("_geolens_gid", None)
+        assert layer.addFeature(replacement)
+    assert layer.commitChanges()
+    if subset:
+        assert layer.setSubsetString("")
+    file = Path(layer.source().split("|")[0])
+    project.clear()
+    # Some versions of the GeoJSON driver keep explicit nulls. Removing a
+    # surviving non-null ID instead simulates a lost column.
+    data = json.loads(file.read_text())
+    rows = data["features"]
+    assert len(rows) == len(copies) + len(surviving_ids)
+    ids = [row["properties"].pop("_geolens_gid", None) for row in rows]
+    assert {gid for gid in ids if gid is not None} == set(surviving_ids)
+    file.write_text(json.dumps(data))
+    assert project.read(path)
+    layer = project.mapLayer(original)
+    dock.iface.setActiveLayer(layer)
+    assert "_geolens_gid" not in layer.fields().names()
+    return layer
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+def test_renaming_another_field_cannot_assign_ids_to_replacements(
+    loaded, monkeypatch, tmp_path, saved_first
+):
+    features = [
+        {**f, "properties": {**f["properties"], "rank": 3 - f["id"]}} for f in FEATURES
+    ]
+    monkeypatch.setitem(globals(), "FEATURES", features)
+    dock, layer = loaded(server := _Server())
+    layer = _replace_and_reopen_without_ids(dock, layer, tmp_path, copies=(1, 2))
+    shown = _shown(dock)
+    assert layer.startEditing()
+    assert layer.renameAttribute(layer.fields().indexOf("rank"), "_geolens_gid")
+    assert not layer.editBuffer().changedAttributeValues()
+    assert {f["name"]: f["_geolens_gid"] for f in layer.getFeatures()} == {
+        "A": 2,
+        "C": 1,
+    }
+    if saved_first:
+        assert layer.commitChanges()
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert _new(dock, shown, "_geolens_gid")
+    assert dock.has_unsynced_edits(layer)
+    if not saved_first:
+        assert layer.isModified()
+
+
+def test_deleting_every_visible_row_does_not_prove_a_filtered_file_was_empty(
+    loaded, monkeypatch, tmp_path
+):
+    dock, layer = loaded(server := _Server())
+    layer = _replace_and_reopen_without_ids(
+        dock, layer, tmp_path, subset="\"name\" = 'A'", surviving_ids=(2,)
+    )
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: pytest.fail("Hidden row lost its ID")
+    )
+    shown = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert _new(dock, shown, "_geolens_gid")
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("subset", ["", '"score" > 0'])
+def test_a_blank_id_after_replacing_every_row_can_be_omitted_by_geojson(
+    loaded, monkeypatch, tmp_path, subset
+):
+    dock, layer = loaded(server := _Server())
+    layer = _replace_and_reopen_without_ids(dock, layer, tmp_path, subset=subset)
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(answers))
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert server.writes == [
+        ("DELETE", "/api/datasets/roads/features/1", _guard("loaded-1"), None),
+        ("DELETE", "/api/datasets/roads/features/2", _guard("loaded-2"), None),
+        (
+            "POST",
+            "/api/datasets/roads/features/",
+            {},
+            {
+                "type": "Feature",
+                "geometry": FEATURES[0]["geometry"],
+                "properties": {
+                    "name": "A",
+                    "score": 1.5,
+                    "seen": "2024-01-02T10:11:12.000",
+                },
+            },
+        ),
+    ]
+    assert layer.getFeature(_fid(layer, 99))["name"] == "A"
+    assert set(server.features) == set(server.versions) == {99}
+    assert not dock.has_unsynced_edits(layer)
+
+
+def test_sync_button_warns_about_older_servers_before_sync(loaded):
+    dock, _ = loaded(_Server())
+    button = dock.sync_button
+    assert "feature layers added with Add features" in button.toolTip()
+    assert UPGRADE_WARNING in button.toolTip()
+    assert UPGRADE_WARNING in button.accessibleDescription()
+
+
+@pytest.mark.parametrize("count, noun", [(1, "feature"), (2, "features")])
+def test_delete_warning_precedes_confirmation(loaded, monkeypatch, count, noun):
+    dock, layer = loaded(server := _Server())
+    assert layer.deleteFeatures([_fid(layer, gid) for gid in range(1, count + 1)])
+    questions = []
+
+    def decline(parent, title, text):
+        questions.append(text)
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", decline)
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    assert len(questions) == 1
+    assert questions[0].startswith(UPGRADE_WARNING)
+    number = QLocale().toString(count)
+    assert questions[0].endswith(
+        f"Synchronizing will delete {number} server {noun}. Continue?"
+    )
+
+
+def test_deleting_all_features_still_requires_confirmation(loaded, monkeypatch):
+    dock, layer = loaded(server := _Server())
+    assert layer.deleteFeatures([_fid(layer, 1), _fid(layer, 2)])
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(answers))
+    dock.sync_active_layer()
+    settle(dock)
+    assert not server.writes
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == [
+        (
+            "DELETE",
+            f"/api/datasets/roads/features/{gid}",
+            _guard(f"loaded-{gid}"),
+            None,
+        )
+        for gid in (1, 2)
+    ]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_zero_is_bracketed_and_updated_by_its_own_version(loaded, changed):
+    server = _Server()
+    server.detail = {"id": "roads", "origin": "postgis"}
+    server.features = {0: dict(FEATURES[0], id=0), 2: FEATURES[1]}
+    server.versions = {0: "zero", 2: "two"}
+    reads = []
+
+    def serve(request, timeout):
+        url = urlparse(request.full_url)
+        query = parse_qs(url.query)
+        if url.path.endswith("/rows/") and query.get("gid") == ["0"]:
+            reads.append("zero")
+        response = server(request, timeout)
+        if url.path.endswith("/items") and query["limit"] != ["1"]:
+            reads.append("download")
+            if changed:
+                server.versions[0] = "changed"
+        return response
+
+    dock, layer = loaded(serve)
+    assert reads == ["zero", "download", "zero"]
+    assert layer.featureCount() == 2
+    _rename(layer, 0, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    if changed:
+        assert layer.id() not in dock.baselines
+        assert not dock.sync_button.isEnabled()
+        assert server.writes == []
+        return
+    if not layer.isEditable():
+        assert layer.startEditing()
+    _rename(layer, 0, "D")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/0",
+            _guard(version),
+            {"properties": {"name": name}},
+        )
+        for name, version in [("B", "zero"), ("D", "patched-0-1")]
+    ]
+
+
+@pytest.mark.parametrize("west, expected", [(0, [0, 2]), (1, [2, 3]), (-2, [-1, 0])])
+def test_filtered_zero_after_a_negative_probe(west, expected):
+    from geolens_qgis.client import GeoLensClient
+
+    server = _Server()
+    server.detail = {"id": "roads", "origin": "postgis"}
+    server.features = {
+        gid: dict(
+            FEATURES[0], id=gid, geometry={"type": "Point", "coordinates": [gid, 0]}
+        )
+        for gid in (-1, 0, 2, 3)
+    }
+    server.versions = {gid: f"v{gid}" for gid in server.features}
+    bbox = (west, -1, 4, 1)
+    visible = [gid for gid in server.features if west <= gid <= 4]
+    filtered = _Server()
+    filtered.versions = {gid: server.versions[gid] for gid in visible}
+    pages = []
+
+    def serve(request, timeout):
+        url = urlparse(request.full_url)
+        query = parse_qs(url.query)
+        if url.path.endswith("/items"):
+            if "bbox" in query:
+                assert query["bbox"] == [f"{west},-1,4,1"]
+                assert query["limit"] == ["2"]
+                gids = visible[:2]
+            else:
+                assert query["limit"] == ["1"]
+                gids = [-1]
+            items = [server.features[gid] for gid in gids]
+            body = {"type": "FeatureCollection", "features": items}
+            return BytesIO(json.dumps(body).encode())
+        if url.path.endswith("/rows/"):
+            polygon = json.loads(query["filter"][0])["args"][1]
+            xs, ys = zip(*polygon["coordinates"][0])
+            assert (min(xs), min(ys), max(xs), max(ys)) == bbox
+            pages.append((query.get("gid"), query.get("after"), query["limit"]))
+            return filtered(request, timeout)
+        return server(request, timeout)
+
+    client = GeoLensClient("https://gis.example.org", opener=serve)
+    with ThreadPoolExecutor(1) as worker:
+        task = worker.submit(geolens_dock._download_features, client, "roads", 2, bbox)
+        collection, _, _, _, _, snapshots = task.result()
+    assert [item["id"] for item in collection["features"]] == expected
+    remaining = "1" if 0 in visible else "2"
+    assert pages == [(["0"], None, ["1"]), (None, ["0"], [remaining])] * 2
+    if -1 in expected:
+        assert snapshots is None
+    else:
+        assert {gid: snapshots[gid][0] for gid in snapshots} == {
+            gid: server.versions[gid] for gid in expected
+        }
+
+
+def test_the_full_64_bit_server_id_addresses_the_update(loaded, monkeypatch):
+    gid = 2**53 + 1
+    features = [{**FEATURES[0], "id": gid}, FEATURES[1]]
+    monkeypatch.setitem(globals(), "FEATURES", features)
+    dock, layer = loaded(server := _Server())
+    _rename(layer, gid, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == [
+        (
+            "PATCH",
+            f"/api/datasets/roads/features/{gid}",
+            _guard(f"loaded-{gid}"),
+            {"properties": {"name": "B"}},
+        )
+    ]
+
+
 def test_an_attribute_edit_sends_only_that_field(loaded):
     dock, layer = loaded(server := _Server())
     _rename(layer, 1, "B")
@@ -201,7 +981,7 @@ def test_an_attribute_edit_sends_only_that_field(loaded):
         (
             "PATCH",
             "/api/datasets/roads/features/1",
-            {"table_id": [TABLE_ID]},
+            _guard("loaded-1"),
             {"properties": {"name": "B"}},
         )
     ]
@@ -217,7 +997,7 @@ def test_a_geometry_edit_sends_only_the_geometry(loaded):
         (
             "PATCH",
             "/api/datasets/roads/features/2",
-            {"table_id": [TABLE_ID]},
+            _guard("loaded-2"),
             {"geometry": {"type": "Point", "coordinates": [5.0, 6.0]}},
         )
     ]
@@ -280,7 +1060,7 @@ def test_a_map_render_during_a_commit_never_reverts_the_edit(
                 (
                     "PATCH",
                     "/api/datasets/roads/features/2",
-                    {"table_id": [TABLE_ID]},
+                    _guard("loaded-2"),
                     {
                         "properties": {"name": "D"},
                         "geometry": {"type": "Point", "coordinates": [5, 6]},
@@ -368,6 +1148,7 @@ def test_an_edit_of_a_layer_showing_old_values_sends_only_that_edit(
     assert [(w[0], w[1][-1], w[3]) for w in server.writes[1:]] == [
         ("PATCH", str(edited), {"properties": {"score": 9.5}})
     ]
+    assert server.writes[-1][2] == _guard("patched-2-1" if edited == 2 else "loaded-1")
     geometry, values = _in_file(layer)[2]
     assert (geometry["coordinates"], values["name"]) == ([5, 6], "D")
 
@@ -487,10 +1268,9 @@ def test_an_editing_duplicate_keeps_its_own_edits_without_reverting_saves(
         assert not plan.references and not plan.to_export
         assert [issue.code for issue in plan.issues] == ["A030"]
     target = copy.source().split("|")[0]
-    assert gdal.VSIStatL(target) is not None
     dock.cleanup()
     dock.cleanup = lambda: None
-    assert gdal.VSIStatL(target) is None
+    assert gdal.VSIStatL(target) is not None
 
 
 def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(
@@ -1029,7 +1809,7 @@ def test_a_second_duplicate_can_split_from_a_memory_owner(
     _rename(second, 2, "E")
     with monkeypatch.context() as patch:
         if not disk_back:
-            patch.setattr(geolens_dock.tempfile, "TemporaryDirectory", _no_space)
+            patch.setattr(geolens_dock.tempfile, "mkdtemp", _no_space)
         QgsProject.instance().addMapLayer(second)
     assert layer.source().startswith("/vsimem/") != disk_back
     assert len({layer.source(), first.source(), second.source()}) == 3
@@ -1103,7 +1883,7 @@ def test_a_field_added_or_dropped_with_a_duplicate_sends_only_the_edits(
         (
             "PATCH",
             "/api/datasets/roads/features/2",
-            {"table_id": [TABLE_ID]},
+            _guard("loaded-2"),
             {"properties": {"score": 12.0}},
         )
     ]
@@ -1170,6 +1950,7 @@ def test_creates_omit_empty_local_fields_but_keep_known_nulls(loaded, patch):
     dock.sync_active_layer()
     settle(dock)
     assert server.writes[-1][0:2] == ("PATCH", "/api/datasets/roads/features/99")
+    assert server.writes[-1][2] == _guard("created-99")
     assert server.writes[-1][3] == {"properties": {"name": "changed"}}
     assert not dock.has_unsynced_edits(layer)
 
@@ -1383,6 +2164,7 @@ def test_first_create_on_an_empty_layer_is_never_repeated(loaded, monkeypatch, f
     dock.sync_active_layer()
     settle(dock)
     assert server.writes[-1][0:2] == ("PATCH", "/api/datasets/roads/features/99")
+    assert server.writes[-1][2] == _guard("created-99")
 
 
 def test_clearing_an_existing_value_sends_null(loaded):
@@ -1521,7 +2303,7 @@ def test_a_read_that_misses_an_edit_warns_and_a_retry_sends_it_once(
         (
             "PATCH",
             "/api/datasets/roads/features/2",
-            {"table_id": [TABLE_ID]},
+            _guard("loaded-2"),
             {"properties": {"name": "D"}},
         )
     ]
@@ -1856,11 +2638,227 @@ def test_guarded_writes_carry_the_table_id_and_precede_creates(loaded, monkeypat
     dock.sync_active_layer()
     settle(dock)
     assert [(method, path, query) for method, path, query, _ in server.writes] == [
-        ("PATCH", "/api/datasets/roads/features/1", {"table_id": [TABLE_ID]}),
-        ("DELETE", "/api/datasets/roads/features/2", {"table_id": [TABLE_ID]}),
+        ("PATCH", "/api/datasets/roads/features/1", _guard("loaded-1")),
+        ("DELETE", "/api/datasets/roads/features/2", _guard("loaded-2")),
         # GeoLens takes no table id on a create.
         ("POST", "/api/datasets/roads/features/", {}),
     ]
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_a_stale_edit_stays_local_while_another_succeeds(loaded, monkeypatch, method):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    peer = {
+        **server.features[1],
+        "properties": {**server.features[1]["properties"], "name": "Other editor"},
+    }
+    server.features[1] = peer
+    server.versions[1] = "changed-elsewhere"
+    if method == "PATCH":
+        _rename(layer, 1, "B")
+    else:
+        assert layer.deleteFeature(_fid(layer, 1))
+    _rename(layer, 2, "D")
+    before = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    stale = (
+        method,
+        "/api/datasets/roads/features/1",
+        _guard("loaded-1"),
+        {"properties": {"name": "B"}} if method == "PATCH" else None,
+    )
+    accepted = (
+        "PATCH",
+        "/api/datasets/roads/features/2",
+        _guard("loaded-2"),
+        {"properties": {"name": "D"}},
+    )
+    assert server.features.get(1) == peer
+    assert server.versions.get(1) == "changed-elsewhere"
+    assert server.features[2]["properties"]["name"] == "D"
+    assert sorted(server.writes) == sorted([stale, accepted])
+    assert "Synchronized 1/2; 1 failed" in _shown(dock)
+    assert _new(dock, before, "Feature 1 was changed or deleted in GeoLens")
+    assert _new(dock, before, "Export this layer, then use Add features")
+    assert dock.sync_button.isEnabled()
+    assert dock.has_unsynced_edits(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes[2:] == [stale]
+    assert server.features.get(1) == peer
+    assert server.versions.get(1) == "changed-elsewhere"
+    saved = _in_file(layer)
+    assert saved[2][1]["name"] == "D"
+    if method == "PATCH":
+        assert saved[1][1]["name"] == "B"
+    else:
+        assert 1 not in saved
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_two_stale_deletes_log_both_server_ids_while_an_update_succeeds(
+    loaded, monkeypatch
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    features = [dict(FEATURES[0], id=gid) for gid in (41, 72, 93)]
+    monkeypatch.setitem(globals(), "FEATURES", features)
+    dock, layer = loaded(server := _Server())
+    logged = []
+    monkeypatch.setattr(
+        geolens_dock.QgsMessageLog,
+        "logMessage",
+        lambda message, tag, level: logged.append((message, tag, level)),
+    )
+    for gid in (41, 72):
+        feature = server.features[gid]
+        server.features[gid] = {
+            **feature,
+            "properties": {**feature["properties"], "name": f"Other editor {gid}"},
+        }
+        server.versions[gid] = f"changed-{gid}"
+        assert layer.deleteFeature(_fid(layer, gid))
+    _rename(layer, 93, "Local change")
+    dock.iface.messageBar().clear_messages()
+    dock.sync_active_layer()
+    settle(dock)
+    assert "Synchronized 1/3; 2 failed" in _shown(dock)
+    assert _shown(dock).count("was changed or deleted in GeoLens") == 1
+    assert server.features[93]["properties"]["name"] == "Local change"
+    assert set(_in_file(layer)) == {93}
+    assert dock.has_unsynced_edits(layer)
+    (message, tag, level), (shown, *_) = logged
+    assert shown in _shown(dock)
+    assert (tag, level) == ("GeoLens", Qgis.MessageLevel.Warning)
+    for gid in (41, 72):
+        assert f"Feature {gid} was changed or deleted in GeoLens" in message
+    assert "Other editor" not in message and "Local change" not in message
+    assert "Read it again." not in message
+    dock.sync_active_layer()
+    settle(dock)
+    assert sorted(server.writes[3:]) == [
+        ("DELETE", f"/api/datasets/roads/features/{gid}", _guard(f"loaded-{gid}"), None)
+        for gid in (41, 72)
+    ]
+    for gid in (41, 72):
+        assert server.features[gid]["properties"]["name"] == f"Other editor {gid}"
+        assert server.versions[gid] == f"changed-{gid}"
+    assert server.patch_count == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"id": 1, "table_id": TABLE_ID},
+        {"id": 1, "table_id": TABLE_ID, "feature_version": True},
+        {"id": 2, "table_id": TABLE_ID, "feature_version": "unrelated"},
+        {"id": 1, "table_id": "777", "feature_version": "unrelated"},
+    ],
+    ids=["missing-version", "invalid-version", "wrong-feature", "wrong-table"],
+)
+def test_an_incomplete_patch_reply_cannot_authorize_another_edit(loaded, reply):
+    dock, layer = loaded(server := _Server())
+    server.answers["PATCH"] = (200, json.dumps(reply).encode())
+    warning = "couldn't verify the new version of feature 1"
+    before = _shown(dock)
+    _rename(layer, 1, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert _new(dock, before, warning)
+    assert layer.startEditing()
+    _rename(layer, 1, "B again")
+    before = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert _new(dock, before, warning)
+    assert server.writes == [
+        (
+            "PATCH",
+            "/api/datasets/roads/features/1",
+            _guard("loaded-1"),
+            {"properties": {"name": "B"}},
+        )
+    ]
+    assert layer.getFeature(_fid(layer, 1))["name"] == "B again"
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_create_without_a_version_keeps_its_id_but_blocks_edits(
+    loaded, monkeypatch, method, moved
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    lookups = []
+
+    def serve(request, timeout):
+        response = server(request, timeout)
+        if (
+            request.get_method() == "GET"
+            and urlparse(request.full_url).path == "/api/datasets/roads/features/99"
+        ):
+            lookups.append(request.full_url)
+        if request.get_method() != "POST":
+            return response
+        created = json.load(response)
+        del created["feature_version"]
+        # Coordinates rounded for GeoJSON can mask a later geometry change.
+        if moved:
+            server.features[99]["geometry"] = {"type": "Point", "coordinates": [8, 7]}
+        server.versions[99] = "changed-elsewhere"
+        return BytesIO(json.dumps(created).encode())
+
+    dock, layer = loaded(serve)
+    warning = "couldn't verify the new version of feature 99"
+    before = _shown(dock)
+    _add(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert _new(dock, before, warning)
+    assert _in_file(layer)[99][1]["name"] == "new"
+    assert not dock.has_unsynced_edits(layer)
+    assert layer.startEditing()
+    if method == "PATCH":
+        _rename(layer, 99, "changed")
+    else:
+        assert layer.deleteFeature(_fid(layer, 99))
+    before = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert _new(dock, before, warning)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    assert lookups == []
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_each_patch_uses_the_last_acknowledged_version(loaded):
+    dock, layer = loaded(server := _Server())
+    for name, version in (
+        ("B", "loaded-1"),
+        ("D", "patched-1-1"),
+        ("E", "patched-1-2"),
+    ):
+        if not layer.isEditable():
+            assert layer.startEditing()
+        _rename(layer, 1, name)
+        dock.sync_active_layer()
+        settle(dock)
+        assert server.writes[-1] == (
+            "PATCH",
+            "/api/datasets/roads/features/1",
+            _guard(version),
+            {"properties": {"name": name}},
+        )
+        assert not dock.has_unsynced_edits(layer)
+    assert len(server.writes) == 3
 
 
 def test_a_replaced_dataset_stops_the_sync_and_keeps_the_edits(loaded):
@@ -1879,12 +2877,459 @@ def test_a_replaced_dataset_stops_the_sync_and_keeps_the_edits(loaded):
     assert "replaced on the GeoLens server" in _shown(dock)
 
 
-def test_a_server_without_table_ids_syncs_without_one(loaded):
+def test_a_server_without_table_ids_disables_sync(loaded):
     dock, layer = loaded(server := _Server(table_ids=[None], created_in=None))
     _rename(layer, 1, "B")
     dock.sync_active_layer()
     settle(dock)
-    assert [(method, query) for method, _, query, _ in server.writes] == [("PATCH", {})]
+    assert server.writes == []
+    assert layer.id() not in dock.baselines
+    assert not dock.sync_button.isEnabled()
+    assert "couldn't verify the feature versions" in _shown(dock)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["missing", "null", "malformed", "incomplete", "wrong table", "moved"],
+)
+def test_unverified_versions_disable_sync_on_load(loaded, qgis_iface, problem):
+    server = _Server()
+
+    def serve(request, timeout):
+        url = urlparse(request.full_url)
+        response = server(request, timeout)
+        if problem == "moved":
+            if url.path.endswith("/items") and parse_qs(url.query)["limit"] != ["1"]:
+                # Only the geometry changed while the downloaded copy was in flight.
+                server.features[2] = {
+                    **server.features[2],
+                    "geometry": {"type": "Point", "coordinates": [5, 6]},
+                }
+                server.versions[2] = "moved"
+            return response
+        if url.path != "/api/datasets/roads/rows/":
+            return response
+        page = json.load(response)
+        if problem == "missing":
+            del page["feature_versions"]
+        elif problem == "null":
+            page["feature_versions"][1] = None
+        elif problem == "malformed":
+            page["feature_versions"][1] = 123
+        elif problem == "incomplete":
+            page["feature_versions"].pop()
+        elif problem == "wrong table":
+            page["table_id"] = "777"
+        return BytesIO(json.dumps(page).encode())
+
+    before = _shown(SimpleNamespace(iface=qgis_iface))
+    dock, layer = loaded(serve)
+    assert layer.featureCount() == 2
+    assert layer.id() not in dock.baselines
+    assert layer.customProperty("geolens/editable") is False
+    assert not dock.sync_button.isEnabled()
+    assert _new(dock, before, "couldn't verify the feature versions")
+    assert _new(dock, before, "you need edit access to the dataset")
+    assert _new(dock, before, "must run GeoLens 1.38 or later")
+    assert layer.readOnly() and not layer.isEditable()
+    assert not layer.startEditing()
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+
+
+@pytest.mark.parametrize(
+    "case, text",
+    [
+        ("conflict", "was changed or deleted in GeoLens"),
+        ("replaced", "your edits weren't sent"),
+        ("rolled back", "Nothing was sent"),
+        ("refused", "HTTP 400"),
+        ("lost column", "can't match the feature IDs"),
+        ("filter", "Clear the filter"),
+        ("sent", "Synchronized 1 change to GeoLens."),
+    ],
+)
+def test_only_messages_about_unsent_edits_stay_and_are_logged(
+    loaded, monkeypatch, case, text
+):
+    dock, layer = loaded(server := _Server(replaced=case == "replaced"))
+    pushed, logged = [], []
+    monkeypatch.setattr(
+        dock.iface.messageBar(),
+        "pushMessage",
+        lambda _title, text, level, duration: pushed.append((text, duration)),
+    )
+    monkeypatch.setattr(
+        geolens_dock.QgsMessageLog, "logMessage", lambda text, *_: logged.append(text)
+    )
+    _rename(layer, 1, "B")
+    if case == "conflict":
+        server.versions[1] = "changed-elsewhere"
+    elif case == "rolled back":
+        server.returns_versions = False
+    elif case == "refused":
+        server.answers["PATCH"] = (400, {"detail": "Not allowed"})
+    elif case == "lost column":
+        assert layer.deleteAttribute(layer.fields().indexOf("_geolens_gid"))
+    elif case == "filter":
+        assert layer.commitChanges()
+        assert layer.setSubsetString("name = 'B'")
+    dock.sync_active_layer()
+    settle(dock)
+    ((shown, duration),) = pushed
+    assert (duration == 0) == (case != "sent")
+    assert any(text in line for line in (logged if duration == 0 else [shown]))
+    assert bool(logged) == (case != "sent")
+
+
+@pytest.mark.parametrize("origin", ["upload", "postgis"])
+def test_an_edit_of_a_feature_someone_deleted_is_a_conflict(loaded, origin):
+    server = _Server()
+    server.detail["origin"] = origin
+    gone = []
+
+    def serve(request, timeout):
+        path = urlparse(request.full_url).path
+        if gone and path == "/api/datasets/roads/features/1":
+            if request.get_method() == "GET":
+                return _error(request, 404, {"detail": "Feature not found"})
+            detail = {"code": "feature_changed", "message": "Read it again."}
+            return _error(request, 409, {"detail": detail})
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    _rename(layer, 1, "B")
+    gone.append(True)
+    before = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert _new(dock, before, "Feature 1 was changed or deleted in GeoLens")
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_an_empty_layer_is_editable_only_if_the_server_returns_versions(
+    loaded, monkeypatch, supported
+):
+    monkeypatch.setitem(globals(), "FEATURES", [])
+    server = _Server()
+    server.returns_versions = supported
+    dock, layer = loaded(server)
+    assert layer.featureCount() == 0
+    assert layer.readOnly() != supported
+    assert layer.isEditable() == supported
+    assert (layer.id() in dock.baselines) == supported
+    assert layer.customProperty("geolens/editable") is supported
+
+
+@pytest.mark.parametrize("origin", ["upload", "postgis"])
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_a_server_that_stopped_returning_versions_gets_no_writes(
+    loaded, monkeypatch, method, origin
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    server.detail["origin"] = origin
+    dock, layer = loaded(server)
+    server.returns_versions = False
+    if method == "PATCH":
+        _rename(layer, 1, "B")
+    else:
+        assert layer.deleteFeature(_fid(layer, 1))
+    _add(layer)
+    for _ in range(2):
+        before = _shown(dock)
+        dock.sync_active_layer()
+        settle(dock)
+        assert _new(dock, before, "Nothing was sent")
+        assert _new(dock, before, "a version before 1.38")
+    assert server.writes == []
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_a_failed_version_check_before_the_first_write_sends_nothing(loaded):
+    server = _Server()
+    failing = []
+
+    def serve(request, timeout):
+        if failing and urlparse(request.full_url).path.endswith("/rows/"):
+            return _error(request, 503, {"detail": "Database unavailable"})
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    _rename(layer, 1, "B")
+    failing.append(True)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert dock.has_unsynced_edits(layer)
+    failing.clear()
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["PATCH"]
+    assert not dock.has_unsynced_edits(layer)
+
+
+def test_a_reply_without_a_version_stops_the_remaining_edits(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    reply = {"id": 1, "table_id": TABLE_ID}
+    server.answers["PATCH"] = (200, json.dumps(reply).encode())
+    before = _shown(dock)
+    _rename(layer, 1, "B")
+    assert layer.deleteFeature(_fid(layer, 2))
+    _add(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [(method, path) for method, path, *_ in server.writes] == [
+        ("PATCH", "/api/datasets/roads/features/1")
+    ]
+    assert _new(dock, before, "Updated (server ID) 1.")
+    assert _new(dock, before, "the other edits weren't sent")
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+@pytest.mark.parametrize("edit", ["split", "duplicate"])
+def test_a_split_or_duplicated_feature_syncs_as_a_new_one(loaded, edit, saved_first):
+    dock, layer = loaded(server := _Server(features=LINES))
+    layer.selectByIds([_fid(layer, 1)])
+    if edit == "split":
+        cut = [QgsPointXY(5, -1), QgsPointXY(5, 1)]
+        assert layer.splitFeatures(cut) == Qgis.GeometryOperationResult.Success
+    else:
+        QgsVectorLayerUtils.duplicateFeature(
+            layer, layer.getFeature(_fid(layer, 1)), QgsProject.instance()
+        )
+    _rename(layer, 2, "D")
+    if saved_first:
+        assert layer.commitChanges()
+    dock.sync_active_layer()
+    settle(dock)
+    updated = ["PATCH", "PATCH"] if edit == "split" else ["PATCH"]
+    assert [method for method, *_ in server.writes] == [*updated, "POST"]
+    assert "_geolens_gid" not in json.dumps(server.writes)
+    assert server.features[2]["properties"]["name"] == "D"
+    assert server.features[1]["properties"]["name"] == "A"
+    assert server.features[99]["properties"]["name"] == "A"
+    lengths = [
+        abs(line[-1][0] - line[0][0])
+        for line in (server.features[g]["geometry"]["coordinates"] for g in (1, 99))
+    ]
+    assert lengths == ([5, 5] if edit == "split" else [10, 10])
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "untouched",
+        "undone",
+        "reverted",
+        "sent",
+        "unsent",
+        "refused",
+        "removed field",
+        "bad ids",
+        "separated",
+    ],
+)
+def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
+    dock, layer = loaded(server := _Server())
+    if case == "separated":
+        _rename(layer, 1, "B")
+        assert layer.commitChanges()
+        copy = layer.clone()
+        assert copy.startEditing()
+        original = layer.source()
+        QgsProject.instance().addMapLayer(copy)
+        assert layer.source() != original
+        assert copy.rollBack()
+    elif case == "bad ids":
+        _swap_ids(layer)
+        _rename(layer, 1, "B")
+        assert layer.commitChanges()
+        assert layer.id() not in dock.baselines
+    elif case == "untouched":
+        assert layer.rollBack()
+    else:
+        _rename(layer, 1, "B")
+        if case == "removed field":
+            assert layer.deleteAttribute(layer.fields().indexOf("score"))
+        assert layer.rollBack() if case == "undone" else layer.commitChanges()
+    if case == "reverted":
+        assert layer.startEditing()
+        _rename(layer, 1, "A")
+        assert layer.commitChanges()
+    if case == "refused":
+        server.versions[1] = "changed-elsewhere"
+    if case in ("reverted", "sent", "refused", "removed field"):
+        dock.sync_active_layer()
+        settle(dock)
+        assert dock.has_unsynced_edits(layer) == (case in ("refused", "removed field"))
+    file = Path(layer.source().split("|")[0])
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    if case in ("untouched", "undone", "reverted", "sent"):
+        assert not file.exists()
+    else:
+        assert "B" in [props["name"] for _, props in _in_file(layer).values()]
+
+
+@pytest.mark.parametrize("sent", ["PATCH", "POST", "DELETE", "DELETE question"])
+def test_an_edit_saved_while_a_sync_runs_survives_unloading(loaded, monkeypatch, sent):
+    dock, layer = loaded(server := _Server())
+
+    def save_another_edit():
+        # Project Properties lets the user clear the lock a sync sets.
+        assert layer.setReadOnly(False)
+        assert layer.startEditing()
+        _rename(layer, 1, "later")
+        assert layer.commitChanges()
+
+    def confirm(*_):
+        if sent == "DELETE question":
+            save_another_edit()
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    if sent == "PATCH":
+        _rename(layer, 1, "B")
+    elif sent == "POST":
+        _add(layer)
+    else:
+        assert layer.deleteFeature(_fid(layer, 2))
+    assert layer.commitChanges()
+    before = _shown(dock)
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: save again during the request
+        if sent != "DELETE question":
+            assert layer.readOnly()
+            save_another_edit()
+    finally:
+        server.gate.set()
+        settle(dock)
+    assert _new(dock, before, "Synchronized 1 change")
+    assert len(server.writes) == 1
+    assert dock.has_unsynced_edits(layer)
+    assert not layer.isEditable()
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert _in_file(layer)[1][1]["name"] == "later"
+
+
+@pytest.mark.parametrize("edited", ["before", "after"])
+@pytest.mark.parametrize("storage", ["file", "memory"])
+def test_a_layer_in_edit_mode_can_still_be_saved_after_the_plugin_unloads(
+    loaded, monkeypatch, storage, edited
+):
+    dock, layer = loaded(_Server())
+    if storage == "memory":
+        copy = layer.clone()
+        assert copy.startEditing()
+        monkeypatch.setattr(shutil, "copyfile", _no_space)
+        QgsProject.instance().addMapLayer(copy)
+        assert layer.source().startswith("/vsimem/")
+    if edited == "before":
+        _rename(layer, 1, "B")
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    if edited == "after":
+        _rename(layer, 1, "B")
+    assert layer.commitChanges()
+    assert geolens_dock._saved_features(layer)[0][1][1]["name"] == "B"
+
+
+def test_unloading_keeps_a_file_that_two_layers_could_not_share(loaded, monkeypatch):
+    dock, layer = loaded(_Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _no_storage(monkeypatch)
+    QgsProject.instance().addMapLayer(copy)
+    assert "could not separate" in _shown(dock)
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert set(_in_file(layer)) == {1, 2}
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+@pytest.mark.parametrize("origin", ["postgis", None])
+def test_the_version_matches_but_the_downloaded_geometry_changed(
+    loaded, monkeypatch, origin, method
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    server.detail = {"id": "roads", "origin": origin}
+    moved = {"type": "Point", "coordinates": [5, 6]}
+
+    def serve(request, timeout):
+        response = server(request, timeout)
+        url = urlparse(request.full_url)
+        if url.path.endswith("/items") and parse_qs(url.query)["limit"] != ["1"]:
+            # The point moved and returned between the two version reads.
+            page = json.load(response)
+            page["features"][1]["geometry"] = moved
+            return BytesIO(json.dumps(page).encode())
+        return response
+
+    dock, layer = loaded(serve)
+    assert _in_file(layer)[2][0] == moved
+    _rename(layer, 1, "B")
+    if method == "PATCH":
+        _rename(layer, 2, "D")
+    else:
+        assert layer.deleteFeature(_fid(layer, 2))
+
+    def check_conflict():
+        before = _shown(dock)
+        dock.sync_active_layer()
+        settle(dock)
+        assert _new(dock, before, "Feature 2 was changed or deleted in GeoLens")
+        assert dock.has_unsynced_edits(layer)
+        assert server.writes == [
+            (
+                "PATCH",
+                "/api/datasets/roads/features/1",
+                _guard("loaded-1"),
+                {"properties": {"name": "B"}},
+            )
+        ]
+
+    check_conflict()
+    # Matching geometry on retry cannot authorize a different version.
+    server.features[2] = {**server.features[2], "geometry": moved}
+    server.versions[2] = "changed-elsewhere"
+    check_conflict()
+
+
+def test_an_empty_table_replaced_before_the_first_create_gets_no_writes(
+    loaded, monkeypatch
+):
+    monkeypatch.setitem(globals(), "FEATURES", [])
+    dock, layer = loaded(server := _Server())
+    assert layer.customProperty("geolens/table_id") == TABLE_ID
+    assert layer.addAttribute(QgsField("name", QMetaType.Type.QString))
+    feature = QgsFeature(layer.fields())
+    feature.setAttribute("name", "new")
+    assert layer.addFeature(feature)
+    server.rows_table_id = "777"
+    before = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert layer.id() not in dock.baselines
+    assert _new(dock, before, "replaced on the GeoLens server")
+    assert [f["name"] for f in layer.getFeatures()] == ["new"]
+    assert dock.has_unsynced_edits(layer)
 
 
 def test_a_replaced_dataset_gets_no_new_features(loaded):
@@ -2096,3 +3541,58 @@ def test_a_removed_field_counts_as_an_unsynced_edit(loaded, monkeypatch):
 
     monkeypatch.setattr(geolens_dock, "_exported_features", without_score)
     assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("blocked", ["GET", "PATCH"])
+def test_unloading_during_sync_stops_the_next_write(loaded, monkeypatch, blocked):
+    import time
+
+    from qgis.PyQt.QtTest import QTest
+
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    if blocked == "GET":
+        server.detail["origin"] = "postgis"
+    reached = threading.Event()
+    release = threading.Event()
+    timed_out = False
+    target = None
+
+    def serve(request, timeout):
+        nonlocal timed_out
+        response = server(request, timeout)
+        if (request.get_method(), urlparse(request.full_url).path) == target:
+            reached.set()
+            # test-wait: hold the snapshot or first write response through unload.
+            timed_out = not release.wait(10)
+        return response
+
+    dock, layer = loaded(serve)
+    gid = 2 if blocked == "GET" else 1
+    target = (blocked, f"/api/datasets/roads/features/{gid}")
+    if blocked == "PATCH":
+        _rename(layer, 1, "B")
+    assert layer.deleteFeature(_fid(layer, 2))
+    try:
+        dock.sync_active_layer()
+        assert reached.wait(5)  # test-wait: unload with the request in flight.
+        assert layer.readOnly()
+        dock.cleanup()
+        dock.cleanup = lambda: None
+        assert not layer.readOnly()
+        assert dock._dropped
+        before = _shown(dock)
+    finally:
+        release.set()
+        deadline = time.monotonic() + 10
+        while dock._pending or dock._dropped:
+            assert time.monotonic() < deadline
+            QTest.qWait(10)  # test-wait: deliver the dropped task's completion.
+    assert not timed_out
+    assert [method for method, *_ in server.writes] == (
+        [] if blocked == "GET" else ["PATCH"]
+    )
+    assert _shown(dock) == before
+    assert not layer.readOnly()

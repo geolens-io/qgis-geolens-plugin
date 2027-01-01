@@ -6,8 +6,10 @@ import socket
 import tempfile
 import threading
 import time
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+from unittest.mock import Mock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request
@@ -571,6 +573,13 @@ class _FakeGeoLens:
                     }
                 ],
             },
+            "/api/datasets/roads": {"id": "roads", "origin": "upload"},
+            "/api/datasets/roads/rows/": {
+                "table_id": "4242",
+                "rows": [{"gid": 1}],
+                "feature_versions": ["loaded-1"],
+                "next_cursor": None,
+            },
             "/api/datasets/roads/features/1": {
                 "type": "Feature",
                 "id": 1,
@@ -785,9 +794,9 @@ def _recording_messages(dock):
     messages = []
     show = dock._message
 
-    def record(text, level=Qgis.MessageLevel.Info):
+    def record(text, *args, **kwargs):
         messages.append(text)
-        show(text, level)
+        show(text, *args, **kwargs)
 
     dock._message = record
     return messages
@@ -1636,7 +1645,7 @@ class _RecordingGeoLens(_FakeGeoLens):
     def __call__(self, request, timeout=0):
         if request.get_method() != "GET":
             self.writes.append((request.get_method(), request.full_url))
-            return BytesIO(b"{}")
+            return BytesIO(b'{"id":1,"table_id":"4242","feature_version":"patched-1"}')
         self.reads.append(request.full_url)
         return super().__call__(request, timeout)
 
@@ -1739,9 +1748,132 @@ def test_sync_after_reconnecting_to_the_same_server_sends_the_edit(
         assert [(method, urlparse(url).path) for method, url in opener.writes] == [
             ("PATCH", "/api/datasets/roads/features/1")
         ]
+        assert parse_qs(urlparse(opener.writes[0][1]).query) == {
+            "table_id": ["4242"],
+            "expected_feature_version": ["loaded-1"],
+        }
     finally:
         dock.cleanup()
         QgsProject.instance().clear()
+
+
+@pytest.mark.parametrize(
+    "abandon, last_read",
+    [
+        ("switch", 1),
+        ("switch", 2),
+        ("switch", 3),
+        ("replace", 4),
+        ("cleanup", 5),
+        ("cleanup", 6),
+        ("switch", 7),
+        ("late", 7),
+    ],
+)
+def test_abandoned_feature_download_stops_between_requests(
+    qgis_iface, clean_profile_settings, monkeypatch, abandon, last_read
+):
+    from geolens_qgis.dialogs import geolens_dock
+
+    server = _RecordingGeoLens()
+    tasks = []
+    active = False
+    cleaned = False
+    reached = threading.Event()
+    release = threading.Event()
+
+    def serve(request, timeout):
+        response = server(request, timeout)
+        if not active or len(server.reads) != last_read or abandon == "late":
+            return response
+        reached.set()
+        # test-wait: hold this response until the GUI thread drops the download.
+        assert release.wait(10)
+
+        # Both pagers have another request to make even though this response
+        # arrives after the dock has discarded the download.
+        if last_read in (3, 7):
+            return BytesIO(
+                json.dumps(
+                    {
+                        "table_id": "4242",
+                        "rows": [{"gid": i} for i in range(1, 501)],
+                        "feature_versions": ["v"] * 500,
+                        "next_cursor": 500,
+                    }
+                ).encode()
+            )
+        if last_read == 4:
+            page = json.load(response)
+            page["links"] = [{"rel": "next", "href": "?after_gid=1"}]
+            return BytesIO(json.dumps(page).encode())
+        return response
+
+    # Run a task and deliver its completion separately, without a timer race.
+    def make_task(description, run, on_finished, flags):
+        return Mock(run=run, finish=on_finished)
+
+    dock = geolens_dock.GeoLensDock(qgis_iface, opener=serve)
+    try:
+        dock.use_server("https://gis.example.org")
+        dock.connect_server()
+        settle(dock)
+        _select(dock, "Roads")
+        dock.view_only.setChecked(False)
+        app = Mock()
+        app.taskManager.return_value.addTask.side_effect = tasks.append
+        task_type = Mock()
+        task_type.fromFunction.side_effect = make_task
+        monkeypatch.setattr(geolens_dock, "QgsTask", task_type)
+        monkeypatch.setattr(geolens_dock, "QgsApplication", app)
+        added = Mock()
+        monkeypatch.setattr(dock, "_add_feature_layer", added)
+        server.reads.clear()
+        active = True
+        dock.add_features()
+        first = tasks.pop()
+        with ThreadPoolExecutor(1) as worker:
+            download = worker.submit(first.run, first)
+            if abandon != "late":
+                try:
+                    # test-wait: abandon only once the chosen request is in flight.
+                    assert reached.wait(10)
+                    if abandon == "replace":
+                        dock.add_features()
+                    elif abandon == "switch":
+                        dock.use_server("https://other.example.org")
+                    else:
+                        dock.cleanup()
+                        cleaned = True
+                finally:
+                    release.set()
+            try:
+                # test-wait: deliver the download outcome on the GUI thread.
+                result = download.result(timeout=10)
+            except CancelledError as error:
+                first.finish(error)
+            else:
+                if abandon == "late":
+                    dock.use_server("https://other.example.org")
+                first.finish(None, result)
+            assert len(server.reads) == last_read
+            added.assert_not_called()
+            assert not dock._dropped
+            if abandon == "replace":
+                active = False
+                _select(dock, "dem")
+                replacement = tasks.pop()
+                download = worker.submit(replacement.run, replacement)
+                # test-wait: deliver the replacement result on the GUI thread.
+                replacement.finish(None, download.result(timeout=10))
+                added.assert_called_once()
+                assert added.call_args.args[1].id == "roads"
+                assert added.call_args.args[3][-1] == {1: ("loaded-1", None)}
+        assert not dock._pending
+        assert not server.writes
+    finally:
+        if not cleaned:
+            dock.cleanup()
 
 
 def test_add_features_in_view_sends_no_bbox_while_the_map_is_empty(
@@ -1755,12 +1887,22 @@ def test_add_features_in_view_sends_no_bbox_while_the_map_is_empty(
     dock = GeoLensDock(qgis_iface, opener=opener)
     canvas = qgis_iface.mapCanvas()
 
-    def items_queries():
-        return [
-            parse_qs(urlparse(url).query)
-            for url in opener.reads
-            if urlparse(url).path == "/api/collections/roads/items"
+    def download_queries():
+        urls = [urlparse(url) for url in opener.reads]
+        items = max(
+            i
+            for i, url in enumerate(urls)
+            if url.path == "/api/collections/roads/items"
+        )
+        before, after = [
+            i for i, url in enumerate(urls) if url.path == "/api/datasets/roads/rows/"
         ]
+        assert before < items < after
+        versions = [parse_qs(urls[i].query) for i in (before, after)]
+        for query in versions:
+            assert query["with_feature_versions"] == ["true"]
+            assert 1 <= int(query["limit"][0]) <= 500
+        return parse_qs(urls[items].query), versions
 
     try:
         dock.use_server("https://gis.example.org")
@@ -1771,15 +1913,23 @@ def test_add_features_in_view_sends_no_bbox_while_the_map_is_empty(
         _select(dock, "Roads")
         dock.add_features()
         settle(dock)
-        assert "bbox" not in items_queries()[-1]
+        items, versions = download_queries()
+        assert "bbox" not in items
+        assert all("filter" not in query for query in versions)
         assert QgsProject.instance().mapLayersByName("Roads")
 
+        opener.reads.clear()
         canvas.setDestinationCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
         canvas.setExtent(QgsRectangle(10, 40, 12, 42))
         dock.add_features()
         settle(dock)
-        xmin, ymin, xmax, ymax = map(float, items_queries()[-1]["bbox"][0].split(","))
+        items, versions = download_queries()
+        xmin, ymin, xmax, ymax = map(float, items["bbox"][0].split(","))
         assert xmin <= 10 and ymin <= 40 and xmax >= 12 and ymax >= 42
+        for query in versions:
+            polygon = json.loads(query["filter"][0])["args"][1]
+            xs, ys = zip(*polygon["coordinates"][0])
+            assert (min(xs), min(ys), max(xs), max(ys)) == (xmin, ymin, xmax, ymax)
     finally:
         dock.cleanup()
         QgsProject.instance().clear()

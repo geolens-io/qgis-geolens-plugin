@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
 import uuid
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
+from threading import Event
 from typing import Any, Callable, Iterable
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urljoin, urlparse, urlunparse
@@ -152,6 +156,11 @@ class Dataset:
     @property
     def is_raster(self) -> bool:
         return "raster" in (self.record_type or "").lower() or bool(self.band_count)
+
+
+def check_download_cancelled(stop: Event | None) -> None:
+    if stop is not None and stop.is_set():
+        raise CancelledError
 
 
 class GeoLensClient:
@@ -415,7 +424,12 @@ class GeoLensClient:
         }
 
     def features(
-        self, dataset_id: str, limit: int = 10_000, bbox: Iterable[float] | None = None
+        self,
+        dataset_id: str,
+        limit: int = 10_000,
+        bbox: Iterable[float] | None = None,
+        *,
+        stop: Event | None = None,
     ) -> dict[str, Any]:
         requested = max(1, int(limit))
         params: dict[str, Any] = {"limit": min(requested, 10_000)}
@@ -433,6 +447,7 @@ class GeoLensClient:
         url = self.base_url + path
         while url and url not in seen and len(output) < requested:
             seen.add(url)
+            check_download_cancelled(stop)
             page = self._request(url)
             if not isinstance(page, dict) or not isinstance(page.get("features"), list):
                 raise GeoLensError("GeoLens items response contained no features")
@@ -457,6 +472,162 @@ class GeoLensClient:
                 url = ""
         return {**first, "type": "FeatureCollection", "features": output}
 
+    def _optional_read(self, path: str) -> Any:
+        try:
+            return self._request(path)
+        except (GeoLensError, HTTPException, OSError, ValueError, RecursionError):
+            return None
+
+    def sync_table_id(self, dataset_id: str) -> str | None:
+        """Identify the table even when it has no features to probe."""
+        page = self._optional_read(
+            f"/api/datasets/{quote(dataset_id, safe='')}/rows/?limit=1"
+        )
+        if not isinstance(page, dict) or not _valid_table_id(page.get("table_id")):
+            return None
+        rows = page.get("rows")
+        if not isinstance(rows, list) or len(rows) > 1:
+            return None
+        if rows and (
+            not isinstance(rows[0], dict)
+            or not _valid_row_gid(rows[0].get("gid"))
+            or rows[0]["gid"] == 0
+        ):
+            return None
+        cursor = page.get("next_cursor")
+        if cursor is not None and (
+            not rows or type(cursor) is not int or cursor != rows[0]["gid"]
+        ):
+            return None
+        return page["table_id"]
+
+    def feature_versions(
+        self,
+        dataset_id: str,
+        limit: int,
+        bbox: Iterable[float] | None,
+        table_id: str,
+        *,
+        include_zero: bool = False,
+        stop: Event | None = None,
+    ) -> dict[int, str] | None:
+        """Read up to the layer limit, discarding the whole set on a bad page."""
+        if not _valid_table_id(table_id):
+            return None
+        path = f"/api/datasets/{quote(dataset_id, safe='')}/rows/"
+        params: dict[str, Any] = {"with_feature_versions": "true"}
+        if bbox is not None:
+            params["filter"] = _bbox_filter(*bbox)
+        versions: dict[int, str] = {}
+        # Ordinary pages start strictly after zero. A registered table can
+        # have gid 0, which only the single-row filter can return.
+        if include_zero:
+            check_download_cancelled(stop)
+            query = urlencode(dict(params, gid=0, limit=1))
+            page = self._optional_read(path + "?" + query)
+            if not isinstance(page, dict) or page.get("table_id") != table_id:
+                return None
+            rows = page.get("rows")
+            tokens = page.get("feature_versions")
+            cursor = page.get("next_cursor")
+            if (
+                not isinstance(rows, list)
+                or not isinstance(tokens, list)
+                or len(rows) != len(tokens)
+                or len(rows) > 1
+                or "next_cursor" not in page
+                or (cursor is not None and (type(cursor) is not int or cursor != 0))
+            ):
+                return None
+            if rows:
+                gid = rows[0].get("gid") if isinstance(rows[0], dict) else None
+                if type(gid) is not int or gid != 0 or not _valid_version(tokens[0]):
+                    return None
+                versions[0] = tokens[0]
+            elif bbox is None or cursor is not None:
+                return None
+        after = 0
+        requested = max(1, int(limit))
+        while len(versions) < requested:
+            check_download_cancelled(stop)
+            size = min(500, requested - len(versions))
+            params.update(limit=size, after=after)
+            page = self._optional_read(path + "?" + urlencode(params))
+            if not isinstance(page, dict) or page.get("table_id") != table_id:
+                return None
+            rows = page.get("rows")
+            tokens = page.get("feature_versions")
+            if (
+                not isinstance(rows, list)
+                or not isinstance(tokens, list)
+                or len(rows) != len(tokens)
+                or len(rows) > size
+            ):
+                return None
+            for row, token in zip(rows, tokens):
+                gid = row.get("gid") if isinstance(row, dict) else None
+                if not _valid_row_gid(gid) or gid <= after or not _valid_version(token):
+                    return None
+                versions[gid] = token
+                after = gid
+            cursor = page.get("next_cursor")
+            if cursor is None:
+                if (
+                    "next_cursor" not in page
+                    and len(rows) == size
+                    and len(versions) < requested
+                ):
+                    return None
+                break
+            if not rows or type(cursor) is not int or cursor != after:
+                return None
+        return versions
+
+    def returns_feature_versions(self, dataset_id: str) -> bool:
+        """Whether the server still gives this user versions to guard writes with.
+
+        False on servers before 1.38 and without edit access to the dataset.
+        Raises GeoLensError when the server can't be asked.
+        """
+        query = urlencode({"with_feature_versions": "true", "limit": 1})
+        page = self._request(
+            f"/api/datasets/{quote(dataset_id, safe='')}/rows/?{query}"
+        )
+        return isinstance(page, dict) and isinstance(page.get("feature_versions"), list)
+
+    def matches_feature_snapshot(
+        self,
+        dataset_id: str,
+        gid: int,
+        table_id: str,
+        expected_feature_version: str,
+        fingerprint: str,
+    ) -> bool:
+        """Check the loaded values and version without adopting a newer version."""
+        if (
+            not _valid_row_gid(gid)
+            or not _valid_table_id(table_id)
+            or not _valid_version(expected_feature_version)
+            or not isinstance(fingerprint, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+        ):
+            return False
+        try:
+            body = self._request(_feature_path(dataset_id, gid))
+        except (HTTPException, ValueError, RecursionError):
+            return False
+        if not isinstance(body, dict) or not _valid_table_id(body.get("table_id")):
+            return False
+        if body["table_id"] != table_id:
+            raise GeoLensError("Dataset replaced", 409, "dataset_replaced")
+        version = _acknowledged_version(body, gid, table_id)
+        current = feature_fingerprint(body)
+        if version is None or current is None:
+            return False
+        if version != expected_feature_version or current != fingerprint:
+            raise GeoLensError("Feature changed", 409, "feature_changed")
+        return True
+
     def create_feature(
         self, dataset_id: str, feature: dict[str, Any]
     ) -> tuple[int | None, str]:
@@ -465,16 +636,23 @@ class GeoLensClient:
         The gid is None when the server returns no integer id, and the table
         id is empty when the server reports none.
         """
+        gid, table_id, _ = self.create_feature_for_sync(dataset_id, feature)
+        return gid, table_id
+
+    def create_feature_for_sync(
+        self, dataset_id: str, feature: dict[str, Any]
+    ) -> tuple[int | None, str, str | None]:
+        """Keep the created id and only a version acknowledged by the POST."""
         body = self._request(
             f"/api/datasets/{quote(dataset_id, safe='')}/features/", "POST", feature
         )
         body = body if isinstance(body, dict) else {}
         value = body.get("id", body.get("gid"))
         table_id = body.get("table_id")
-        return (
-            value if isinstance(value, int) and not isinstance(value, bool) else None,
-            table_id if isinstance(table_id, str) else "",
-        )
+        gid = value if type(value) is int else None
+        table_id = table_id if isinstance(table_id, str) else ""
+        # A later read could hide an intervening edit behind rounded coordinates.
+        return gid, table_id, _acknowledged_version(body, gid, table_id)
 
     def update_feature(
         self, dataset_id: str, gid: int, feature: dict[str, Any]
@@ -489,22 +667,43 @@ class GeoLensClient:
         Empty on servers that don't report one.
         """
         body = self._request(_feature_path(dataset_id, gid))
+        if gid == 0 and (
+            not isinstance(body, dict)
+            or type(body.get("id")) is not int
+            or body["id"] != gid
+        ):
+            return ""
         value = body.get("table_id") if isinstance(body, dict) else None
         return value if isinstance(value, str) else ""
 
     def patch_feature(
-        self, dataset_id: str, gid: int, changes: dict[str, Any], table_id: str = ""
-    ) -> None:
+        self,
+        dataset_id: str,
+        gid: int,
+        changes: dict[str, Any],
+        table_id: str = "",
+        expected_feature_version: str = "",
+    ) -> str | None:
         """Write only the `geometry` and `properties` in `changes`.
 
         Fields left out keep their server values. With `table_id`, the server
         refuses the write with 409 `dataset_replaced` if the dataset's table
-        was replaced since that id was read.
+        was replaced since that id was read. Return the new version only
+        when the acknowledgement identifies the same row and table.
         """
-        self._request(_feature_path(dataset_id, gid, table_id), "PATCH", changes)
+        path = _feature_path(dataset_id, gid, table_id, expected_feature_version)
+        body = self._request(path, "PATCH", changes)
+        return _acknowledged_version(body, gid, table_id)
 
-    def delete_feature(self, dataset_id: str, gid: int, table_id: str = "") -> None:
-        self._request(_feature_path(dataset_id, gid, table_id), "DELETE")
+    def delete_feature(
+        self,
+        dataset_id: str,
+        gid: int,
+        table_id: str = "",
+        expected_feature_version: str = "",
+    ) -> None:
+        path = _feature_path(dataset_id, gid, table_id, expected_feature_version)
+        self._request(path, "DELETE")
 
     def quicklook(self, dataset_id: str, version: str | None = None) -> bytes:
         """The dataset's 256 pixel preview image; `version` only keys caches."""
@@ -518,9 +717,96 @@ class GeoLensClient:
         return f"{self.base_url}/datasets/{quote(dataset_id, safe='')}"
 
 
-def _feature_path(dataset_id: str, gid: int, table_id: str = "") -> str:
+def _bbox_filter(west: float, south: float, east: float, north: float) -> str:
+    def intersects(left, right):
+        ring = [
+            [left, south],
+            [right, south],
+            [right, north],
+            [left, north],
+            [left, south],
+        ]
+        box = {"type": "Polygon", "coordinates": [ring]}
+        return {"op": "s_intersects", "args": [{"property": "geometry"}, box]}
+
+    if west > east:
+        query = {"op": "or", "args": [intersects(west, 180), intersects(-180, east)]}
+    else:
+        query = intersects(west, east)
+    return json.dumps(query, separators=(",", ":"))
+
+
+def _valid_row_gid(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 2**63 - 1
+
+
+def _valid_table_id(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= 20 and bool(value.strip())
+
+
+def _valid_version(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= 128 and bool(value.strip())
+
+
+def _acknowledged_version(body: Any, gid: int | None, table_id: str) -> str | None:
+    if (
+        not isinstance(body, dict)
+        or not _valid_row_gid(gid)
+        or type(body.get("id")) is not int
+        or body["id"] != gid
+        or not _valid_table_id(table_id)
+        or body.get("table_id") != table_id
+    ):
+        return None
+    token = body.get("feature_version")
+    return token if _valid_version(token) else None
+
+
+def feature_fingerprint(feature: Any) -> str | None:
+    """Digest the raw GeoJSON values before QGIS adds fields or converts types."""
+    if not isinstance(feature, dict) or feature.get("type") != "Feature":
+        return None
+    props = feature.get("properties")
+    if not isinstance(props, dict) or "geometry" not in feature:
+        return None
+    geometry = feature["geometry"]
+    if geometry is not None:
+        if not isinstance(geometry, dict):
+            return None
+        kind = geometry.get("type")
+        if kind not in (
+            "Point",
+            "LineString",
+            "Polygon",
+            "MultiPoint",
+            "MultiLineString",
+            "MultiPolygon",
+            "GeometryCollection",
+        ):
+            return None
+        key = "geometries" if kind == "GeometryCollection" else "coordinates"
+        if not isinstance(geometry.get(key), list):
+            return None
+    # Python dict equality treats true and 1 as equal, unlike JSON.
+    try:
+        values = json.dumps(
+            [props, geometry], sort_keys=True, allow_nan=False, separators=(",", ":")
+        )
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(values.encode("utf-8")).hexdigest()
+
+
+def _feature_path(
+    dataset_id: str, gid: int, table_id: str = "", expected_feature_version: str = ""
+) -> str:
     path = f"/api/datasets/{quote(dataset_id, safe='')}/features/{gid}"
-    return f"{path}?{urlencode({'table_id': table_id})}" if table_id else path
+    params = {}
+    if table_id:
+        params["table_id"] = table_id
+    if expected_feature_version:
+        params["expected_feature_version"] = expected_feature_version
+    return f"{path}?{urlencode(params)}" if params else path
 
 
 def parse_dataset(feature: Any) -> Dataset | None:

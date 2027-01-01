@@ -572,6 +572,10 @@
         <translation>Objekt {gid} hat seine Geometrie verloren, die GeoLens nicht speichern kann. Machen Sie diese Änderung rückgängig oder löschen Sie das Objekt.</translation>
     </message>
     <message>
+        <source>Feature {gid} was changed or deleted in GeoLens. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>Objekt {gid} wurde in GeoLens geändert oder gelöscht. Ihre Änderungen sind weiterhin lokal gespeichert. Exportieren Sie diese Ebene, laden Sie dann mit „Objekte hinzufügen“ eine neue Kopie und vergleichen Sie beide.</translation>
+    </message>
+    <message>
         <source>Fields hidden in QGIS are published with the data, and whoever can open the dataset can read them: {fields}.</source>
         <translation>In QGIS ausgeblendete Felder werden mit den Daten veröffentlicht, und wer den Datensatz öffnen kann, kann sie lesen: {fields}.</translation>
     </message>
@@ -620,6 +624,10 @@
         <translation>GeoLens kann diese Beschriftungseinstellungen nicht übernehmen ({detail}).</translation>
     </message>
     <message>
+        <source>GeoLens can't match the feature IDs. Sync stopped. Export your edits before reloading. Keep _geolens_gid unchanged for existing features and empty for new features.</source>
+        <translation>GeoLens kann die Objekt-IDs nicht zuordnen. Die Synchronisierung wurde gestoppt. Exportieren Sie Ihre Änderungen vor dem erneuten Laden. Lassen Sie _geolens_gid bei vorhandenen Objekten unverändert und bei neuen Objekten leer.</translation>
+    </message>
+    <message>
         <source>GeoLens connection</source>
         <translation>GeoLens-Verbindung</translation>
     </message>
@@ -658,6 +666,14 @@
     <message>
         <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
         <translation>GeoLens konnte die Datei dieser Ebene nicht lesen, um die Änderungen zu prüfen, daher wurde nichts gesendet.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the feature versions, so the layer is read-only. To edit it, you need edit access to the dataset, and all API instances must run GeoLens 1.38 or later. Then use Add features again.</source>
+        <translation>GeoLens konnte die Objektversionen nicht überprüfen, daher ist die Ebene schreibgeschützt. Zum Bearbeiten benötigen Sie Bearbeitungsrechte für den Datensatz, und auf allen API-Instanzen muss GeoLens 1.38 oder höher laufen. Verwenden Sie dann erneut „Objekte hinzufügen“.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the new version of feature {gid}. Use Add features before editing or deleting it again.</source>
+        <translation>GeoLens konnte die neue Version von Objekt {gid} nicht überprüfen. Verwenden Sie „Objekte hinzufügen“, bevor Sie das Objekt erneut bearbeiten oder löschen.</translation>
     </message>
     <message>
         <source>GeoLens dataset page</source>
@@ -722,6 +738,10 @@
     <message>
         <source>GeoLens returned a catalog QGIS can't list: {error}</source>
         <translation>GeoLens hat einen Katalog zurückgegeben, den QGIS nicht auflisten kann: {error}</translation>
+    </message>
+    <message>
+        <source>GeoLens stopped returning feature versions, so the other edits weren't sent.</source>
+        <translation>GeoLens liefert keine Objektversionen mehr, daher wurden die übrigen Änderungen nicht gesendet.</translation>
     </message>
     <message>
         <source>GeoLens takes at most 100 datasets and 200 map layers in one publish.</source>
@@ -956,6 +976,10 @@
         <translation>Es wurde nichts veröffentlicht. Siehe Meldungen.</translation>
     </message>
     <message>
+        <source>Nothing was sent, because GeoLens no longer returns feature versions for this dataset. The server may have gone back to a version before 1.38, or you may have lost edit access. Your edits are still local. Export this layer before you close QGIS.</source>
+        <translation>Es wurde nichts gesendet, weil GeoLens für diesen Datensatz keine Objektversionen mehr liefert. Möglicherweise läuft auf dem Server wieder eine Version vor 1.38, oder Sie haben keine Bearbeitungsrechte mehr. Ihre Änderungen sind weiterhin lokal gespeichert. Exportieren Sie diese Ebene, bevor Sie QGIS schließen.</translation>
+    </message>
+    <message>
         <source>Off</source>
         <translation>Aus</translation>
     </message>
@@ -1030,6 +1054,10 @@
     <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>Fügen Sie einen GeoLens-API-Schlüssel ein, um ihn für diesen Server in der QGIS-Authentifizierungsdatenbank zu speichern. Er wird mit dem QGIS-Hauptpasswort verschlüsselt.</translation>
+    </message>
+    <message>
+        <source>Pause Sync during upgrades and rollbacks. Older servers can overwrite or delete newer edits without warning.</source>
+        <translation>Pausieren Sie die Synchronisierung während eines Upgrades oder der Rückkehr zur vorherigen Version. Ältere Server können neuere Änderungen ohne Warnung überschreiben oder löschen.</translation>
     </message>
     <message>
         <source>People outside your organization won't see it.</source>
@@ -1430,6 +1458,10 @@
     <message>
         <source>Status</source>
         <translation>Status</translation>
+    </message>
+    <message>
+        <source>Stop editing the group and save any edits, then synchronize.</source>
+        <translation>Beenden Sie die Bearbeitung der Gruppe und speichern Sie etwaige Änderungen. Synchronisieren Sie anschließend.</translation>
     </message>
     <message>
         <source>Styling on republish</source>

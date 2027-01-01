@@ -48,11 +48,26 @@ python install.py --plugin-dir /path/to/profile/python/plugins
 2. Click **Connect**. For a private server, paste an API key first. Tick **Save API key in the QGIS authentication database** to keep it with the connection.
 3. Search, filter and select a dataset.
 4. Choose **Add tiles** for scalable viewing, or **Add features** for attributes and editing.
-5. For an editable feature layer, commit QGIS edits, select that layer in the Layers panel, and click **Sync selected GeoLens layer edits**.
+5. Pause Sync during upgrades and rollbacks. Wait until your administrator confirms that every GeoLens API instance runs 1.38 or later. Even if you loaded the layer from 1.38, any update or deletion can reach a 1.37 instance. It ignores the feature version and can overwrite or delete newer edits without warning.
+6. For an editable feature layer, save your edits. If QGIS groups edits across layers, stop editing the group even if you already saved. Select the layer in the Layers panel, and click **Sync selected GeoLens layer edits**.
 
 GeoLens writes are per-feature and are not transactional. The plugin reports partial failures and requires confirmation before deleting server features.
 
-**Synchronize can overwrite someone else's edit.** The plugin doesn't check whether a feature changed on the server after you loaded the layer. If someone else changed the same field of the same feature, your value replaces theirs, and a feature you delete is deleted even if they had just edited it. There is no warning. Agree with other editors on who edits which features, and add the layer again to get the current data before you start.
+Wait for Sync to finish before unloading or updating the plugin. If you interrupt Sync, check which edits reached GeoLens before retrying. The server can still apply a request the plugin already sent.
+
+**Synchronize or export before you quit QGIS.** Edits you save in a layer added with **Add features** go to a temporary file on your computer until you synchronize them. The plugin keeps that file when you quit with edits it hasn't sent, so a saved project still shows them, but your system can delete temporary files at any time. If QGIS has shown "Two layers were editing the same file", export both layers before you quit. When there is no room for a second file, the plugin moves the original layer into memory, and a saved project can't keep its edits. Such a layer's source, under **Layer Properties → Information**, starts with `/vsimem/`. After a restart you can't synchronize that layer. Export it, use **Add features** again and apply your edits to the fresh copy.
+
+Keep the `_geolens_gid` column. Leave its value unchanged on existing features and clear it on new copies. If Sync reports that it can't match the IDs, export your edits before reloading the layer with **Add features**.
+
+If the server rejects your update or deletion because someone else edited or deleted the feature, GeoLens keeps their change and yours stays local. Other features can still sync. Export your local edits, then use **Add features** to load a separate copy. Compare the two and apply the changes you want to keep to the fresh copy. Retrying the old copy won't resolve the conflict.
+
+Messages about edits that weren't sent stay until you close them. If several features conflict, or to read a message again, open the **GeoLens** tab in the QGIS **Log Messages** panel. It lists all affected server feature IDs.
+
+Synchronize needs GeoLens 1.38 or later and edit access to the dataset. Without either, **Add features** loads the layer read-only and says why. Loading and publishing still work on older servers. If a server goes back to an older version after you loaded a layer, Sync updates and deletes nothing more. Sync needs a version for each feature it updates or deletes. If features changed while loading, the server doesn't provide versions or the downloaded layer contains a negative GeoLens feature ID, you can view that copy but can't sync it. An ID of zero is valid.
+
+After creating a feature on GeoLens 1.38, use **Add features** before editing or deleting it again. The server returns the new ID without a version. Sync keeps the ID, so retrying won't create the feature a second time. If you see a version warning after updating an existing feature, reload it the same way.
+
+Avoid replacing a dataset while someone is adding features. A replacement between the last check and a new feature's arrival can receive that feature. Check the server before trying again.
 
 ## Publish layers and web maps
 
@@ -102,7 +117,9 @@ Analyze lists each layer it skips and the style settings it knows GeoLens can't 
 
 ### Before you change plugin versions
 
-Updating or removing the plugin can delete the temporary files behind layers added with **Add features**. Save a copy of any edits you haven't synchronized, and check recently synchronized features on the server. To go back, install [0.2.2 from GitHub](https://github.com/geolens-io/qgis-geolens-plugin/releases/tag/v0.2.2) with **Install from ZIP**. Published maps and datasets stay on the server.
+Updating or removing the plugin deletes the temporary files behind layers added with **Add features**. From 0.3.0 on, a file on disk stays if it has edits you haven't synchronized or its layer is in edit mode. A layer the plugin moved into memory lasts only until you close QGIS, so export it first. Still save a copy of those edits, and check recently synchronized features on the server. To go back, install [0.2.2 from GitHub](https://github.com/geolens-io/qgis-geolens-plugin/releases/tag/v0.2.2) with **Install from ZIP**. Published maps and datasets stay on the server.
+
+Plugin 0.2.2 sends no feature versions, even to GeoLens 1.38. If you roll back to 0.2.2, agree on one editor per feature and use **Add features** to load a fresh copy before editing. Sync can overwrite or delete someone else's changes without warning.
 
 ## Keys and authentication
 
