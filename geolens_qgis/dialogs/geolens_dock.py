@@ -2296,7 +2296,16 @@ class GeoLensDock(QDockWidget):
         for timer in self.refresh_timers.values():
             timer.stop()
         self.refresh_timers.clear()
-        kept = self._unsent_files | self._conflicted_files
+        # Edits still open in a layer are saved to its file later.
+        kept = (
+            self._unsent_files
+            | self._conflicted_files
+            | {
+                key
+                for key, layers in self._layers_by_file().items()
+                if any(layer.isModified() for layer in layers)
+            }
+        )
         for path in self.temp_files:
             if _path_key(path) not in kept:
                 with contextlib.suppress(OSError):
@@ -2318,7 +2327,7 @@ class GeoLensDock(QDockWidget):
             from osgeo import gdal
 
             for target in self._edit_copies:
-                if gdal.VSIStatL(target) is not None:
+                if target not in kept and gdal.VSIStatL(target) is not None:
                     gdal.Unlink(target)
                     gdal.Rmdir(os.path.dirname(target))
             self._edit_copies.clear()

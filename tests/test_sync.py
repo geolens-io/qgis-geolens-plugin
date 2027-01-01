@@ -3126,7 +3126,18 @@ def test_a_split_or_duplicated_feature_syncs_as_a_new_one(loaded, edit, saved_fi
 
 
 @pytest.mark.parametrize(
-    "case", ["untouched", "undone", "sent", "unsent", "refused", "bad ids", "separated"]
+    "case",
+    [
+        "untouched",
+        "undone",
+        "reverted",
+        "sent",
+        "unsent",
+        "refused",
+        "removed field",
+        "bad ids",
+        "separated",
+    ],
 )
 def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
     dock, layer = loaded(server := _Server())
@@ -3146,20 +3157,56 @@ def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
         assert layer.id() not in dock.baselines
     elif case != "untouched":
         _rename(layer, 1, "B")
+        if case == "removed field":
+            assert layer.deleteAttribute(layer.fields().indexOf("score"))
         assert layer.rollBack() if case == "undone" else layer.commitChanges()
+    if case == "reverted":
+        assert layer.startEditing()
+        _rename(layer, 1, "A")
+        assert layer.commitChanges()
     if case == "refused":
         server.versions[1] = "changed-elsewhere"
-    if case in ("sent", "refused"):
+    if case in ("reverted", "sent", "refused", "removed field"):
         dock.sync_active_layer()
         settle(dock)
-        assert dock.has_unsynced_edits(layer) == (case == "refused")
+        assert dock.has_unsynced_edits(layer) == (case in ("refused", "removed field"))
     file = Path(layer.source().split("|")[0])
     dock.cleanup()
     dock.cleanup = lambda: None
-    if case in ("untouched", "undone", "sent"):
+    if case in ("untouched", "undone", "reverted", "sent"):
         assert not file.exists()
     else:
         assert "B" in [props["name"] for _, props in _in_file(layer).values()]
+
+
+@pytest.mark.parametrize("storage", ["file", "memory"])
+def test_edits_open_while_the_plugin_unloads_can_still_be_saved(
+    loaded, monkeypatch, storage
+):
+    dock, layer = loaded(_Server())
+    if storage == "memory":
+        copy = layer.clone()
+        assert copy.startEditing()
+        monkeypatch.setattr(shutil, "copyfile", _no_space)
+        QgsProject.instance().addMapLayer(copy)
+        assert layer.source().startswith("/vsimem/")
+    _rename(layer, 1, "B")
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert layer.commitChanges()
+    assert geolens_dock._saved_features(layer)[0][1][1]["name"] == "B"
+
+
+def test_unloading_keeps_a_file_that_two_layers_could_not_share(loaded, monkeypatch):
+    dock, layer = loaded(_Server())
+    copy = layer.clone()
+    assert copy.startEditing()
+    _no_storage(monkeypatch)
+    QgsProject.instance().addMapLayer(copy)
+    assert "could not separate" in _shown(dock)
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert set(_in_file(layer)) == {1, 2}
 
 
 @pytest.mark.parametrize("method", ["PATCH", "DELETE"])
