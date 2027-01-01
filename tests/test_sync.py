@@ -3412,6 +3412,64 @@ def test_an_id_the_layer_already_has_stops_sync(loaded, monkeypatch):
     assert layer.id() not in dock.baselines
 
 
+@pytest.mark.parametrize(
+    "gids, written, sends",
+    [
+        ((1, 2, 5), {2: "2"}, True),
+        ((1, 2, 5), {1: "1", 2: "2", 5: "5"}, False),
+        ((1, 2, 5), {2: 2.0}, False),
+        ((1, 2, 5), {2: ""}, False),
+        ((1, 2, 3_000_000_000), {2: "2"}, True),
+        ((1, 2, 3_000_000_000), {}, True),
+        ((1, 2, 2**53 + 1), {2: "2"}, True),
+        ((1, 2, 2**53 + 1), {}, True),
+        ((1, 2, 2**53 + 1), {2: 2.0}, False),
+    ],
+    ids=[
+        "one quoted",
+        "all quoted",
+        "decimal",
+        "empty text",
+        "64-bit and quoted",
+        "64-bit",
+        "above 2^53 and quoted",
+        "above 2^53",
+        "above 2^53 and decimal",
+    ],
+)
+def test_how_the_file_writes_an_id_deletes_and_repeats_nothing(
+    loaded, monkeypatch, gids, written, sends
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: pytest.fail("Sync asked to delete")
+    )
+    # The first save only appends, so the file keeps the IDs as written here.
+    server = _Server(features=_numbered(*gids))
+    dock, layer = loaded(server)
+    path = Path(layer.source())
+    collection = json.loads(path.read_text())
+    for feature in collection["features"]:
+        gid = feature["properties"]["_geolens_gid"]
+        feature["properties"]["_geolens_gid"] = written.get(gid, gid)
+    path.write_text(json.dumps(collection))
+    _add(layer, "added")
+    for _ in range(3):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"] * sends
+    kept = [
+        feature["properties"]["_geolens_gid"]
+        for feature in json.loads(path.read_text())["features"]
+    ]
+    assert len(kept) == len(gids) + 1
+    if sends:
+        assert sorted(map(int, kept)) == sorted([*gids, 99])
+        assert not dock.has_unsynced_edits(layer)
+    else:
+        assert kept.count(None) == 1
+        assert dock.has_unsynced_edits(layer)
+
+
 def test_a_row_with_an_id_gets_no_other(loaded):
     _, layer = loaded(_Server())
     assert layer.rollBack()

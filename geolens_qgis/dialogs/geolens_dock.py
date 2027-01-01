@@ -2396,8 +2396,14 @@ def _store_created_ids(layer, created):
         return False
     # An initially empty GeoJSON collection has no fields, even for IDs.
     index = layer.fields().indexOf("_geolens_gid")
-    if index >= 0 and not layer.fields().at(index).isNumeric():
-        # A column with no ID in it reads as text, and would store text.
+    if (
+        index >= 0
+        and not layer.fields().at(index).isNumeric()
+        and all(_feature_gid(row, index) is None for row in layer.getFeatures())
+    ):
+        # QGIS reads a column with only nulls as text, and would store text.
+        # A column that mixes numbers and quoted numbers isn't numeric either,
+        # but it holds the IDs of the other rows.
         if not layer.deleteAttribute(index):
             return False
         index = -1
