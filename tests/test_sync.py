@@ -3179,6 +3179,50 @@ def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
         assert "B" in [props["name"] for _, props in _in_file(layer).values()]
 
 
+@pytest.mark.parametrize("sent", ["PATCH", "POST", "DELETE", "DELETE question"])
+def test_an_edit_saved_while_a_sync_runs_survives_unloading(loaded, monkeypatch, sent):
+    dock, layer = loaded(server := _Server())
+
+    def save_another_edit():
+        # Project Properties lets the user clear the lock a sync sets.
+        assert layer.setReadOnly(False)
+        assert layer.startEditing()
+        _rename(layer, 1, "later")
+        assert layer.commitChanges()
+
+    def confirm(*_):
+        if sent == "DELETE question":
+            save_another_edit()
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    if sent == "PATCH":
+        _rename(layer, 1, "B")
+    elif sent == "POST":
+        _add(layer)
+    else:
+        assert layer.deleteFeature(_fid(layer, 2))
+    assert layer.commitChanges()
+    before = _shown(dock)
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: save again during the request
+        if sent != "DELETE question":
+            assert layer.readOnly()
+            save_another_edit()
+    finally:
+        server.gate.set()
+        settle(dock)
+    assert _new(dock, before, "Synchronized 1 change")
+    assert len(server.writes) == 1
+    assert dock.has_unsynced_edits(layer)
+    assert not layer.isEditable()
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert _in_file(layer)[1][1]["name"] == "later"
+
+
 @pytest.mark.parametrize("storage", ["file", "memory"])
 def test_edits_open_while_the_plugin_unloads_can_still_be_saved(
     loaded, monkeypatch, storage

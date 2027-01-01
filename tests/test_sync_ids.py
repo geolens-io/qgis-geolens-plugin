@@ -1,6 +1,7 @@
 """Sync can only address features identified by the loaded layer."""
 
 import sys
+from collections import Counter
 from unittest.mock import MagicMock, Mock, call
 
 import pytest
@@ -34,6 +35,7 @@ def loaded_rows(monkeypatch):
     dock.iface.activeLayer.return_value = layer
     dock._pending = dock._conflicted_files = dock._emptied_layers = set()
     dock._syncing = {}
+    dock._saves = Counter()
     dock.baselines = {}
     rows = [_row(0, 1, 20)]
 

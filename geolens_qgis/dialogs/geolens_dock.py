@@ -283,6 +283,8 @@ class GeoLensDock(QDockWidget):
         self._storing_ids = None
         # Files that may hold saved edits GeoLens doesn't have, by _file_key.
         self._unsent_files: set[str] = set()
+        # How often the user saved each layer, by layer id.
+        self._saves: Counter[str] = Counter()
         self.temp_files: list[str] = []
         # The id of the one layer that may change each file, by _file_key.
         self._feature_files: dict[str, str] = {}
@@ -1568,6 +1570,7 @@ class GeoLensDock(QDockWidget):
             return
         if self.baselines.get(layer.id()) is not baseline:
             return
+        saves = self._saves[layer.id()]
         current = {}
         creates = []
         for fid, gid, feature in _exported_features(layer):
@@ -1670,7 +1673,7 @@ class GeoLensDock(QDockWidget):
             gid: (feature.get("feature_version"), feature.get("feature_fingerprint"))
             for gid, feature in baseline.items()
         }
-        outcome = _SyncOutcome(self._managed_file(layer))
+        outcome = _SyncOutcome(self._managed_file(layer), saves)
         self._syncing[layer_id] = outcome
 
         def finish(_=None, error=None):
@@ -1804,7 +1807,13 @@ class GeoLensDock(QDockWidget):
         if outcome.versions_lost and sent < total:
             self._report_stopped_sync(outcome, conflict=False)
             return
-        if sent == total and layer is not None and not (unaddressable or unsynced):
+        # The user can unlock the layer and save it again during the requests.
+        if (
+            sent == total
+            and layer is not None
+            and not (unaddressable or unsynced)
+            and self._saves[layer_id] == outcome.saves
+        ):
             self._unsent_files.discard(self._managed_file(layer))
         warnings = outcome.version_errors[:1]
         for gid, version in outcome.versions.items():
@@ -2205,6 +2214,7 @@ class GeoLensDock(QDockWidget):
         key = self._managed_file(layer)
         if key and layer.isModified() and layer is not self._storing_ids:
             self._unsent_files.add(key)
+            self._saves[layer.id()] += 1
         original = self._baseline_layers.get(key)
         self._filtered_deletions.pop(layer.id(), None)
         if original not in self.baselines or layer is self._storing_ids:
@@ -2356,6 +2366,8 @@ class _SyncOutcome:
     """What `_send_edits` got done, for the dock to apply on the GUI thread."""
 
     path: str | None
+    # The layer's `_saves` when its edits were read.
+    saves: int
     stop: Event = field(default_factory=Event)
     written: list[tuple[int, dict]] = field(default_factory=list)
     deleted: list[int] = field(default_factory=list)
