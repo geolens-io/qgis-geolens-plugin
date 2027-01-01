@@ -3181,6 +3181,187 @@ def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
         assert "B" in [props["name"] for _, props in _in_file(layer).values()]
 
 
+def _numbered(*gids):
+    return [
+        {**FEATURES[0], "id": gid, "properties": {"name": f"old {gid}", "score": 1.5}}
+        for gid in gids
+    ]
+
+
+def _names(layer):
+    """The saved name of each feature by its server ID."""
+    return {gid: values["name"] for gid, (_, values) in _in_file(layer).items()}
+
+
+@pytest.mark.parametrize("edit", ["create", "two creates", "create, update, delete"])
+@pytest.mark.parametrize("gids", [(1, 5, 8), (101, 102, 103)], ids=["gaps", "high"])
+def test_a_created_feature_can_sync_again_when_qgis_renumbers_its_row(
+    loaded, monkeypatch, gids, edit
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server(features=_numbered(*gids))
+    server.next_gid = 900
+    dock, layer = loaded(server)
+    names = {gid: f"old {gid}" for gid in gids}
+    _add(layer, "first")
+    names[900] = "first"
+    sent = ["POST"]
+    if edit == "two creates":
+        _add(layer, "second")
+        names[901] = "second"
+        sent = ["POST", "POST"]
+    elif edit == "create, update, delete":
+        _rename(layer, gids[1], "renamed")
+        names[gids[1]] = "renamed"
+        assert layer.deleteFeature(_fid(layer, gids[2]))
+        del names[gids[2]]
+        sent = ["PATCH", "DELETE", "POST"]
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == sent
+    assert _names(layer) == names
+    assert not dock.has_unsynced_edits(layer)
+
+    assert layer.startEditing()
+    _rename(layer, 900, "again")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == [*sent, "PATCH"]
+    assert server.writes[-1][1] == "/api/datasets/roads/features/900"
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("added", [1, 2])
+def test_features_added_while_deleting_all_others_can_sync_again(
+    loaded, monkeypatch, added
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    for gid in (1, 2):
+        assert layer.deleteFeature(_fid(layer, gid))
+    for i in range(added):
+        _add(layer, f"new {i}")
+    dock.sync_active_layer()
+    settle(dock)
+    sent = ["DELETE", "DELETE", *["POST"] * added]
+    assert [method for method, *_ in server.writes] == sent
+    assert _names(layer) == {99 + i: f"new {i}" for i in range(added)}
+    assert not dock.has_unsynced_edits(layer)
+
+    assert layer.startEditing()
+    _rename(layer, 99, "again")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == [*sent, "PATCH"]
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("wrong", ["missing", "repeated", "on an old row"])
+@pytest.mark.parametrize("gids", [(1, 2), (1, 5, 8)], ids=["no gaps", "gaps"])
+def test_a_wrongly_stored_id_stops_sync_and_keeps_the_file(
+    loaded, monkeypatch, gids, wrong
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server(features=_numbered(*gids))
+    server.next_gid = 900
+    dock, layer = loaded(server)
+    _add(layer)
+    assert layer.commitChanges()
+    store = geolens_dock._store_created_ids
+
+    def store_wrongly(layer, created):
+        assert store(layer, created)
+        index = layer.fields().indexOf("_geolens_gid")
+        new, old = _fid(layer, 900), _fid(layer, 1)
+        assert layer.startEditing()
+        if wrong == "on an old row":
+            assert layer.changeAttributeValue(old, index, 900)
+        value = 1 if wrong == "repeated" else None
+        assert layer.changeAttributeValue(new, index, value)
+        return layer.commitChanges()
+
+    monkeypatch.setattr(geolens_dock, "_store_created_ids", store_wrongly)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    assert layer.id() not in dock.baselines
+    assert dock.has_unsynced_edits(layer)
+    file = Path(layer.source().split("|")[0])
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert file.exists()
+
+
+def test_an_id_the_layer_already_has_stops_sync(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    server.next_gid = 1
+    _add(layer)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    assert layer.id() not in dock.baselines
+
+
+def test_a_row_with_an_id_gets_no_other(loaded):
+    _, layer = loaded(_Server())
+    assert layer.rollBack()
+    saved = _in_file(layer)
+    assert not geolens_dock._store_created_ids(layer, [(_fid(layer, 1), 900)])
+    assert layer.rollBack()
+    assert _in_file(layer) == saved
+
+
+@pytest.mark.parametrize("gids", [(1, 2), (1, 5, 8)], ids=["no gaps", "gaps"])
+def test_a_created_id_on_another_new_row_sends_nothing_twice(loaded, monkeypatch, gids):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server(features=_numbered(*gids))
+    server.next_gid = 900
+    dock, layer = loaded(server)
+    _add(layer, "sent")
+    assert layer.commitChanges()
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: save twice during the POST
+        # The first save renumbers the new row if there are gaps, and the
+        # second then gives its old number to another new row.
+        assert layer.setReadOnly(False)
+        assert layer.startEditing()
+        assert layer.deleteFeature(_fid(layer, gids[-1]))
+        assert layer.commitChanges()
+        assert layer.startEditing()
+        _add(layer, "other")
+        assert layer.commitChanges()
+    finally:
+        server.gate.set()
+        settle(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    posted = [
+        body["properties"]["name"]
+        for method, *_, body in server.writes
+        if method == "POST"
+    ]
+    assert posted.count("sent") == 1
+    if layer.id() in dock.baselines:
+        assert _names(layer)[900] == "sent"
+    else:
+        assert dock.has_unsynced_edits(layer)
+
+
 @pytest.mark.parametrize("sent", ["PATCH", "POST", "DELETE", "DELETE question"])
 def test_an_edit_saved_while_a_sync_runs_survives_unloading(loaded, monkeypatch, sent):
     dock, layer = loaded(server := _Server())

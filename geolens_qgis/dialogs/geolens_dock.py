@@ -1761,7 +1761,7 @@ class GeoLensDock(QDockWidget):
                         stored = _store_created_ids(layer, created)
                     finally:
                         self._storing_ids = None
-                    if stored and not _created_ids_visible(layer, created):
+                    if stored and not _created_ids_visible(layer, outcome.created):
                         unaddressable = True
             except Exception as exc:  # broad: a provider failure must not allow a retry
                 unaddressable = True
@@ -2396,11 +2396,18 @@ def _store_created_ids(layer, created):
         return False
     # An initially empty GeoJSON collection has no fields, even for IDs.
     index = layer.fields().indexOf("_geolens_gid")
+    if index >= 0 and not layer.fields().at(index).isNumeric():
+        # A column with no ID in it reads as text, and would store text.
+        if not layer.deleteAttribute(index):
+            return False
+        index = -1
     if index < 0:
         if not layer.addAttribute(QgsField("_geolens_gid", QMetaType.Type.LongLong)):
             return False
         index = layer.fields().indexOf("_geolens_gid")
     for fid, gid in created:
+        if _feature_gid(layer.getFeature(fid), index) is not None:
+            return False
         if not layer.changeAttributeValue(fid, index, gid):
             return False
     if _buffered_edits():
@@ -2411,14 +2418,19 @@ def _store_created_ids(layer, created):
 
 
 def _created_ids_visible(layer, created):
-    """Check that the provider now shows the IDs on the rows that were sent."""
-    _reload(layer)
-    expected = dict(created)
-    for feature in layer.getFeatures():
-        fid = feature.id()
-        if fid in expected and feature.attribute("_geolens_gid") != expected.pop(fid):
-            return False
-    return not expected
+    """Check that each new ID is in the file once, on a row with what was sent.
+
+    QGIS can renumber rows when it reads a saved file again, so its own ID
+    for the row that was sent can name another row, or none.
+    """
+    sent = {gid: feature for _fid, gid, feature in created}
+    found = []
+    for _fid, gid, feature in _exported_features(layer):
+        if gid in sent:
+            if _changes(sent[gid], feature):
+                return False
+            found.append(gid)
+    return sorted(found) == sorted(gid for _fid, gid, _feature in created)
 
 
 def _missing_version(gid):
