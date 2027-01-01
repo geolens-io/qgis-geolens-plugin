@@ -568,12 +568,12 @@
         <translation>要素上限</translation>
     </message>
     <message>
-        <source>Feature {gid} changed on the server. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
-        <translation>服务器上的要素 {gid} 已更改。您的修改仍保留在本地。请先导出此图层，再用“添加要素”加载新副本并进行比较。</translation>
-    </message>
-    <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
         <translation>要素 {gid} 丢失了几何，GeoLens 无法存储这样的要素。请撤销该编辑或删除此要素。</translation>
+    </message>
+    <message>
+        <source>Feature {gid} was changed or deleted in GeoLens. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>要素 {gid} 已在 GeoLens 中被更改或删除。您的修改仍保留在本地。请先导出此图层，再用“添加要素”加载新副本并进行比较。</translation>
     </message>
     <message>
         <source>Fields hidden in QGIS are published with the data, and whoever can open the dataset can read them: {fields}.</source>

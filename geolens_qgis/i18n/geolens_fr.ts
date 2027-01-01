@@ -568,12 +568,12 @@
         <translation>Limite d'entités</translation>
     </message>
     <message>
-        <source>Feature {gid} changed on the server. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
-        <translation>L’entité {gid} a été modifiée sur le serveur. Vos modifications restent locales. Exportez cette couche, puis utilisez « Ajouter des entités » pour charger une nouvelle copie et comparez les deux.</translation>
-    </message>
-    <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
         <translation>L'entité {gid} a perdu sa géométrie, que GeoLens ne peut pas stocker. Annulez cette modification ou supprimez l'entité.</translation>
+    </message>
+    <message>
+        <source>Feature {gid} was changed or deleted in GeoLens. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>L’entité {gid} a été modifiée ou supprimée dans GeoLens. Vos modifications restent locales. Exportez cette couche, puis utilisez « Ajouter des entités » pour charger une nouvelle copie et comparez les deux.</translation>
     </message>
     <message>
         <source>Fields hidden in QGIS are published with the data, and whoever can open the dataset can read them: {fields}.</source>

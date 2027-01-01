@@ -568,12 +568,12 @@
         <translation>Límite de objetos espaciales</translation>
     </message>
     <message>
-        <source>Feature {gid} changed on the server. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
-        <translation>El objeto espacial {gid} cambió en el servidor. Sus cambios se conservan en la copia local. Exporte esta capa, use «Añadir objetos espaciales» para cargar una copia nueva y compare ambas.</translation>
-    </message>
-    <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
         <translation>El objeto espacial {gid} perdió su geometría, que GeoLens no puede almacenar. Deshaga esa edición o elimine el objeto.</translation>
+    </message>
+    <message>
+        <source>Feature {gid} was changed or deleted in GeoLens. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>El objeto espacial {gid} se modificó o se eliminó en GeoLens. Sus cambios se conservan en la copia local. Exporte esta capa, use «Añadir objetos espaciales» para cargar una copia nueva y compare ambas.</translation>
     </message>
     <message>
         <source>Fields hidden in QGIS are published with the data, and whoever can open the dataset can read them: {fields}.</source>

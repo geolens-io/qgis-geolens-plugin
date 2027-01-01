@@ -59,9 +59,9 @@ Wait for Sync to finish before unloading or updating the plugin. If you interrup
 
 Keep the `_geolens_gid` column. Leave its value unchanged on existing features and clear it on new copies. If Sync reports that it can't match the IDs, export your edits before reloading the layer with **Add features**.
 
-If the server rejects your update or deletion because someone else edited the feature, their version stays on the server and your change stays local. Other features can still sync. Export your local edits, then use **Add features** to load a separate copy. Compare the two and apply the changes you want to keep to the fresh copy. Retrying the old copy won't resolve the conflict.
+If the server rejects your update or deletion because someone else edited or deleted the feature, GeoLens keeps their change and yours stays local. Other features can still sync. Export your local edits, then use **Add features** to load a separate copy. Compare the two and apply the changes you want to keep to the fresh copy. Retrying the old copy won't resolve the conflict.
 
-If several features conflict, open the **GeoLens** tab in the QGIS **Log Messages** panel to see all affected server feature IDs.
+Messages about edits that weren't sent stay until you close them. If several features conflict, or to read a message again, open the **GeoLens** tab in the QGIS **Log Messages** panel. It lists all affected server feature IDs.
 
 Synchronize needs GeoLens 1.38 or later and edit access to the dataset. Without either, **Add features** loads the layer read-only and says why. Loading and publishing still work on older servers. If a server goes back to an older version after you loaded a layer, Sync updates and deletes nothing more. Sync needs a version for each feature it updates or deletes. If features changed while loading, the server doesn't provide versions or the downloaded layer contains a negative GeoLens feature ID, you can view that copy but can't sync it. An ID of zero is valid.
 

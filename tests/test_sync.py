@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
@@ -2661,6 +2662,7 @@ def test_a_stale_edit_stays_local_while_another_succeeds(loaded, monkeypatch, me
     else:
         assert layer.deleteFeature(_fid(layer, 1))
     _rename(layer, 2, "D")
+    before = _shown(dock)
     dock.sync_active_layer()
     settle(dock)
     stale = (
@@ -2680,8 +2682,8 @@ def test_a_stale_edit_stays_local_while_another_succeeds(loaded, monkeypatch, me
     assert server.features[2]["properties"]["name"] == "D"
     assert sorted(server.writes) == sorted([stale, accepted])
     assert "Synchronized 1/2; 1 failed" in _shown(dock)
-    assert "Feature 1 changed on the server" in _shown(dock)
-    assert "Export this layer, then use Add features" in _shown(dock)
+    assert _new(dock, before, "Feature 1 was changed or deleted in GeoLens")
+    assert _new(dock, before, "Export this layer, then use Add features")
     assert dock.sync_button.isEnabled()
     assert dock.has_unsynced_edits(layer)
     dock.sync_active_layer()
@@ -2726,15 +2728,15 @@ def test_two_stale_deletes_log_both_server_ids_while_an_update_succeeds(
     dock.sync_active_layer()
     settle(dock)
     assert "Synchronized 1/3; 2 failed" in _shown(dock)
-    assert _shown(dock).count("changed on the server") == 1
+    assert _shown(dock).count("was changed or deleted in GeoLens") == 1
     assert server.features[93]["properties"]["name"] == "Local change"
     assert set(_in_file(layer)) == {93}
     assert dock.has_unsynced_edits(layer)
-    assert len(logged) == 1
-    ((message, tag, level),) = logged
+    (message, tag, level), (shown, *_) = logged
+    assert shown in _shown(dock)
     assert (tag, level) == ("GeoLens", Qgis.MessageLevel.Warning)
     for gid in (41, 72):
-        assert f"Feature {gid} changed on the server" in message
+        assert f"Feature {gid} was changed or deleted in GeoLens" in message
     assert "Other editor" not in message and "Local change" not in message
     assert "Read it again." not in message
     dock.sync_active_layer()
@@ -2890,7 +2892,7 @@ def test_a_server_without_table_ids_disables_sync(loaded):
     "problem",
     ["missing", "null", "malformed", "incomplete", "wrong table", "moved"],
 )
-def test_unverified_versions_disable_sync_on_load(loaded, problem):
+def test_unverified_versions_disable_sync_on_load(loaded, qgis_iface, problem):
     server = _Server()
 
     def serve(request, timeout):
@@ -2920,19 +2922,90 @@ def test_unverified_versions_disable_sync_on_load(loaded, problem):
             page["table_id"] = "777"
         return BytesIO(json.dumps(page).encode())
 
+    before = _shown(SimpleNamespace(iface=qgis_iface))
     dock, layer = loaded(serve)
     assert layer.featureCount() == 2
     assert layer.id() not in dock.baselines
     assert layer.customProperty("geolens/editable") is False
     assert not dock.sync_button.isEnabled()
-    assert "couldn't verify the feature versions" in _shown(dock)
-    assert "you need edit access to the dataset" in _shown(dock)
-    assert "must run GeoLens 1.38 or later" in _shown(dock)
+    assert _new(dock, before, "couldn't verify the feature versions")
+    assert _new(dock, before, "you need edit access to the dataset")
+    assert _new(dock, before, "must run GeoLens 1.38 or later")
     assert layer.readOnly() and not layer.isEditable()
     assert not layer.startEditing()
     dock.sync_active_layer()
     settle(dock)
     assert server.writes == []
+
+
+@pytest.mark.parametrize(
+    "case, text",
+    [
+        ("conflict", "was changed or deleted in GeoLens"),
+        ("replaced", "your edits weren't sent"),
+        ("rolled back", "Nothing was sent"),
+        ("refused", "HTTP 400"),
+        ("lost column", "can't match the feature IDs"),
+        ("filter", "Clear the filter"),
+        ("sent", "Synchronized 1 change to GeoLens."),
+    ],
+)
+def test_only_messages_about_unsent_edits_stay_and_are_logged(
+    loaded, monkeypatch, case, text
+):
+    dock, layer = loaded(server := _Server(replaced=case == "replaced"))
+    pushed, logged = [], []
+    monkeypatch.setattr(
+        dock.iface.messageBar(),
+        "pushMessage",
+        lambda _title, text, level, duration: pushed.append((text, duration)),
+    )
+    monkeypatch.setattr(
+        geolens_dock.QgsMessageLog, "logMessage", lambda text, *_: logged.append(text)
+    )
+    _rename(layer, 1, "B")
+    if case == "conflict":
+        server.versions[1] = "changed-elsewhere"
+    elif case == "rolled back":
+        server.returns_versions = False
+    elif case == "refused":
+        server.answers["PATCH"] = (400, {"detail": "Not allowed"})
+    elif case == "lost column":
+        assert layer.deleteAttribute(layer.fields().indexOf("_geolens_gid"))
+    elif case == "filter":
+        assert layer.commitChanges()
+        assert layer.setSubsetString("name = 'B'")
+    dock.sync_active_layer()
+    settle(dock)
+    ((shown, duration),) = pushed
+    assert (duration == 0) == (case != "sent")
+    assert any(text in line for line in (logged if duration == 0 else [shown]))
+    assert bool(logged) == (case != "sent")
+
+
+@pytest.mark.parametrize("origin", ["upload", "postgis"])
+def test_an_edit_of_a_feature_someone_deleted_is_a_conflict(loaded, origin):
+    server = _Server()
+    server.detail["origin"] = origin
+    gone = []
+
+    def serve(request, timeout):
+        path = urlparse(request.full_url).path
+        if gone and path == "/api/datasets/roads/features/1":
+            if request.get_method() == "GET":
+                return _error(request, 404, {"detail": "Feature not found"})
+            detail = {"code": "feature_changed", "message": "Read it again."}
+            return _error(request, 409, {"detail": detail})
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    _rename(layer, 1, "B")
+    gone.append(True)
+    before = _shown(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    assert _new(dock, before, "Feature 1 was changed or deleted in GeoLens")
+    assert dock.has_unsynced_edits(layer)
 
 
 @pytest.mark.parametrize("supported", [True, False])
@@ -3007,6 +3080,7 @@ def test_a_reply_without_a_version_stops_the_remaining_edits(loaded, monkeypatch
     dock, layer = loaded(server := _Server())
     reply = {"id": 1, "table_id": TABLE_ID}
     server.answers["PATCH"] = (200, json.dumps(reply).encode())
+    before = _shown(dock)
     _rename(layer, 1, "B")
     assert layer.deleteFeature(_fid(layer, 2))
     _add(layer)
@@ -3015,8 +3089,8 @@ def test_a_reply_without_a_version_stops_the_remaining_edits(loaded, monkeypatch
     assert [(method, path) for method, path, *_ in server.writes] == [
         ("PATCH", "/api/datasets/roads/features/1")
     ]
-    assert "Updated (server ID) 1." in _shown(dock)
-    assert "the other edits weren't sent" in _shown(dock)
+    assert _new(dock, before, "Updated (server ID) 1.")
+    assert _new(dock, before, "the other edits weren't sent")
     assert dock.has_unsynced_edits(layer)
 
 
@@ -3122,7 +3196,7 @@ def test_the_version_matches_but_the_downloaded_geometry_changed(
         before = _shown(dock)
         dock.sync_active_layer()
         settle(dock)
-        assert _new(dock, before, "Feature 2 changed on the server")
+        assert _new(dock, before, "Feature 2 was changed or deleted in GeoLens")
         assert dock.has_unsynced_edits(layer)
         assert server.writes == [
             (

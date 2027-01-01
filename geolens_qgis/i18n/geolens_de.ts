@@ -568,12 +568,12 @@
         <translation>Objektlimit</translation>
     </message>
     <message>
-        <source>Feature {gid} changed on the server. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
-        <translation>Objekt {gid} wurde auf dem Server geändert. Ihre Änderungen sind weiterhin lokal gespeichert. Exportieren Sie diese Ebene, laden Sie dann mit „Objekte hinzufügen“ eine neue Kopie und vergleichen Sie beide.</translation>
-    </message>
-    <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
         <translation>Objekt {gid} hat seine Geometrie verloren, die GeoLens nicht speichern kann. Machen Sie diese Änderung rückgängig oder löschen Sie das Objekt.</translation>
+    </message>
+    <message>
+        <source>Feature {gid} was changed or deleted in GeoLens. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>Objekt {gid} wurde in GeoLens geändert oder gelöscht. Ihre Änderungen sind weiterhin lokal gespeichert. Exportieren Sie diese Ebene, laden Sie dann mit „Objekte hinzufügen“ eine neue Kopie und vergleichen Sie beide.</translation>
     </message>
     <message>
         <source>Fields hidden in QGIS are published with the data, and whoever can open the dataset can read them: {fields}.</source>

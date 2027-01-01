@@ -800,15 +800,18 @@ class GeoLensDock(QDockWidget):
         )
 
     def _message(self, text, level=Qgis.MessageLevel.Info, *, duration=6):
-        """Show the result of an action; the status line shows the panel's state."""
+        """Show the result of an action; the status line shows the panel's state.
+
+        With a `duration` of 0 it stays until dismissed, and is logged too.
+        """
         shown = plain_error(text)
-        if shown != text:
+        if shown != text or not duration:
             QgsMessageLog.logMessage(text, LOG_TAG, Qgis.MessageLevel.Warning)
         self.iface.messageBar().pushMessage(
             "GeoLens", shown, level=level, duration=duration
         )
 
-    def _report(self, error):
+    def _report(self, error, *, duration=6):
         """Show why a background task failed, logging the traceback of a bug."""
         if not isinstance(error, (GeoLensError, ValueError, OSError)):
             QgsMessageLog.logMessage(
@@ -818,7 +821,7 @@ class GeoLensDock(QDockWidget):
                 LOG_TAG,
                 Qgis.MessageLevel.Critical,
             )
-        self._message(str(error), Qgis.MessageLevel.Critical)
+        self._message(str(error), Qgis.MessageLevel.Critical, duration=duration)
 
     def _run(
         self,
@@ -1441,6 +1444,7 @@ class GeoLensDock(QDockWidget):
                         reason=refusal,
                     ),
                     Qgis.MessageLevel.Warning,
+                    duration=0,
                 )
             else:
                 reason = count_text(
@@ -1461,6 +1465,7 @@ class GeoLensDock(QDockWidget):
                         reason=reason,
                     ),
                     Qgis.MessageLevel.Warning,
+                    duration=0,
                 )
         except (GeoLensError, OSError) as error:
             self._message(str(error), Qgis.MessageLevel.Critical)
@@ -1492,6 +1497,7 @@ class GeoLensDock(QDockWidget):
             self._message(
                 tr("Select an editable feature layer loaded from GeoLens."),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         self._hold_copies()
@@ -1507,6 +1513,7 @@ class GeoLensDock(QDockWidget):
                     "integer feature IDs cannot be synchronized."
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         origin = str(layer.customProperty("geolens/server", "") or "")
@@ -1526,6 +1533,7 @@ class GeoLensDock(QDockWidget):
                     )
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         if layer.subsetString():
@@ -1535,24 +1543,27 @@ class GeoLensDock(QDockWidget):
                     "would look deleted. Clear the filter, then synchronize."
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         editing = layer.isEditable()
         if editing and _edits_change_ids(layer):
             # Keep these edits in the buffer so the user can still undo them.
-            self._message(_sync_id_warning(), Qgis.MessageLevel.Warning)
+            self._message(_sync_id_warning(), Qgis.MessageLevel.Warning, duration=0)
             return
         # With buffered groups a layer commit would save other layers, too.
         if editing and _buffered_edits():
             self._message(
                 tr("Stop editing the group and save any edits, then synchronize."),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         if editing and not layer.commitChanges():
             self._message(
                 tr("Commit the QGIS layer edits before synchronizing."),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         if self.baselines.get(layer.id()) is not baseline:
@@ -1565,7 +1576,7 @@ class GeoLensDock(QDockWidget):
             elif _valid_sync_id(gid, current, baseline):
                 current[gid] = feature
             else:
-                self._message(_sync_id_warning(), Qgis.MessageLevel.Warning)
+                self._message(_sync_id_warning(), Qgis.MessageLevel.Warning, duration=0)
                 return
         # GeoJSON can omit an all-null column after deleting every original
         # row. Otherwise a missing column could disguise a mass deletion.
@@ -1575,7 +1586,7 @@ class GeoLensDock(QDockWidget):
             and "_geolens_gid" not in layer.fields().names()
             and layer.id() not in self._emptied_layers
         ):
-            self._message(_sync_id_warning(), Qgis.MessageLevel.Warning)
+            self._message(_sync_id_warning(), Qgis.MessageLevel.Warning, duration=0)
             return
         updates = []
         for gid, feature in current.items():
@@ -1591,6 +1602,7 @@ class GeoLensDock(QDockWidget):
                     "so nothing was sent."
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         if _differs(saved, current, creates):
@@ -1601,6 +1613,7 @@ class GeoLensDock(QDockWidget):
                     "nothing was sent. Synchronize again."
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         total = len(creates) + len(updates) + len(deletes)
@@ -1626,7 +1639,7 @@ class GeoLensDock(QDockWidget):
         )
         if not total:
             if unsynced:
-                self._message(unsynced, Qgis.MessageLevel.Warning)
+                self._message(unsynced, Qgis.MessageLevel.Warning, duration=0)
             else:
                 self._unsent_files.discard(self._managed_file(layer))
                 self._message(tr("No local changes to synchronize."))
@@ -1707,7 +1720,7 @@ class GeoLensDock(QDockWidget):
             )
         if conflict:
             if error is not None:
-                self._report(error)
+                self._report(error, duration=0)
             self._report_stopped_sync(outcome, conflict=True)
             return
         if outcome.replaced:
@@ -1773,7 +1786,7 @@ class GeoLensDock(QDockWidget):
             self.baselines.pop(layer_id, None)
             self._update_actions()
         if error is not None:
-            self._report(error)
+            self._report(error, duration=0)
         sent = len(outcome.written) + len(outcome.deleted) + len(created)
         if outcome.versions_lost and not sent:
             self._message(
@@ -1785,6 +1798,7 @@ class GeoLensDock(QDockWidget):
                     "close QGIS."
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
             return
         if outcome.versions_lost and sent < total:
@@ -1801,7 +1815,7 @@ class GeoLensDock(QDockWidget):
             self._report_stopped_sync(outcome, conflict=False)
         elif error is not None:
             if warnings:
-                self._message(" ".join(warnings), Qgis.MessageLevel.Warning)
+                self._message(" ".join(warnings), Qgis.MessageLevel.Warning, duration=0)
         elif errors or outcome.version_errors:
             failed = len(errors) + len(outcome.version_errors)
             self._message(
@@ -1812,6 +1826,7 @@ class GeoLensDock(QDockWidget):
                     error=" ".join(warnings + errors[:1]),
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0,
             )
         elif unsynced or warnings:
             self._message(
@@ -1822,6 +1837,7 @@ class GeoLensDock(QDockWidget):
                     unsynced=" ".join([unsynced, *warnings]).strip(),
                 ),
                 Qgis.MessageLevel.Warning,
+                duration=0 if unsynced else 6,
             )
         else:
             self._message(
@@ -2198,7 +2214,7 @@ class GeoLensDock(QDockWidget):
             # in which case QGIS never emits afterCommitChanges.
             self.baselines.pop(original)
             self._update_actions()
-            self._message(_sync_id_warning(), Qgis.MessageLevel.Warning)
+            self._message(_sync_id_warning(), Qgis.MessageLevel.Warning, duration=0)
         elif before_save and layer.subsetString():
             deleted = set(layer.editBuffer().deletedFeatureIds())
             if deleted and _deletes_entire_file(layer, deleted):
@@ -2260,7 +2276,7 @@ class GeoLensDock(QDockWidget):
                 "with Add features and redo your edits there. This layer keeps "
                 "them for reference."
             )
-        self._message(text, Qgis.MessageLevel.Critical)
+        self._message(text, Qgis.MessageLevel.Critical, duration=0)
 
     def cleanup(self):
         """Stop following the active layer, tile refresh timers and background
@@ -2450,12 +2466,15 @@ def _send_edits(
             if _dataset_replaced(error):
                 outcome.replaced = True
                 return outcome
-            if error.status == 409 and error.code == "feature_changed":
+            # The snapshot check reads the feature, and a deleted one is gone.
+            if error.status == 404 or (
+                error.status == 409 and error.code == "feature_changed"
+            ):
                 outcome.version_errors.append(
                     tr(
-                        "Feature {gid} changed on the server. Your edits are "
-                        "still local. Export this layer, then use Add features "
-                        "to load a fresh copy and compare them."
+                        "Feature {gid} was changed or deleted in GeoLens. Your "
+                        "edits are still local. Export this layer, then use Add "
+                        "features to load a fresh copy and compare them."
                     ).format(gid=gid)
                 )
             else:
