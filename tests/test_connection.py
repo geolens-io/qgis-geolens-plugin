@@ -794,9 +794,9 @@ def _recording_messages(dock):
     messages = []
     show = dock._message
 
-    def record(text, level=Qgis.MessageLevel.Info):
+    def record(text, *args, **kwargs):
         messages.append(text)
-        show(text, level)
+        show(text, *args, **kwargs)
 
     dock._message = record
     return messages
