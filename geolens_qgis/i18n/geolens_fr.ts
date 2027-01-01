@@ -568,8 +568,8 @@
         <translation>Limite d'entités</translation>
     </message>
     <message>
-        <source>Feature {gid} changed on the server. Your edits are still local. Use Add features to compare them.</source>
-        <translation>L’entité {gid} a été modifiée sur le serveur. Vos modifications restent locales. Utilisez « Ajouter des entités » pour comparer les deux versions.</translation>
+        <source>Feature {gid} changed on the server. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>L’entité {gid} a été modifiée sur le serveur. Vos modifications restent locales. Exportez cette couche, puis utilisez « Ajouter des entités » pour charger une nouvelle copie et comparez les deux.</translation>
     </message>
     <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
@@ -668,8 +668,8 @@
         <translation>GeoLens n'a pas pu lire le fichier de cette couche pour vérifier les modifications, donc rien n'a été envoyé.</translation>
     </message>
     <message>
-        <source>GeoLens couldn't verify the feature versions. Synchronization is disabled for this layer. Once all API instances run 1.38 or later, try Add features again.</source>
-        <translation>GeoLens n’a pas pu vérifier les versions des entités. La synchronisation est désactivée pour cette couche. Quand toutes les instances de l’API seront en version 1.38 ou ultérieure, réessayez avec « Ajouter des entités ».</translation>
+        <source>GeoLens couldn't verify the feature versions, so the layer is read-only. To edit it, you need edit access to the dataset, and all API instances must run GeoLens 1.38 or later. Then use Add features again.</source>
+        <translation>GeoLens n’a pas pu vérifier les versions des entités, la couche est donc en lecture seule. Pour la modifier, vous devez avoir le droit de modifier le jeu de données, et toutes les instances de l’API doivent utiliser GeoLens 1.38 ou une version ultérieure. Utilisez ensuite à nouveau « Ajouter des entités ».</translation>
     </message>
     <message>
         <source>GeoLens couldn't verify the new version of feature {gid}. Use Add features before editing or deleting it again.</source>
@@ -738,6 +738,10 @@
     <message>
         <source>GeoLens returned a catalog QGIS can't list: {error}</source>
         <translation>GeoLens a renvoyé un catalogue que QGIS ne peut pas lister : {error}</translation>
+    </message>
+    <message>
+        <source>GeoLens stopped returning feature versions, so the other edits weren't sent.</source>
+        <translation>GeoLens ne renvoie plus les versions des entités, les autres modifications n’ont donc pas été envoyées.</translation>
     </message>
     <message>
         <source>GeoLens takes at most 100 datasets and 200 map layers in one publish.</source>
@@ -970,6 +974,10 @@
     <message>
         <source>Nothing was published. See Messages.</source>
         <translation>Rien n'a été publié. Voir Messages.</translation>
+    </message>
+    <message>
+        <source>Nothing was sent, because GeoLens no longer returns feature versions for this dataset. The server may have gone back to a version before 1.38, or you may have lost edit access. Your edits are still local. Export this layer before you close QGIS.</source>
+        <translation>Rien n’a été envoyé, car GeoLens ne renvoie plus les versions des entités de ce jeu de données. Le serveur est peut-être revenu à une version antérieure à la 1.38, ou vous n’avez plus le droit de modifier le jeu de données. Vos modifications restent locales. Exportez cette couche avant de fermer QGIS.</translation>
     </message>
     <message>
         <source>Off</source>

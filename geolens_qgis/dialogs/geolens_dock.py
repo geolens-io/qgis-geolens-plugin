@@ -281,6 +281,8 @@ class GeoLensDock(QDockWidget):
         self._emptied_layers: set[str] = set()
         self._filtered_deletions: dict[str, set[int]] = {}
         self._storing_ids = None
+        # Files that may hold saved edits GeoLens doesn't have, by _file_key.
+        self._unsent_files: set[str] = set()
         self.temp_files: list[str] = []
         # The id of the one layer that may change each file, by _file_key.
         self._feature_files: dict[str, str] = {}
@@ -1411,6 +1413,10 @@ class GeoLensDock(QDockWidget):
                 refusal = self._start_sync_baseline(layer, before, after, snapshots)
                 syncable = not refusal
             layer.setCustomProperty("geolens/editable", syncable)
+            if syncable:
+                _unset_id_on_copies(layer)
+            else:
+                layer.setReadOnly(True)
             key = _file_key(layer)
             self._feature_files[key] = layer.id()
             if syncable:
@@ -1622,6 +1628,7 @@ class GeoLensDock(QDockWidget):
             if unsynced:
                 self._message(unsynced, Qgis.MessageLevel.Warning)
             else:
+                self._unsent_files.discard(self._managed_file(layer))
                 self._message(tr("No local changes to synchronize."))
             return
         if (
@@ -1767,6 +1774,24 @@ class GeoLensDock(QDockWidget):
             self._update_actions()
         if error is not None:
             self._report(error)
+        sent = len(outcome.written) + len(outcome.deleted) + len(created)
+        if outcome.versions_lost and not sent:
+            self._message(
+                tr(
+                    "Nothing was sent, because GeoLens no longer returns feature "
+                    "versions for this dataset. The server may have gone back to "
+                    "a version before 1.38, or you may have lost edit access. "
+                    "Your edits are still local. Export this layer before you "
+                    "close QGIS."
+                ),
+                Qgis.MessageLevel.Warning,
+            )
+            return
+        if outcome.versions_lost and sent < total:
+            self._report_stopped_sync(outcome, conflict=False)
+            return
+        if sent == total and layer is not None and not (unaddressable or unsynced):
+            self._unsent_files.discard(self._managed_file(layer))
         warnings = outcome.version_errors[:1]
         for gid, version in outcome.versions.items():
             if not version:
@@ -1840,6 +1865,13 @@ class GeoLensDock(QDockWidget):
                     "features."
                 )
             )
+        if outcome.versions_lost:
+            changes.append(
+                tr(
+                    "GeoLens stopped returning feature versions, so the other "
+                    "edits weren't sent."
+                )
+            )
         changes.extend(outcome.version_errors[:1])
         if outcome.errors:
             # The HTTP error pattern would swallow the recovery instructions.
@@ -1891,9 +1923,10 @@ class GeoLensDock(QDockWidget):
             not table_after or snapshots is None or snapshots.keys() != baseline.keys()
         ):
             refusal = tr(
-                "GeoLens couldn't verify the feature versions. Synchronization "
-                "is disabled for this layer. Once all API instances run 1.38 "
-                "or later, try Add features again."
+                "GeoLens couldn't verify the feature versions, so the layer is "
+                "read-only. To edit it, you need edit access to the dataset, and "
+                "all API instances must run GeoLens 1.38 or later. Then use Add "
+                "features again."
             )
         else:
             for gid, feature in baseline.items():
@@ -2061,6 +2094,8 @@ class GeoLensDock(QDockWidget):
                 sync.path = target_key
         self._feature_files[target_key] = owner.id()
         self._feature_files[path] = layer.id()
+        if path in self._unsent_files:
+            self._unsent_files.add(target_key)
         if self._baseline_layers.get(path) in {peer.id() for peer in moving}:
             self._baseline_layers[target_key] = self._baseline_layers.pop(path)
         self._held.discard(layer.id())
@@ -2119,9 +2154,9 @@ class GeoLensDock(QDockWidget):
             finally:
                 gdal.VSIFCloseL(source)
         try:
-            folder = tempfile.TemporaryDirectory(prefix="geolens_")
+            folder = tempfile.mkdtemp(prefix="geolens_")
             self._copy_dirs.append(folder)
-            target = os.path.join(folder.name, os.path.basename(path))
+            target = os.path.join(folder, os.path.basename(path))
             if data is None:
                 shutil.copyfile(path, target)
             else:
@@ -2151,7 +2186,10 @@ class GeoLensDock(QDockWidget):
         self._check_commit_ids(self.sender(), before_save=True)
 
     def _check_commit_ids(self, layer, *, before_save):
-        original = self._baseline_layers.get(self._managed_file(layer))
+        key = self._managed_file(layer)
+        if key and layer.isModified() and layer is not self._storing_ids:
+            self._unsent_files.add(key)
+        original = self._baseline_layers.get(key)
         self._filtered_deletions.pop(layer.id(), None)
         if original not in self.baselines or layer is self._storing_ids:
             return
@@ -2228,6 +2266,9 @@ class GeoLensDock(QDockWidget):
         """Stop following the active layer, tile refresh timers and background
         tasks, and delete downloaded feature files.
 
+        A file with edits that may not have reached GeoLens stays, so that a
+        saved project still shows them.
+
         Called by the plugin on unload; hiding the dock deliberately keeps
         everything alive so a reopened dock resumes where it left off.
         """
@@ -2239,9 +2280,11 @@ class GeoLensDock(QDockWidget):
         for timer in self.refresh_timers.values():
             timer.stop()
         self.refresh_timers.clear()
+        kept = self._unsent_files | self._conflicted_files
         for path in self.temp_files:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+            if _path_key(path) not in kept:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
         self.temp_files.clear()
         self._feature_files.clear()
         self._baseline_layers.clear()
@@ -2249,9 +2292,10 @@ class GeoLensDock(QDockWidget):
         self._filtered_deletions.clear()
         self._conflicted_files.clear()
         for folder in self._copy_dirs:
-            with contextlib.suppress(OSError):
-                folder.cleanup()
+            if not any(os.path.dirname(key) == _path_key(folder) for key in kept):
+                shutil.rmtree(folder, ignore_errors=True)
         self._copy_dirs.clear()
+        self._unsent_files.clear()
         self._moved_files.clear()
         self._temporary_copies.clear()
         if self._edit_copies:
@@ -2298,6 +2342,7 @@ class _SyncOutcome:
     errors: list[str] = field(default_factory=list)
     replaced: bool = False
     created_in_replacement: bool = False
+    versions_lost: bool = False
 
 
 def _buffered_edits():
@@ -2355,6 +2400,7 @@ def _send_edits(
     table id, so they go last, after a guarded write or a fresh table check.
     """
     confirmed = False
+    versioned = False
     for gid, changes in chain(updates, ((gid, None) for gid in deletes)):
         if outcome.stop.is_set():
             return outcome
@@ -2370,6 +2416,15 @@ def _send_edits(
                 ).format(gid=gid)
             )
             continue
+        if not versioned:
+            # A server that went back to 1.37 ignores the version and would
+            # overwrite or delete newer edits.
+            versioned = client.returns_feature_versions(dataset_id)
+            if outcome.stop.is_set():
+                return outcome
+            if not versioned:
+                outcome.versions_lost = True
+                return outcome
         try:
             if fingerprint is not None:
                 matches = client.matches_feature_snapshot(
@@ -2388,6 +2443,9 @@ def _send_edits(
                     dataset_id, gid, changes, table_id, version
                 )
                 outcome.written.append((gid, changes))
+                if outcome.versions[gid] is None:
+                    outcome.versions_lost = True
+                    return outcome
         except GeoLensError as error:
             if _dataset_replaced(error):
                 outcome.replaced = True
@@ -2396,7 +2454,8 @@ def _send_edits(
                 outcome.version_errors.append(
                     tr(
                         "Feature {gid} changed on the server. Your edits are "
-                        "still local. Use Add features to compare them."
+                        "still local. Export this layer, then use Add features "
+                        "to load a fresh copy and compare them."
                     ).format(gid=gid)
                 )
             else:
@@ -2518,7 +2577,11 @@ def _download_features(client, dataset_id, limit, bbox, stop=None):
         check_download_cancelled(stop)
         table_after = _current_table_id(client, dataset_id, gid)
         if gid is None:
-            snapshots = {}
+            # Only a server that returns versions answers with an empty set.
+            if table_after:
+                snapshots = client.feature_versions(
+                    dataset_id, limit, None, table_after, **options
+                )
         elif table_before and table_before == table_after and before is not None:
             after = client.feature_versions(
                 dataset_id, limit, bbox, table_after, **version_options
@@ -2833,6 +2896,14 @@ def _feature_gid(feature, index):
         return None
     value = feature.attribute(index)
     return None if QgsVariantUtils.isNull(value) else value
+
+
+def _unset_id_on_copies(layer):
+    """Keep a server ID on one feature only, so a part or copy is a new one."""
+    index = layer.fields().indexOf("_geolens_gid")
+    if index >= 0:
+        layer.setFieldSplitPolicy(index, Qgis.FieldDomainSplitPolicy.UnsetField)
+        layer.setFieldDuplicatePolicy(index, Qgis.FieldDuplicatePolicy.UnsetField)
 
 
 def _deletes_entire_file(layer, deleted):

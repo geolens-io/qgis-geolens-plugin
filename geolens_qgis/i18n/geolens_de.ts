@@ -568,8 +568,8 @@
         <translation>Objektlimit</translation>
     </message>
     <message>
-        <source>Feature {gid} changed on the server. Your edits are still local. Use Add features to compare them.</source>
-        <translation>Objekt {gid} wurde auf dem Server geändert. Ihre Änderungen sind weiterhin lokal gespeichert. Wählen Sie „Objekte hinzufügen“, um beide Versionen zu vergleichen.</translation>
+        <source>Feature {gid} changed on the server. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>Objekt {gid} wurde auf dem Server geändert. Ihre Änderungen sind weiterhin lokal gespeichert. Exportieren Sie diese Ebene, laden Sie dann mit „Objekte hinzufügen“ eine neue Kopie und vergleichen Sie beide.</translation>
     </message>
     <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
@@ -668,8 +668,8 @@
         <translation>GeoLens konnte die Datei dieser Ebene nicht lesen, um die Änderungen zu prüfen, daher wurde nichts gesendet.</translation>
     </message>
     <message>
-        <source>GeoLens couldn't verify the feature versions. Synchronization is disabled for this layer. Once all API instances run 1.38 or later, try Add features again.</source>
-        <translation>GeoLens konnte die Objektversionen nicht überprüfen. Die Synchronisierung ist für diesen Layer deaktiviert. Sobald auf allen API-Instanzen Version 1.38 oder höher läuft, versuchen Sie es erneut mit „Objekte hinzufügen“.</translation>
+        <source>GeoLens couldn't verify the feature versions, so the layer is read-only. To edit it, you need edit access to the dataset, and all API instances must run GeoLens 1.38 or later. Then use Add features again.</source>
+        <translation>GeoLens konnte die Objektversionen nicht überprüfen, daher ist die Ebene schreibgeschützt. Zum Bearbeiten benötigen Sie Bearbeitungsrechte für den Datensatz, und auf allen API-Instanzen muss GeoLens 1.38 oder höher laufen. Verwenden Sie dann erneut „Objekte hinzufügen“.</translation>
     </message>
     <message>
         <source>GeoLens couldn't verify the new version of feature {gid}. Use Add features before editing or deleting it again.</source>
@@ -738,6 +738,10 @@
     <message>
         <source>GeoLens returned a catalog QGIS can't list: {error}</source>
         <translation>GeoLens hat einen Katalog zurückgegeben, den QGIS nicht auflisten kann: {error}</translation>
+    </message>
+    <message>
+        <source>GeoLens stopped returning feature versions, so the other edits weren't sent.</source>
+        <translation>GeoLens liefert keine Objektversionen mehr, daher wurden die übrigen Änderungen nicht gesendet.</translation>
     </message>
     <message>
         <source>GeoLens takes at most 100 datasets and 200 map layers in one publish.</source>
@@ -970,6 +974,10 @@
     <message>
         <source>Nothing was published. See Messages.</source>
         <translation>Es wurde nichts veröffentlicht. Siehe Meldungen.</translation>
+    </message>
+    <message>
+        <source>Nothing was sent, because GeoLens no longer returns feature versions for this dataset. The server may have gone back to a version before 1.38, or you may have lost edit access. Your edits are still local. Export this layer before you close QGIS.</source>
+        <translation>Es wurde nichts gesendet, weil GeoLens für diesen Datensatz keine Objektversionen mehr liefert. Möglicherweise läuft auf dem Server wieder eine Version vor 1.38, oder Sie haben keine Bearbeitungsrechte mehr. Ihre Änderungen sind weiterhin lokal gespeichert. Exportieren Sie diese Ebene, bevor Sie QGIS schließen.</translation>
     </message>
     <message>
         <source>Off</source>

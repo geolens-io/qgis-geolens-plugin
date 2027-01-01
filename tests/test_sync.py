@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
@@ -23,6 +24,7 @@ from qgis.core import (  # noqa: E402
     QgsPointXY,
     QgsProject,
     QgsVectorLayer,
+    QgsVectorLayerUtils,
 )
 from qgis.PyQt.QtCore import (  # noqa: E402
     QCoreApplication,
@@ -56,6 +58,14 @@ FEATURES = [
 ]
 
 
+LINES = [
+    {
+        **feature,
+        "geometry": {"type": "LineString", "coordinates": [[0, y], [10, y]]},
+    }
+    for y, feature in zip((0, 5), FEATURES)
+]
+
 FAIL = object()
 
 
@@ -77,6 +87,7 @@ class _Server:
         table_ids=(TABLE_ID,),
         replaced=False,
         created_in=TABLE_ID,
+        features=None,
     ):
         self.table_ids = list(table_ids)
         self.replaced = replaced
@@ -85,7 +96,8 @@ class _Server:
         self.rows_table_id = TABLE_ID
         self.next_gid = 99
         self.patch_count = 0
-        self.features = {f["id"]: f for f in FEATURES}
+        self.returns_versions = True
+        self.features = {f["id"]: f for f in features or FEATURES}
         self.versions = {gid: f"loaded-{gid}" for gid in self.features}
         self.writes = []
         self.gate = None
@@ -155,7 +167,8 @@ class _Server:
                 return _error(request, 500, {"detail": "Database unavailable"})
             gid = int(url.path.rsplit("/", 1)[1])
             single = self.features[gid].copy()
-            single["feature_version"] = self.versions[gid]
+            if self.returns_versions:
+                single["feature_version"] = self.versions[gid]
             if table_id is not None:
                 single["table_id"] = table_id
             return BytesIO(json.dumps(single).encode())
@@ -177,6 +190,8 @@ class _Server:
                 ),
                 "next_cursor": gids[-1] if len(gids) == limit else None,
             }
+            if not self.returns_versions:
+                del page["feature_versions"]
             return BytesIO(json.dumps(page).encode())
         bodies = {
             "/api/datasets/roads": self.detail,
@@ -212,10 +227,12 @@ def profile(qgis_app):
 
 
 @pytest.fixture
-def loaded(qgis_iface, profile):
+def loaded(qgis_iface, profile, tmp_path, monkeypatch):
     """Load roads into a dock, then hand back (dock, layer) for a given server."""
     from geolens_qgis.dialogs import GeoLensDock
 
+    # Unloading keeps files with unsent edits.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     docks = []
 
     def load(server):
@@ -1250,10 +1267,9 @@ def test_an_editing_duplicate_keeps_its_own_edits_without_reverting_saves(
         assert not plan.references and not plan.to_export
         assert [issue.code for issue in plan.issues] == ["A030"]
     target = copy.source().split("|")[0]
-    assert gdal.VSIStatL(target) is not None
     dock.cleanup()
     dock.cleanup = lambda: None
-    assert gdal.VSIStatL(target) is None
+    assert gdal.VSIStatL(target) is not None
 
 
 def test_a_commit_rechecks_duplicates_even_if_the_lock_change_was_silent(
@@ -1792,7 +1808,7 @@ def test_a_second_duplicate_can_split_from_a_memory_owner(
     _rename(second, 2, "E")
     with monkeypatch.context() as patch:
         if not disk_back:
-            patch.setattr(geolens_dock.tempfile, "TemporaryDirectory", _no_space)
+            patch.setattr(geolens_dock.tempfile, "mkdtemp", _no_space)
         QgsProject.instance().addMapLayer(second)
     assert layer.source().startswith("/vsimem/") != disk_back
     assert len({layer.source(), first.source(), second.source()}) == 3
@@ -2665,6 +2681,7 @@ def test_a_stale_edit_stays_local_while_another_succeeds(loaded, monkeypatch, me
     assert sorted(server.writes) == sorted([stale, accepted])
     assert "Synchronized 1/2; 1 failed" in _shown(dock)
     assert "Feature 1 changed on the server" in _shown(dock)
+    assert "Export this layer, then use Add features" in _shown(dock)
     assert dock.sync_button.isEnabled()
     assert dock.has_unsynced_edits(layer)
     dock.sync_active_layer()
@@ -2909,12 +2926,166 @@ def test_unverified_versions_disable_sync_on_load(loaded, problem):
     assert layer.customProperty("geolens/editable") is False
     assert not dock.sync_button.isEnabled()
     assert "couldn't verify the feature versions" in _shown(dock)
-    advice = "Once all API instances run 1.38 or later, try Add features again."
-    assert advice in _shown(dock)
-    _rename(layer, 1, "B")
+    assert "you need edit access to the dataset" in _shown(dock)
+    assert "must run GeoLens 1.38 or later" in _shown(dock)
+    assert layer.readOnly() and not layer.isEditable()
+    assert not layer.startEditing()
     dock.sync_active_layer()
     settle(dock)
     assert server.writes == []
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_an_empty_layer_is_editable_only_if_the_server_returns_versions(
+    loaded, monkeypatch, supported
+):
+    monkeypatch.setitem(globals(), "FEATURES", [])
+    server = _Server()
+    server.returns_versions = supported
+    dock, layer = loaded(server)
+    assert layer.featureCount() == 0
+    assert layer.readOnly() != supported
+    assert layer.isEditable() == supported
+    assert (layer.id() in dock.baselines) == supported
+    assert layer.customProperty("geolens/editable") is supported
+
+
+@pytest.mark.parametrize("origin", ["upload", "postgis"])
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_a_server_that_stopped_returning_versions_gets_no_writes(
+    loaded, monkeypatch, method, origin
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server()
+    server.detail["origin"] = origin
+    dock, layer = loaded(server)
+    server.returns_versions = False
+    if method == "PATCH":
+        _rename(layer, 1, "B")
+    else:
+        assert layer.deleteFeature(_fid(layer, 1))
+    _add(layer)
+    for _ in range(2):
+        before = _shown(dock)
+        dock.sync_active_layer()
+        settle(dock)
+        assert _new(dock, before, "Nothing was sent")
+        assert _new(dock, before, "a version before 1.38")
+    assert server.writes == []
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_a_failed_version_check_before_the_first_write_sends_nothing(loaded):
+    server = _Server()
+    failing = []
+
+    def serve(request, timeout):
+        if failing and urlparse(request.full_url).path.endswith("/rows/"):
+            return _error(request, 503, {"detail": "Database unavailable"})
+        return server(request, timeout)
+
+    dock, layer = loaded(serve)
+    _rename(layer, 1, "B")
+    failing.append(True)
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert dock.has_unsynced_edits(layer)
+    failing.clear()
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == ["PATCH"]
+    assert not dock.has_unsynced_edits(layer)
+
+
+def test_a_reply_without_a_version_stops_the_remaining_edits(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    reply = {"id": 1, "table_id": TABLE_ID}
+    server.answers["PATCH"] = (200, json.dumps(reply).encode())
+    _rename(layer, 1, "B")
+    assert layer.deleteFeature(_fid(layer, 2))
+    _add(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert [(method, path) for method, path, *_ in server.writes] == [
+        ("PATCH", "/api/datasets/roads/features/1")
+    ]
+    assert "Updated (server ID) 1." in _shown(dock)
+    assert "the other edits weren't sent" in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+@pytest.mark.parametrize("edit", ["split", "duplicate"])
+def test_a_split_or_duplicated_feature_syncs_as_a_new_one(loaded, edit, saved_first):
+    dock, layer = loaded(server := _Server(features=LINES))
+    layer.selectByIds([_fid(layer, 1)])
+    if edit == "split":
+        cut = [QgsPointXY(5, -1), QgsPointXY(5, 1)]
+        assert layer.splitFeatures(cut) == Qgis.GeometryOperationResult.Success
+    else:
+        QgsVectorLayerUtils.duplicateFeature(
+            layer, layer.getFeature(_fid(layer, 1)), QgsProject.instance()
+        )
+    _rename(layer, 2, "D")
+    if saved_first:
+        assert layer.commitChanges()
+    dock.sync_active_layer()
+    settle(dock)
+    updated = ["PATCH", "PATCH"] if edit == "split" else ["PATCH"]
+    assert [method for method, *_ in server.writes] == [*updated, "POST"]
+    assert "_geolens_gid" not in json.dumps(server.writes)
+    assert server.features[2]["properties"]["name"] == "D"
+    assert server.features[1]["properties"]["name"] == "A"
+    assert server.features[99]["properties"]["name"] == "A"
+    lengths = [
+        abs(line[-1][0] - line[0][0])
+        for line in (server.features[g]["geometry"]["coordinates"] for g in (1, 99))
+    ]
+    assert lengths == ([5, 5] if edit == "split" else [10, 10])
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize(
+    "case", ["untouched", "undone", "sent", "unsent", "refused", "bad ids", "separated"]
+)
+def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
+    dock, layer = loaded(server := _Server())
+    if case == "separated":
+        _rename(layer, 1, "B")
+        assert layer.commitChanges()
+        copy = layer.clone()
+        assert copy.startEditing()
+        original = layer.source()
+        QgsProject.instance().addMapLayer(copy)
+        assert layer.source() != original
+        assert copy.rollBack()
+    elif case == "bad ids":
+        _swap_ids(layer)
+        _rename(layer, 1, "B")
+        assert layer.commitChanges()
+        assert layer.id() not in dock.baselines
+    elif case != "untouched":
+        _rename(layer, 1, "B")
+        assert layer.rollBack() if case == "undone" else layer.commitChanges()
+    if case == "refused":
+        server.versions[1] = "changed-elsewhere"
+    if case in ("sent", "refused"):
+        dock.sync_active_layer()
+        settle(dock)
+        assert dock.has_unsynced_edits(layer) == (case == "refused")
+    file = Path(layer.source().split("|")[0])
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    if case in ("untouched", "undone", "sent"):
+        assert not file.exists()
+    else:
+        assert "B" in [props["name"] for _, props in _in_file(layer).values()]
 
 
 @pytest.mark.parametrize("method", ["PATCH", "DELETE"])

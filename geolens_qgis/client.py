@@ -583,6 +583,18 @@ class GeoLensClient:
                 return None
         return versions
 
+    def returns_feature_versions(self, dataset_id: str) -> bool:
+        """Whether the server still gives this user versions to guard writes with.
+
+        False on servers before 1.38 and without edit access to the dataset.
+        Raises GeoLensError when the server can't be asked.
+        """
+        query = urlencode({"with_feature_versions": "true", "limit": 1})
+        page = self._request(
+            f"/api/datasets/{quote(dataset_id, safe='')}/rows/?{query}"
+        )
+        return isinstance(page, dict) and isinstance(page.get("feature_versions"), list)
+
     def matches_feature_snapshot(
         self,
         dataset_id: str,

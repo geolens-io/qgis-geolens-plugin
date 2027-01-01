@@ -187,24 +187,21 @@ def test_versions_follow_ids_without_becoming_layer_fields(loaded_rows):
     )
 
 
-def test_an_unverified_update_cannot_authorize_a_delete(loaded_rows):
+def test_an_unverified_update_stops_the_run_and_blocks_a_delete(loaded_rows):
     dock, layer, rows = loaded_rows
+    client = dock.client
     rows.append(_row(1, 2, 10))
     snapshots = {1: ("v1", None), 2: ("v2", None)}
     assert not GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots)
     rows[:] = [_row(0, 1, 21), _row(1, 2, 11)]
-    dock.client.patch_feature.side_effect = [
-        None,
-        dock_module.GeoLensError("Conflict", 409, "feature_changed"),
-        "v3",
-    ]
+    client.patch_feature.side_effect = [None, "v3"]
     GeoLensDock.sync_active_layer(dock)
     outcome = dock._run.call_args.args[2]()
+    client.patch_feature.assert_called_once_with(
+        "sites", 1, {"properties": {"score": 21}}, "15", "v1"
+    )
     GeoLensDock._synced(dock, layer.id(), layer, False, 2, "", outcome)
-    message = dock._message.call_args.args[0]
-    assert "Synchronized 1/2" in message
-    assert "new version of feature 1" in message
-    assert "Feature 2 changed on the server" in message
+    dock._report_stopped_sync.assert_called_once_with(outcome, conflict=False)
 
     rows.pop(0)
     dock_module.QMessageBox.question.return_value = (
@@ -213,12 +210,12 @@ def test_an_unverified_update_cannot_authorize_a_delete(loaded_rows):
     dock._run.reset_mock()
     GeoLensDock.sync_active_layer(dock)
     dock._run.call_args.args[2]()
-    dock.client.delete_feature.assert_not_called()
-    dock.client.patch_feature.assert_called_with(
+    client.delete_feature.assert_not_called()
+    client.patch_feature.assert_called_with(
         "sites", 2, {"properties": {"score": 11}}, "15", "v2"
     )
-    assert dock.client.patch_feature.call_count == 3
-    dock.client.feature_versions.assert_not_called()
+    assert client.patch_feature.call_count == 2
+    client.feature_versions.assert_not_called()
 
 
 @pytest.mark.parametrize(

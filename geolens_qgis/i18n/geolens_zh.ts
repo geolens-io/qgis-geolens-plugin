@@ -568,8 +568,8 @@
         <translation>要素上限</translation>
     </message>
     <message>
-        <source>Feature {gid} changed on the server. Your edits are still local. Use Add features to compare them.</source>
-        <translation>服务器上的要素 {gid} 已更改。您的修改仍保留在本地。请用“添加要素”比较两个版本。</translation>
+        <source>Feature {gid} changed on the server. Your edits are still local. Export this layer, then use Add features to load a fresh copy and compare them.</source>
+        <translation>服务器上的要素 {gid} 已更改。您的修改仍保留在本地。请先导出此图层，再用“添加要素”加载新副本并进行比较。</translation>
     </message>
     <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
@@ -668,8 +668,8 @@
         <translation>GeoLens 无法读取此图层的文件来检查编辑，因此未发送任何内容。</translation>
     </message>
     <message>
-        <source>GeoLens couldn't verify the feature versions. Synchronization is disabled for this layer. Once all API instances run 1.38 or later, try Add features again.</source>
-        <translation>GeoLens 无法验证要素版本。此图层的同步已停用。请等所有 API 实例都运行 1.38 或更高版本后，再用“添加要素”重试。</translation>
+        <source>GeoLens couldn't verify the feature versions, so the layer is read-only. To edit it, you need edit access to the dataset, and all API instances must run GeoLens 1.38 or later. Then use Add features again.</source>
+        <translation>GeoLens 无法验证要素版本，因此该图层为只读。要编辑它，您需要拥有该数据集的编辑权限，并且所有 API 实例都必须运行 GeoLens 1.38 或更高版本。然后请再次使用“添加要素”。</translation>
     </message>
     <message>
         <source>GeoLens couldn't verify the new version of feature {gid}. Use Add features before editing or deleting it again.</source>
@@ -738,6 +738,10 @@
     <message>
         <source>GeoLens returned a catalog QGIS can't list: {error}</source>
         <translation>GeoLens 返回了 QGIS 无法列出的目录：{error}</translation>
+    </message>
+    <message>
+        <source>GeoLens stopped returning feature versions, so the other edits weren't sent.</source>
+        <translation>GeoLens 不再返回要素版本，因此其余修改未发送。</translation>
     </message>
     <message>
         <source>GeoLens takes at most 100 datasets and 200 map layers in one publish.</source>
@@ -970,6 +974,10 @@
     <message>
         <source>Nothing was published. See Messages.</source>
         <translation>未发布任何内容。请查看消息。</translation>
+    </message>
+    <message>
+        <source>Nothing was sent, because GeoLens no longer returns feature versions for this dataset. The server may have gone back to a version before 1.38, or you may have lost edit access. Your edits are still local. Export this layer before you close QGIS.</source>
+        <translation>未发送任何内容，因为 GeoLens 不再返回此数据集的要素版本。服务器可能已回退到 1.38 之前的版本，或者您已失去编辑权限。您的修改仍保留在本地。请在关闭 QGIS 前导出此图层。</translation>
     </message>
     <message>
         <source>Off</source>
