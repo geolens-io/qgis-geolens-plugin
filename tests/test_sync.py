@@ -3155,7 +3155,9 @@ def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
         _rename(layer, 1, "B")
         assert layer.commitChanges()
         assert layer.id() not in dock.baselines
-    elif case != "untouched":
+    elif case == "untouched":
+        assert layer.rollBack()
+    else:
         _rename(layer, 1, "B")
         if case == "removed field":
             assert layer.deleteAttribute(layer.fields().indexOf("score"))
@@ -3223,9 +3225,10 @@ def test_an_edit_saved_while_a_sync_runs_survives_unloading(loaded, monkeypatch,
     assert _in_file(layer)[1][1]["name"] == "later"
 
 
+@pytest.mark.parametrize("edited", ["before", "after"])
 @pytest.mark.parametrize("storage", ["file", "memory"])
-def test_edits_open_while_the_plugin_unloads_can_still_be_saved(
-    loaded, monkeypatch, storage
+def test_a_layer_in_edit_mode_can_still_be_saved_after_the_plugin_unloads(
+    loaded, monkeypatch, storage, edited
 ):
     dock, layer = loaded(_Server())
     if storage == "memory":
@@ -3234,9 +3237,12 @@ def test_edits_open_while_the_plugin_unloads_can_still_be_saved(
         monkeypatch.setattr(shutil, "copyfile", _no_space)
         QgsProject.instance().addMapLayer(copy)
         assert layer.source().startswith("/vsimem/")
-    _rename(layer, 1, "B")
+    if edited == "before":
+        _rename(layer, 1, "B")
     dock.cleanup()
     dock.cleanup = lambda: None
+    if edited == "after":
+        _rename(layer, 1, "B")
     assert layer.commitChanges()
     assert geolens_dock._saved_features(layer)[0][1][1]["name"] == "B"
 

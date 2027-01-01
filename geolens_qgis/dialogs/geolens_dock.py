@@ -2306,14 +2306,14 @@ class GeoLensDock(QDockWidget):
         for timer in self.refresh_timers.values():
             timer.stop()
         self.refresh_timers.clear()
-        # Edits still open in a layer are saved to its file later.
+        # A layer in edit mode saves to its file later, maybe with new edits.
         kept = (
             self._unsent_files
             | self._conflicted_files
             | {
                 key
                 for key, layers in self._layers_by_file().items()
-                if any(layer.isModified() for layer in layers)
+                if any(layer.isEditable() for layer in layers)
             }
         )
         for path in self.temp_files:
