@@ -24,6 +24,7 @@ from qgis.core import (  # noqa: E402
     QgsGeometry,
     QgsPointXY,
     QgsProject,
+    QgsRectangle,
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
@@ -236,13 +237,15 @@ def loaded(qgis_iface, profile, tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     docks = []
 
-    def load(server):
+    def load(server, extent=None):
         dock = GeoLensDock(qgis_iface, opener=server)
         docks.append(dock)
         dock.use_server("https://gis.example.org")
         dock.connect_server()
         settle(dock)
-        dock.view_only.setChecked(False)
+        dock.view_only.setChecked(extent is not None)
+        if extent is not None:
+            qgis_iface.mapCanvas().setExtent(extent)
         dock.results.setCurrentItem(dock.results.topLevelItem(0))
         dock.add_features()
         settle(dock)
@@ -3231,6 +3234,102 @@ def test_a_created_feature_can_sync_again_when_qgis_renumbers_its_row(
     assert [method for method, *_ in server.writes] == [*sent, "PATCH"]
     assert server.writes[-1][1] == "/api/datasets/roads/features/900"
     assert not dock.has_unsynced_edits(layer)
+
+
+class _GeoLens138(_Server):
+    """Replies as GeoLens 1.38 does where that changes how QGIS saves the file.
+
+    A member follows `features`, so QGIS rewrites the whole file on the first
+    save and only appends new rows after that. Extents filter the rows, and a
+    created feature comes without a version.
+    """
+
+    def __call__(self, request, timeout=0):
+        query = parse_qs(urlparse(request.full_url).query)
+        corners = None
+        if "bbox" in query:
+            x0, y0, x1, y1 = map(float, query["bbox"][0].split(","))
+            corners = [(x0, y0), (x1, y1)]
+        elif "filter" in query:
+            corners = json.loads(query["filter"][0])["args"][1]["coordinates"][0]
+        everything = self.features, self.versions
+        if corners:
+            xs, ys = zip(*corners)
+            self.features = {
+                gid: feature
+                for gid, feature in self.features.items()
+                if min(xs) <= feature["geometry"]["coordinates"][0] <= max(xs)
+                and min(ys) <= feature["geometry"]["coordinates"][1] <= max(ys)
+            }
+            self.versions = {gid: self.versions[gid] for gid in self.features}
+        try:
+            reply = json.load(super().__call__(request, timeout))
+        finally:
+            if corners:
+                self.features, self.versions = everything
+        if request.get_method() == "POST":
+            del reply["feature_version"]
+        elif reply.get("type") == "FeatureCollection":
+            reply["numberReturned"] = len(reply["features"])
+        return BytesIO(json.dumps(reply).encode())
+
+
+@pytest.mark.parametrize("earlier", ["edit", "add", "unsent edit"])
+@pytest.mark.parametrize(
+    "gids, shown",
+    [
+        ((1, 5, 8), None),
+        ((101, 102, 103), None),
+        (range(1, 9), (5, 6, 7, 8)),
+        (range(1, 9), None),
+    ],
+    ids=["gaps", "high", "part loaded", "no gaps"],
+)
+def test_a_feature_added_after_an_earlier_save_keeps_sync_on(
+    loaded, gids, shown, earlier
+):
+    server = _GeoLens138(
+        features=[
+            {**feature, "geometry": {"type": "Point", "coordinates": [gid, gid]}}
+            for gid, feature in zip(gids, _numbered(*gids))
+        ]
+    )
+    server.next_gid = new = max(gids) + 1
+    extent = QgsRectangle(4.5, 4.5, 8.5, 8.5) if shown else None
+    dock, layer = loaded(server, extent)
+    names = {gid: f"old {gid}" for gid in shown or gids}
+    assert _names(layer) == names
+    sent = []
+
+    def sync(method):
+        sent.append(method)
+        dock.sync_active_layer()
+        settle(dock)
+        assert [method for method, *_ in server.writes] == sent
+        assert _names(layer) == names
+        assert not dock.has_unsynced_edits(layer)
+        assert layer.startEditing()
+
+    if earlier == "add":
+        _add(layer, "earlier")
+        names[new] = "earlier"
+        new += 1
+        sync("POST")
+    else:
+        edited = min(names)
+        _rename(layer, edited, "earlier")
+        names[edited] = "earlier"
+        if earlier == "edit":
+            sync("PATCH")
+        else:
+            assert layer.commitChanges()
+            assert layer.startEditing()
+            sent.append("PATCH")
+    for name in ("added", "added next"):
+        _add(layer, name)
+        names[new] = name
+        new += 1
+        sync("POST")
 
 
 @pytest.mark.parametrize("added", [1, 2])
