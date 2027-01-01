@@ -568,6 +568,10 @@
         <translation>Limite d'entités</translation>
     </message>
     <message>
+        <source>Feature {gid} changed on the server. Your edits are still local. Use Add features to compare them.</source>
+        <translation>L’entité {gid} a été modifiée sur le serveur. Vos modifications restent locales. Utilisez « Ajouter des entités » pour comparer les deux versions.</translation>
+    </message>
+    <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
         <translation>L'entité {gid} a perdu sa géométrie, que GeoLens ne peut pas stocker. Annulez cette modification ou supprimez l'entité.</translation>
     </message>
@@ -620,6 +624,10 @@
         <translation>GeoLens ne peut pas conserver ces paramètres d’étiquetage ({detail}).</translation>
     </message>
     <message>
+        <source>GeoLens can't match the feature IDs. Sync stopped. Export your edits before reloading. Keep _geolens_gid unchanged for existing features and empty for new features.</source>
+        <translation>GeoLens ne peut pas faire correspondre les identifiants des entités. La synchronisation s’est arrêtée. Exportez vos modifications avant de recharger la couche. Conservez la valeur de _geolens_gid pour les entités existantes et laissez ce champ vide pour les nouvelles.</translation>
+    </message>
+    <message>
         <source>GeoLens connection</source>
         <translation>Connexion GeoLens</translation>
     </message>
@@ -658,6 +666,14 @@
     <message>
         <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
         <translation>GeoLens n'a pas pu lire le fichier de cette couche pour vérifier les modifications, donc rien n'a été envoyé.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the feature versions. Synchronization is disabled for this layer. Once all API instances run 1.38 or later, try Add features again.</source>
+        <translation>GeoLens n’a pas pu vérifier les versions des entités. La synchronisation est désactivée pour cette couche. Quand toutes les instances de l’API seront en version 1.38 ou ultérieure, réessayez avec « Ajouter des entités ».</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the new version of feature {gid}. Use Add features before editing or deleting it again.</source>
+        <translation>GeoLens n’a pas pu vérifier la nouvelle version de l’entité {gid}. Utilisez « Ajouter des entités » avant de la modifier ou de la supprimer à nouveau.</translation>
     </message>
     <message>
         <source>GeoLens dataset page</source>
@@ -1030,6 +1046,10 @@
     <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>Collez une clé API GeoLens pour l'enregistrer dans la base de données d'authentification de QGIS pour ce serveur. Elle est chiffrée avec le mot de passe principal de QGIS.</translation>
+    </message>
+    <message>
+        <source>Pause Sync during upgrades and rollbacks. Older servers can overwrite or delete newer edits without warning.</source>
+        <translation>Suspendez la synchronisation pendant les mises à niveau et les retours à une version antérieure. Les anciens serveurs peuvent écraser ou supprimer des modifications plus récentes sans avertissement.</translation>
     </message>
     <message>
         <source>People outside your organization won't see it.</source>
@@ -1430,6 +1450,10 @@
     <message>
         <source>Status</source>
         <translation>État</translation>
+    </message>
+    <message>
+        <source>Stop editing the group and save any edits, then synchronize.</source>
+        <translation>Quittez le mode édition du groupe et enregistrez les éventuelles modifications, puis synchronisez.</translation>
     </message>
     <message>
         <source>Styling on republish</source>

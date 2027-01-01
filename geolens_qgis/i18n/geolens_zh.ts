@@ -568,6 +568,10 @@
         <translation>要素上限</translation>
     </message>
     <message>
+        <source>Feature {gid} changed on the server. Your edits are still local. Use Add features to compare them.</source>
+        <translation>服务器上的要素 {gid} 已更改。您的修改仍保留在本地。请用“添加要素”比较两个版本。</translation>
+    </message>
+    <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
         <translation>要素 {gid} 丢失了几何，GeoLens 无法存储这样的要素。请撤销该编辑或删除此要素。</translation>
     </message>
@@ -620,6 +624,10 @@
         <translation>GeoLens 无法保留以下标注设置（{detail}）。</translation>
     </message>
     <message>
+        <source>GeoLens can't match the feature IDs. Sync stopped. Export your edits before reloading. Keep _geolens_gid unchanged for existing features and empty for new features.</source>
+        <translation>GeoLens 无法匹配要素 ID，已停止同步。请在重新加载图层前导出您的编辑内容。对于现有要素，请保留 _geolens_gid 的原值。对于新要素，请将该字段留空。</translation>
+    </message>
+    <message>
         <source>GeoLens connection</source>
         <translation>GeoLens 连接</translation>
     </message>
@@ -658,6 +666,14 @@
     <message>
         <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
         <translation>GeoLens 无法读取此图层的文件来检查编辑，因此未发送任何内容。</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the feature versions. Synchronization is disabled for this layer. Once all API instances run 1.38 or later, try Add features again.</source>
+        <translation>GeoLens 无法验证要素版本。此图层的同步已停用。请等所有 API 实例都运行 1.38 或更高版本后，再用“添加要素”重试。</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the new version of feature {gid}. Use Add features before editing or deleting it again.</source>
+        <translation>GeoLens 无法验证要素 {gid} 的新版本。再次编辑或删除该要素前，请先使用“添加要素”。</translation>
     </message>
     <message>
         <source>GeoLens dataset page</source>
@@ -1030,6 +1046,10 @@
     <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>粘贴 GeoLens API 密钥，将其保存到此服务器的 QGIS 认证数据库中。密钥会用 QGIS 主密码加密。</translation>
+    </message>
+    <message>
+        <source>Pause Sync during upgrades and rollbacks. Older servers can overwrite or delete newer edits without warning.</source>
+        <translation>升级或回滚期间请暂停同步。旧版服务器可能会在没有警告的情况下覆盖或删除较新的修改。</translation>
     </message>
     <message>
         <source>People outside your organization won't see it.</source>
@@ -1430,6 +1450,10 @@
     <message>
         <source>Status</source>
         <translation>状态</translation>
+    </message>
+    <message>
+        <source>Stop editing the group and save any edits, then synchronize.</source>
+        <translation>请停止编辑该组，保存所有未保存的修改，然后同步。</translation>
     </message>
     <message>
         <source>Styling on republish</source>

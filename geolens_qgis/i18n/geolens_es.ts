@@ -568,6 +568,10 @@
         <translation>Límite de objetos espaciales</translation>
     </message>
     <message>
+        <source>Feature {gid} changed on the server. Your edits are still local. Use Add features to compare them.</source>
+        <translation>El objeto espacial {gid} cambió en el servidor. Sus cambios se conservan en la copia local. Use «Añadir objetos espaciales» para comparar ambas versiones.</translation>
+    </message>
+    <message>
         <source>Feature {gid} lost its geometry, which GeoLens can't store. Undo that edit or delete the feature.</source>
         <translation>El objeto espacial {gid} perdió su geometría, que GeoLens no puede almacenar. Deshaga esa edición o elimine el objeto.</translation>
     </message>
@@ -620,6 +624,10 @@
         <translation>GeoLens no puede conservar estos ajustes de etiquetado ({detail}).</translation>
     </message>
     <message>
+        <source>GeoLens can't match the feature IDs. Sync stopped. Export your edits before reloading. Keep _geolens_gid unchanged for existing features and empty for new features.</source>
+        <translation>GeoLens no puede asociar los identificadores de las entidades. Se ha detenido la sincronización. Exporte sus cambios antes de volver a cargar la capa. Conserve el valor de _geolens_gid en las entidades existentes y deje el campo vacío en las nuevas.</translation>
+    </message>
+    <message>
         <source>GeoLens connection</source>
         <translation>Conexión de GeoLens</translation>
     </message>
@@ -658,6 +666,14 @@
     <message>
         <source>GeoLens couldn't read this layer's file to check the edits, so nothing was sent.</source>
         <translation>GeoLens no pudo leer el archivo de esta capa para comprobar las ediciones, así que no se envió nada.</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the feature versions. Synchronization is disabled for this layer. Once all API instances run 1.38 or later, try Add features again.</source>
+        <translation>GeoLens no pudo verificar las versiones de los objetos espaciales. La sincronización está desactivada para esta capa. Cuando todas las instancias de la API usen la versión 1.38 o posterior, vuelva a usar «Añadir objetos espaciales».</translation>
+    </message>
+    <message>
+        <source>GeoLens couldn't verify the new version of feature {gid}. Use Add features before editing or deleting it again.</source>
+        <translation>GeoLens no pudo verificar la nueva versión del objeto espacial {gid}. Use «Añadir objetos espaciales» antes de volver a editarlo o eliminarlo.</translation>
     </message>
     <message>
         <source>GeoLens dataset page</source>
@@ -1030,6 +1046,10 @@
     <message>
         <source>Paste a GeoLens API key to save it in the QGIS authentication database for this server. It is encrypted with the QGIS master password.</source>
         <translation>Pegue una clave de API de GeoLens para guardarla en la base de datos de autenticación de QGIS para este servidor. Se cifra con la contraseña maestra de QGIS.</translation>
+    </message>
+    <message>
+        <source>Pause Sync during upgrades and rollbacks. Older servers can overwrite or delete newer edits without warning.</source>
+        <translation>No sincronice mientras se actualiza el servidor o se vuelve a una versión anterior. Los servidores antiguos pueden sobrescribir o eliminar cambios más recientes sin avisar.</translation>
     </message>
     <message>
         <source>People outside your organization won't see it.</source>
@@ -1430,6 +1450,10 @@
     <message>
         <source>Status</source>
         <translation>Estado</translation>
+    </message>
+    <message>
+        <source>Stop editing the group and save any edits, then synchronize.</source>
+        <translation>Finalice la edición del grupo y guarde los cambios pendientes. Luego sincronice.</translation>
     </message>
     <message>
         <source>Styling on republish</source>
