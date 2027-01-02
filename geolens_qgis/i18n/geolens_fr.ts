@@ -1724,6 +1724,10 @@
         <translation>Le partage choisi dans l’onglet Général pourrait élargir l’accès. Si les groupes de l’original sont indisponibles, seuls le propriétaire et les administrateurs peuvent ouvrir la nouvelle copie par défaut.</translation>
     </message>
     <message>
+        <source>These GeoLens fields can't hold a number you entered, so nothing was sent: {fields}. They take only whole numbers of a limited size. Correct the number, then synchronize again.</source>
+        <translation>Ces champs GeoLens ne peuvent pas contenir un nombre que vous avez saisi, donc rien n’a été envoyé : {fields}. Ils n’acceptent que des nombres entiers d’une taille limitée. Corrigez le nombre, puis synchronisez à nouveau.</translation>
+    </message>
+    <message>
         <source>These groups won't see it: {groups}.</source>
         <translation>Ces groupes ne le verront pas : {groups}.</translation>
     </message>

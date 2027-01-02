@@ -1625,7 +1625,8 @@ class GeoLensDock(QDockWidget):
         types = self._field_types[layer.id()]
         types.check(_file_key(layer))
         sent = [changes.get("properties", {}) for _, changes in updates]
-        inexact = types.inexact(sent + [row["properties"] for _, row in creates])
+        sent += [row["properties"] for _, row in creates]
+        inexact = types.inexact(sent)
         if inexact:
             self._message(
                 tr(
@@ -1638,6 +1639,19 @@ class GeoLensDock(QDockWidget):
                 duration=0,
             )
             return
+        unstorable = types.unstorable(sent)
+        if unstorable:
+            self._message(
+                tr(
+                    "These GeoLens fields can't hold a number you entered, so "
+                    "nothing was sent: {fields}. They take only whole numbers of a "
+                    "limited size. Correct the number, then synchronize again."
+                ).format(fields=", ".join(unstorable)),
+                Qgis.MessageLevel.Warning,
+                duration=0,
+            )
+            return
+        types.restore_integers(sent)
         total = len(creates) + len(updates) + len(deletes)
         known = set().union(*(feature["properties"] for feature in baseline.values()))
         # Compare the full file first. A new field can be empty on just
@@ -2372,6 +2386,10 @@ class GeoLensDock(QDockWidget):
         self.hide()
 
 
+_DECIMAL_COLUMNS = ("double precision", "real", "numeric")
+_INTEGER_LIMITS = {"smallint": 2**15, "integer": 2**31, "bigint": 2**63}
+
+
 @dataclass
 class _FieldTypes:
     """The types of a layer's fields when it was loaded, to find values that
@@ -2386,6 +2404,8 @@ class _FieldTypes:
     # The server's column types.
     declared: dict[str, str]
     misread: set[str] = field(default_factory=set)
+    # The fields edited while QGIS could only keep small whole numbers in them.
+    narrowed: set[str] = field(default_factory=set)
 
     def check(self, path):
         """Note the fields that QGIS will now read differently from `path`.
@@ -2398,18 +2418,57 @@ class _FieldTypes:
     def check_entered(self, layer):
         """Note the integer fields with an unsaved number they can't hold.
 
-        QGIS saves a different number, even when it reports a failed save.
+        QGIS saves a different number, even when it reports a failed save. In a
+        field that is too narrow, its form has already rounded or cleared what
+        was typed, so no edit there can be trusted, not even a null.
         """
         edits = layer.editBuffer()
         rows = [
             dict(enumerate(row.attributes())) for row in edits.addedFeatures().values()
         ]
         rows += edits.changedAttributeValues().values()
+        # The layer can list a field as it was before the file was read again.
+        narrow = {
+            one.name()
+            for one in chain(layer.fields(), layer.dataProvider().fields())
+            if self._is_narrow(one)
+        }
         for index, one in enumerate(layer.fields()):
+            if one.name() in narrow and any(index in row for row in rows):
+                self.narrowed.add(one.name())
             if one.typeName() in ("Integer", "Integer64") and not all(
                 _holds(one, row.get(index)) for row in rows
             ):
                 self.misread.add(one.name())
+
+    def _is_narrow(self, one):
+        name, kind = one.name(), one.typeName()
+        if name == "_geolens_gid" or name not in self.read.keys() | self.declared:
+            return False
+        return kind.startswith("Integer") and (
+            not kind.startswith("Integer64")
+            or self.declared.get(name) in _DECIMAL_COLUMNS
+        )
+
+    def restore_integers(self, sent):
+        """Undo `_widen_numbers` in `sent`, as an integer column refuses 1.0."""
+        for properties in sent:
+            for name, value in properties.items():
+                if self.declared.get(name) not in _DECIMAL_COLUMNS:
+                    properties[name] = _whole(value)
+
+    def unstorable(self, sent):
+        """The whole-number columns that `sent` gives a number they can't hold."""
+        return sorted(
+            {
+                name
+                for properties in sent
+                for name, value in properties.items()
+                if (limit := _INTEGER_LIMITS.get(self.declared.get(name)))
+                and isinstance(value, (int, float))
+                and not (value % 1 == 0 and -limit <= value < limit)
+            }
+        )
 
     def inexact(self, sent):
         """The fields that the property dicts in `sent` give a wrong value."""
@@ -2418,7 +2477,8 @@ class _FieldTypes:
                 name
                 for properties in sent
                 for name, value in properties.items()
-                if value is not None
+                if name in self.narrowed
+                or value is not None
                 and (
                     name in self.misread
                     or (
@@ -2724,6 +2784,7 @@ def _download_features(client, dataset_id, limit, bbox, stop=None):
                     gid: (version, fingerprints.get(gid))
                     for gid, version in before.items()
                 }
+    _widen_numbers(collection["features"], _declared_types(detail))
     return collection, unidentified, table_before, table_after, detail, snapshots
 
 
@@ -2737,10 +2798,61 @@ def _clean_feature(feature):
     }
 
 
-def _field_types(layer, baseline, detail):
-    declared = {
+def _declared_types(detail):
+    return {
         column["name"]: column["type"] for column in detail.get("column_info") or []
     }
+
+
+def _widen_numbers(features, declared):
+    """Write whole numbers with a decimal point, such as 1.0, in number fields.
+
+    QGIS reads a field of small whole numbers as 32-bit, whatever the server's
+    column is. Its form then saves a typed 2.5 as 3 and a typed 3000000000 as
+    null. A GeoJSON file can't name a type, but one decimal point makes QGIS
+    read a floating-point field, which keeps whole numbers exact below 2**53.
+    Whole-number columns with larger values stay integers.
+    """
+    skipped = {"_geolens_gid"}
+    widened = []
+    for feature in features:
+        values = {}
+        for name, value in feature["properties"].items():
+            if name not in skipped:
+                try:
+                    values[name] = _widened(
+                        value, declared.get(name) in _DECIMAL_COLUMNS
+                    )
+                except (ValueError, OverflowError):
+                    skipped.add(name)
+        widened.append(values)
+    for feature, values in zip(features, widened):
+        feature["properties"].update(
+            {name: value for name, value in values.items() if name not in skipped}
+        )
+
+
+def _widened(value, decimal):
+    if value is None or isinstance(value, float):
+        return value
+    if isinstance(value, list):
+        return [_widened(item, decimal) for item in value]
+    if type(value) is not int or (abs(value) >= 2**53 and not decimal):
+        raise ValueError(value)
+    return float(value)
+
+
+def _whole(value):
+    """`value` with its whole floats as integers."""
+    if isinstance(value, list):
+        return [_whole(item) for item in value]
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+        return int(value)
+    return value
+
+
+def _field_types(layer, baseline, detail):
+    declared = _declared_types(detail)
     filled = {
         name
         for feature in baseline.values()

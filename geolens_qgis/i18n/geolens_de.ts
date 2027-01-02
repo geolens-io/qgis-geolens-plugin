@@ -1724,6 +1724,10 @@
         <translation>Mit der Freigabe auf der Registerkarte Allgemein könnten mehr Personen Zugriff erhalten. Sind die Gruppen des Originals nicht verfügbar, können nur der Eigentümer und Administratoren die neue Kopie standardmäßig öffnen.</translation>
     </message>
     <message>
+        <source>These GeoLens fields can't hold a number you entered, so nothing was sent: {fields}. They take only whole numbers of a limited size. Correct the number, then synchronize again.</source>
+        <translation>Diese GeoLens-Felder können eine von Ihnen eingegebene Zahl nicht aufnehmen, daher wurde nichts gesendet: {fields}. Sie nehmen nur ganze Zahlen von begrenzter Größe auf. Korrigieren Sie die Zahl und synchronisieren Sie erneut.</translation>
+    </message>
+    <message>
         <source>These groups won't see it: {groups}.</source>
         <translation>Diese Gruppen sehen es nicht: {groups}.</translation>
     </message>
