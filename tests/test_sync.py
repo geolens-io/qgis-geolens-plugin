@@ -2,10 +2,12 @@
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
@@ -19,6 +21,7 @@ pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
     Qgis,
+    QgsExpression,
     QgsFeature,
     QgsField,
     QgsGeometry,
@@ -235,6 +238,8 @@ def loaded(qgis_iface, profile, tmp_path, monkeypatch):
 
     # Unloading keeps files with unsent edits.
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    # The message bar is shared by all tests and keeps what they pushed.
+    qgis_iface.messageBar().clear_messages()
     docks = []
 
     def load(server, extent=None):
@@ -258,6 +263,19 @@ def loaded(qgis_iface, profile, tmp_path, monkeypatch):
     for dock in docks:
         dock.cleanup()
     QgsProject.instance().clear()
+
+
+@pytest.fixture
+def no_rendering(qgis_iface):
+    """Keep the canvas from reading a layer's file while a save writes it.
+
+    QGIS could then give the test a connection that still holds the old file.
+    """
+    canvas = qgis_iface.mapCanvas()
+    canvas.stopRendering()
+    canvas.setRenderFlag(False)
+    yield
+    canvas.setRenderFlag(True)
 
 
 def _shown(dock):
@@ -338,9 +356,9 @@ def _swap_ids(layer):
     assert layer.changeAttributeValue(second, index, 1)
 
 
-@pytest.fixture
-def buffered_group(loaded):
-    dock, layer = loaded(server := _Server())
+@contextmanager
+def _grouped_edits(layer):
+    """Edit `layer` and another one in a buffered transaction group."""
     assert layer.rollBack()
     project = QgsProject.instance()
     previous = project.transactionMode()
@@ -351,7 +369,7 @@ def buffered_group(loaded):
     try:
         assert project.startEditing(layer)
         assert layer.isEditable() and other.isEditable()
-        yield project, dock, layer, other, server
+        yield project, other
     finally:
         group = project.editBufferGroup()
         if group is not None and group.isEditing():
@@ -359,6 +377,13 @@ def buffered_group(loaded):
             assert ok, errors
         if project.transactionMode() != previous:
             assert project.setTransactionMode(previous)
+
+
+@pytest.fixture
+def buffered_group(loaded):
+    dock, layer = loaded(server := _Server())
+    with _grouped_edits(layer) as (project, other):
+        yield project, dock, layer, other, server
 
 
 def test_a_grouped_save_of_swapped_ids_stays_blocked_after_changing_mode(
@@ -448,7 +473,7 @@ def test_sync_after_discarding_a_group_id_swap(buffered_group, discard):
         # A grouped save could have written the IDs without reporting success.
         assert not server.writes
         assert _new(dock, before, "_geolens_gid")
-        assert _new(dock, shown, "Reload it with Add features")
+        assert _new(dock, shown, "Synchronize is off for this layer")
         assert dock.has_unsynced_edits(layer)
         return
     assert server.writes == [
@@ -1400,7 +1425,7 @@ def test_editing_duplicates_added_together_each_keep_their_edits(loaded):
     assert _in_file(second)[2][1]["name"] == "E"
 
 
-def test_a_late_duplicate_saves_the_old_field_by_its_own_index(loaded):
+def test_a_late_duplicate_saves_the_old_field_by_its_own_index(loaded, no_rendering):
     dock, layer = loaded(_Server())
     copy = layer.clone()
     assert copy.startEditing()
@@ -1414,6 +1439,7 @@ def test_a_late_duplicate_saves_the_old_field_by_its_own_index(loaded):
     assert layer.commitChanges()
     QgsProject.instance().addMapLayer(copy)
     assert copy.commitChanges()
+    geolens_dock._reload(copy)
     assert _in_file(layer)[1][1]["score"] == 3.5
     assert "name" not in _in_file(layer)[1][1]
     saved = geolens_dock._saved_features(copy)[0]
@@ -1425,6 +1451,7 @@ def test_a_late_duplicate_saves_the_old_field_by_its_own_index(loaded):
     assert copy.startEditing()
     _rename(copy, 2, "D")
     assert copy.commitChanges()
+    geolens_dock._reload(copy)
     assert copy.getFeature(_fid(copy, 2))["score"] == 1.0
     assert copy.getFeature(_fid(copy, 2))["name"] == "D"
     assert layer.startEditing()
@@ -3339,6 +3366,8 @@ def test_a_feature_added_after_an_earlier_save_keeps_sync_on(
 
 
 INEXACT = "QGIS can't read the saved values of these fields exactly"
+ALTERED = "QGIS may have changed a number you entered in these fields"
+UNSTORABLE = "These GeoLens fields can't hold a value you entered"
 LARGE = 2**53 + 3
 DELETED = object()
 
@@ -3485,12 +3514,26 @@ def test_a_changed_type_that_keeps_the_values_does_not_stop_sync(
 
 @pytest.mark.parametrize("new", [False, True], ids=["edited", "added"])
 @pytest.mark.parametrize(
-    "values, value",
-    [([1, 2, 3], LARGE), ([1, 2, 3], 1.5), ([1, 2, LARGE], 1e19)],
-    ids=["too large", "decimal", "too large for 64 bits"],
+    "values, value, message",
+    [
+        ([1, 2, 3], LARGE, INEXACT),
+        ([1, 2, 3], 1.5, UNSTORABLE),
+        ([1, 2, LARGE], 1e19, ALTERED),
+        ([1, 2, LARGE], 0.4, ALTERED),
+        ([1, 2, 3], "abc", ALTERED),
+        ([1, 2, LARGE], "abc", ALTERED),
+    ],
+    ids=[
+        "too large",
+        "decimal",
+        "too large for 64 bits",
+        "decimal saved as 0",
+        "text saved as 0",
+        "text saved as 0 in 64 bits",
+    ],
 )
 def test_a_number_its_field_cannot_hold_is_not_sent_as_another(
-    loaded, values, value, new
+    loaded, values, value, message, new
 ):
     dock, layer = loaded(server := _column("bigint", values))
     if new:
@@ -3505,9 +3548,13 @@ def test_a_number_its_field_cannot_hold_is_not_sent_as_another(
         assert layer.rollBack()
     dock.sync_active_layer()
     settle(dock)
-    assert [body for *_, body in server.writes if body["properties"].get("value")] == []
+    assert [
+        body
+        for *_, body in server.writes
+        if body["properties"].get("value") is not None
+    ] == []
     if server.writes == []:
-        assert INEXACT in _shown(dock)
+        assert message in _shown(dock)
 
 
 @pytest.mark.parametrize(
@@ -3538,14 +3585,262 @@ def test_text_that_loads_as_a_date_or_time_is_sent_as_typed_or_not_at_all(
 
 
 def test_text_that_loads_as_json_is_not_sent_in_quotes(loaded):
-    dock, layer = loaded(server := _column("text", ["10:11", "2024-01-02", "true"]))
+    dock, layer = loaded(server := _column("text", ["10:11", "2024-01-02", None]))
     assert layer.fields().field("value").typeName() == "JSON"
     _edit_value(layer, 1, "text")
     for _ in range(2):
         dock.sync_active_layer()
         settle(dock)
     assert server.writes == []
+    assert INEXACT in _shown(dock)
     assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("session", ["open", "new", "grouped"])
+@pytest.mark.parametrize("value", ["10:59", DELETED], ids=["edited", "deleted"])
+@pytest.mark.parametrize("text", ["plain words", "10:13"])
+def test_text_entered_after_its_field_became_json_is_not_sent_in_quotes(
+    loaded, agree_to_delete, value, session, text
+):
+    dock, layer = loaded(server := _column("text", ["Main", "10:11", "2024-01-02"]))
+    _edit_value(layer, 1, value)
+    assert layer.commitChanges(session != "open")
+    geolens_dock._reload(layer)
+    assert layer.dataProvider().fields().field("value").typeName() == "JSON"
+    if session == "grouped":
+        assert layer.startEditing()
+        with _grouped_edits(layer) as (project, _):
+            _edit_value(layer, 5, text)
+            assert project.commitChanges()[0]
+    else:
+        assert layer.isEditable() or layer.startEditing()
+        _edit_value(layer, 5, text)
+        assert layer.commitChanges()
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert server.writes == []
+    assert f"{INEXACT}, so nothing was sent: value." in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_text_entered_in_a_file_that_holds_only_dates_and_times_is_not_sent(loaded):
+    dock, layer = loaded(server := _column("text", ["Main", "10:11", "2024-01-02"]))
+    path = Path(layer.source())
+    path.write_text(path.read_text().replace('"Main"', '"10:59"'))
+    geolens_dock._reload(layer)
+    _edit_value(layer, 5, "plain words")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert INEXACT in _shown(dock)
+
+
+@pytest.mark.parametrize(
+    "values, value",
+    [
+        ([1, 2, LARGE], 4.5),
+        ([1, 2, LARGE], 0.4),
+        ([1, 2, LARGE], 1e19),
+        ([1, 2, LARGE], "abc"),
+        ([1, 2, 3], "abc"),
+    ],
+)
+@pytest.mark.parametrize("new", [False, True], ids=["edited", "added"])
+def test_a_grouped_edit_of_a_number_its_field_cannot_hold_is_not_sent(
+    loaded, values, value, new
+):
+    dock, layer = loaded(server := _column("bigint", values))
+    with _grouped_edits(layer) as (project, _):
+        if new:
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(7, 7)))
+            feature.setAttribute("value", value)
+            assert layer.addFeature(feature)
+        else:
+            _edit_value(layer, 1, value)
+        if not project.commitChanges()[0]:
+            # The file can have another number even so.
+            assert project.rollBack()[0]
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [
+        body
+        for *_, body in server.writes
+        if body["properties"].get("value") is not None
+    ] == []
+    if server.writes == []:
+        assert ALTERED in _shown(dock)
+
+
+@pytest.mark.parametrize(
+    "kind, values, gid, value",
+    [
+        ("text", ["n/a", "10:11", "10:12"], 1, "10:13"),
+        ("text", ["n/a", "2024/01/02", "2024-01-03"], 1, "2024-01-04"),
+        ("jsonb", [[1, 2], {"k": 1}, ["a"]], 5, DELETED),
+        ("jsonb", [5, "x", {"k": 1}], 1, None),
+    ],
+)
+def test_values_that_grouped_saves_rewrote_are_not_sent(
+    loaded, agree_to_delete, kind, values, gid, value
+):
+    dock, layer = loaded(server := _column(kind, values))
+    with _grouped_edits(layer) as (project, _):
+        _edit_value(layer, gid, value)
+        assert project.commitChanges()[0]
+        for name in "ab":
+            assert project.startEditing(layer)
+            _rename(layer, 8, name)
+            assert project.commitChanges()[0]
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert INEXACT in _shown(dock)
+
+
+def test_a_list_with_a_number_that_may_be_rounded_is_not_sent(loaded):
+    dock, layer = loaded(server := _column("jsonb", [[1, 2], [3], None]))
+    _edit_value(layer, 1, [2.0**60])
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert INEXACT in _shown(dock)
+
+
+@pytest.mark.parametrize("value", ["text", None], ids=["held back", "cleared"])
+def test_a_sync_sends_either_all_the_edits_or_none(loaded, agree_to_delete, value):
+    dock, layer = loaded(server := _column("text", ["10:11", "2024-01-02", None]))
+    _edit_value(layer, 1, value)
+    _edit_value(layer, 8, DELETED)
+    moved = QgsGeometry.fromPointXY(QgsPointXY(7, 7))
+    assert layer.changeGeometry(_fid(layer, 5), moved)
+    dock.sync_active_layer()
+    settle(dock)
+    if value is None:
+        assert [
+            (method, path.rsplit("/", 1)[1]) for method, path, *_ in server.writes
+        ] == [("PATCH", "1"), ("PATCH", "5"), ("DELETE", "8")]
+    else:
+        assert server.writes == []
+        assert f"{INEXACT}, so nothing was sent: value." in _shown(dock)
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["filled", "empty"])
+@pytest.mark.parametrize("past", [-1, 0, 1], ids=["inside", "limit", "past"])
+@pytest.mark.parametrize("sign", [-1, 1], ids=["lowest", "highest"])
+@pytest.mark.parametrize(
+    "kind, bits", [("smallint", 15), ("integer", 31), ("bigint", 63)]
+)
+def test_the_limits_of_each_integer_type(loaded, kind, bits, sign, past, empty):
+    values = [None] * 3 if empty else [1, 2, LARGE if bits == 63 else 3]
+    dock, layer = loaded(server := _column(kind, values))
+    value = (-(2**bits) if sign < 0 else 2**bits - 1) + sign * past
+    # A field without values is text in QGIS.
+    _edit_value(layer, 1, str(value) if empty else value)
+    if not layer.commitChanges():
+        assert layer.rollBack()
+    dock.sync_active_layer()
+    settle(dock)
+    refused = past == 1
+    if bits == 63 and not empty:
+        # QGIS gives a number that is too large a limit, so those are refused.
+        # GDAL 3.12 rounds a column that holds the numbers near the lowest.
+        loaded_as = layer.dataProvider().fields().field("value").typeName()
+        refused = past >= 0 or loaded_as == "Real"
+    if refused:
+        assert server.writes == []
+        assert "so nothing was sent: value." in _shown(dock)
+    else:
+        assert _sent(server) == [("PATCH", 1, {"value": value})]
+        assert type(_sent(server)[0][2]["value"]) is int
+
+
+@pytest.mark.parametrize("entered", ["10000000000000000000", "1e300"])
+def test_a_number_the_calculator_cut_to_a_limit_is_not_sent(loaded, entered):
+    dock, layer = loaded(server := _column("bigint", [1, 2, LARGE]))
+    number = QgsExpression(entered).evaluate()
+    stored = layer.fields().field("value").convertCompatible(number)
+    assert stored in (-(2**63), 2**63 - 1)
+    for value in (stored, 7):
+        assert server.writes == []
+        _edit_value(layer, 1, value)
+        dock.sync_active_layer()
+        settle(dock)
+        layer.startEditing()
+    shown = _shown(dock)
+    assert UNSTORABLE in shown or "can't read the saved values" in shown
+    if layer.dataProvider().fields().field("value").typeName() == "Integer64":
+        assert _sent(server) == [("PATCH", 1, {"value": 7})]
+
+
+@pytest.mark.parametrize("value", [-(2**31), 2**31 - 1])
+def test_a_32_bit_field_keeps_its_limits(qgis_app, value):
+    assert geolens_dock._holds("Integer", value)
+    assert not geolens_dock._holds("Integer", value * 2)
+
+
+@pytest.mark.parametrize("new", [False, True], ids=["edited", "added"])
+@pytest.mark.parametrize(
+    "kind, text, sent",
+    [
+        ("integer", "5", 5),
+        ("integer", "-5.0", -5),
+        ("integer", "5.5", UNSTORABLE),
+        ("integer", "3000000000", UNSTORABLE),
+        ("integer", "five", UNSTORABLE),
+        ("integer", "true", UNSTORABLE),
+        ("bigint", "9007199254740993", 2**53 + 1),
+        ("bigint", "9007199254740993.0", 2**53 + 1),
+        ("double precision", "2.5", 2.5),
+        ("double precision", "5", 5),
+        ("double precision", "1e400", UNSTORABLE),
+        ("double precision", "NaN", UNSTORABLE),
+        ("double precision", "[1]", UNSTORABLE),
+        ("numeric", "1,5", UNSTORABLE),
+        ("numeric", "2.5", 2.5),
+        ("boolean", "true", True),
+        ("boolean", "False", False),
+        ("boolean", "maybe", UNSTORABLE),
+        ("boolean", "1", UNSTORABLE),
+        ("text", "5", "5"),
+    ],
+)
+def test_the_first_value_of_a_field_is_sent_in_the_type_of_its_column(
+    loaded, kind, text, sent, new
+):
+    dock, layer = loaded(server := _column(kind, [None, None, None]))
+    if new:
+        feature = QgsFeature(layer.fields())
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(7, 7)))
+        feature.setAttribute("value", text)
+        assert layer.addFeature(feature)
+    else:
+        _type_in_form(layer, 1, text)
+    dock.sync_active_layer()
+    settle(dock)
+    if isinstance(sent, str) and sent == UNSTORABLE:
+        assert server.writes == []
+        assert f"{sent}, so nothing was sent: value." in _shown(dock)
+        assert dock.has_unsynced_edits(layer)
+        return
+    ((_, _, body),) = _sent(server)
+    assert repr(body["value"]) == repr(sent)
+    assert not dock.has_unsynced_edits(layer)
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
+
+
+def test_the_first_value_can_be_cleared_again(loaded):
+    dock, layer = loaded(server := _column("integer", [None, None, None]))
+    for text in ("5", ""):
+        _edit_value(layer, 1, text)
+        dock.sync_active_layer()
+        settle(dock)
+        layer.startEditing()
+    assert _sent(server) == [("PATCH", 1, {"value": 5}), ("PATCH", 1, {"value": None})]
 
 
 def test_a_field_read_as_another_type_can_still_be_cleared(loaded):
@@ -3606,6 +3901,184 @@ def test_integers_that_load_rounded_do_not_round_an_edit(loaded, value, new):
     else:
         assert server.writes == []
         assert INEXACT in _shown(dock)
+
+
+def _type_in_form(layer, gid, text):
+    """Enter `text` in the value box of the feature form, as a user would."""
+    from qgis.gui import QgsAttributeForm
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtTest import QTest
+    from qgis.PyQt.QtWidgets import QLineEdit, QWidget
+
+    form = QgsAttributeForm(layer, layer.getFeature(_fid(layer, gid)))
+    form.show()
+    boxes = [box for box in form.findChildren(QWidget) if box.objectName() == "value"]
+    lines = [
+        box if isinstance(box, QLineEdit) else box.findChild(QLineEdit) for box in boxes
+    ]
+    line = next(line for line in lines if line is not None)
+    line.setFocus()
+    line.selectAll()
+    QTest.keyClicks(line, text)
+    assert line.text() == text
+    assert form.save()
+    form.close()
+
+
+@pytest.mark.parametrize(
+    "kind, values, expected",
+    [
+        ("double precision", [1, 2, None], "Real"),
+        ("real", [1, 2, 3], "Real"),
+        ("numeric", [1, 2, 3], "Real"),
+        ("numeric", [1, 2, 10**20], "Real"),
+        ("numeric", [1, 2**53 + 1, 4], "Real"),
+        ("real", [1, 2**53 + 1, 4], "Real"),
+        ("double precision", [1, 2**53 + 1, 4], "Real"),
+        ("bigint", [1, 2, 3], "Real"),
+        ("bigint", [1, 2, 3_000_000_000], "Real"),
+        ("bigint", [1, 2, LARGE], "Integer64"),
+        ("integer", [1, 2, 3], "Real"),
+        ("smallint", [1, 2, 3], "Real"),
+        ("jsonb", [1, 2, 3], "Real"),
+        ("ARRAY", [[1, 2], [3], None], "RealList"),
+        ("boolean", [True, False, None], "Boolean"),
+        ("text", ["1", "2", "3"], "String"),
+    ],
+)
+def test_number_fields_hold_more_than_32_bits(loaded, kind, values, expected):
+    dock, layer = loaded(server := _column(kind, values))
+    types = {field.name(): field.typeName() for field in layer.fields()}
+    assert types == {"name": "String", "value": expected, "_geolens_gid": "Integer"}
+    _rename(layer, 1, "renamed")
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+        assert _sent(server) == [("PATCH", 1, {"name": "renamed"})]
+    assert layer.fields().field("value").typeName() == expected
+
+
+@pytest.mark.parametrize(
+    "kind, values, text, sent",
+    [
+        ("double precision", [1, 2, 3], "2.5", 2.5),
+        ("double precision", [1, 2, 3], "3000000000", 3e9),
+        ("numeric", [1, 2, 3], "2.5", 2.5),
+        ("numeric", [1, 2, 3], "3000000000", 3e9),
+        ("real", [1, 2, 3], "2.5", 2.5),
+        ("numeric", [1, 2**53 + 1, 4], "2.5", 2.5),
+        ("real", [1, 2**53 + 1, 4], "2.5", 2.5),
+        ("double precision", [1, 2**53 + 1, 4], "2.5", 2.5),
+        ("bigint", [1, 2, 3], "3000000000", 3_000_000_000),
+        ("bigint", [1, 2, 3], str(2**53 - 1), 2**53 - 1),
+        ("bigint", [1, 2, LARGE], str(2**53 + 1), 2**53 + 1),
+        ("bigint", [1, 2, 3], str(2**53 + 1), INEXACT),
+        ("bigint", [1, 2, 3], "2.5", UNSTORABLE),
+        ("integer", [1, 2, 3], "7", 7),
+        ("integer", [1, 2, 3], str(2**31 - 1), 2**31 - 1),
+        ("integer", [1, 2, 3], str(2**31), UNSTORABLE),
+        ("integer", [1, 2, 3], "2.5", UNSTORABLE),
+        ("smallint", [1, 2, 3], str(-(2**15)), -(2**15)),
+        ("smallint", [1, 2, 3], str(2**15), UNSTORABLE),
+    ],
+)
+def test_a_number_typed_in_the_form_is_sent_as_typed_or_not_at_all(
+    loaded, kind, values, text, sent
+):
+    dock, layer = loaded(server := _column(kind, values))
+    _type_in_form(layer, 1, text)
+    dock.sync_active_layer()
+    settle(dock)
+    if isinstance(sent, str):
+        assert server.writes == []
+        assert f"{sent}, so nothing was sent: value." in _shown(dock)
+        assert dock.has_unsynced_edits(layer)
+    else:
+        assert _sent(server) == [("PATCH", 1, {"value": sent})]
+        # PostgreSQL's driver refuses 7.0 for an integer column.
+        assert type(_sent(server)[0][2]["value"]) is type(sent)
+        dock.sync_active_layer()
+        settle(dock)
+        assert len(server.writes) == 1
+
+
+def test_whole_numbers_in_new_features_and_lists_are_sent_as_integers(loaded):
+    dock, layer = loaded(server := _column("integer", [1, 2, 3]))
+    feature = QgsFeature(layer.fields())
+    feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(7, 7)))
+    feature.setAttribute("value", 7)
+    assert layer.addFeature(feature)
+    dock.sync_active_layer()
+    settle(dock)
+    ((_, _, sent),) = _sent(server)
+    assert repr(sent["value"]) == "7"
+    assert repr(geolens_dock._whole([1.0, 2.5, [3.0], None])) == "[1, 2.5, [3], None]"
+
+
+def test_a_number_its_column_cannot_hold_can_be_corrected(loaded):
+    dock, layer = loaded(server := _column("integer", [1, 2, 3]))
+    for text in ("2.5", "4"):
+        _type_in_form(layer, 1, text)
+        dock.sync_active_layer()
+        settle(dock)
+        layer.startEditing()
+    assert _sent(server) == [("PATCH", 1, {"value": 4})]
+
+
+@pytest.mark.parametrize("kind", ["double precision", "bigint", "integer", "jsonb"])
+@pytest.mark.parametrize("text", ["2.5", "3000000000", "7", None])
+@pytest.mark.parametrize("session", ["open", "new"])
+def test_edits_in_a_field_the_file_narrowed_are_not_sent(loaded, kind, text, session):
+    dock, layer = loaded(server := _column(kind, [1, 2, 3]))
+    if session == "new":
+        assert layer.rollBack()
+    path = Path(layer.source())
+    path.write_text(re.sub(r'("value": \d+)\.0', r"\1", path.read_text()))
+    geolens_dock._reload(layer)
+    if session == "new":
+        assert layer.startEditing()
+    # QGIS updates the layer's own list of fields only when a session starts.
+    listed = layer.fields().field("value").typeName()
+    assert listed == ("Real" if session == "open" else "Integer")
+    assert layer.dataProvider().fields().field("value").typeName() == "Integer"
+    if text is None:
+        _rename(layer, 1, "renamed")
+    else:
+        _type_in_form(layer, 1, text)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    if text is None:
+        assert _sent(server) == [("PATCH", 1, {"name": "renamed"})]
+    else:
+        assert server.writes == []
+        assert dock.has_unsynced_edits(layer)
+        if layer.isModified():
+            # QGIS refused to save a number that the file's field can't hold.
+            assert (session, text) == ("open", "3000000000")
+            assert "Commit the QGIS layer edits" in _shown(dock)
+        else:
+            assert f"{ALTERED}, so nothing was sent: value." in _shown(dock)
+
+
+@pytest.mark.parametrize("value", [5, DELETED], ids=["edited", "deleted"])
+def test_a_field_narrowed_by_losing_its_only_large_value_sends_no_edit(
+    loaded, agree_to_delete, value
+):
+    dock, layer = loaded(server := _column("bigint", [1, 2, LARGE]))
+    _edit_value(layer, 8, value)
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
+    layer.startEditing()
+    _type_in_form(layer, 1, "3000000000")
+    assert layer.commitChanges()
+    assert _in_file(layer)[1][1]["value"] is None
+    dock.sync_active_layer()
+    settle(dock)
+    assert len(server.writes) == 1
+    assert f"{ALTERED}, so nothing was sent: value." in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
 
 
 def test_values_that_could_not_be_checked_are_not_sent(loaded, monkeypatch):
@@ -4162,7 +4635,7 @@ def test_a_create_cannot_be_repeated_after_its_layer_is_removed(
     assert not questions
     assert [method for method, *_ in server.writes] == ["POST"]
     assert "could not be stored locally" in _shown(dock)
-    assert "Reload it with Add features" in _shown(dock)
+    assert "Synchronize is off for this layer" in _shown(dock)
     assert dock.has_unsynced_edits(layer)
 
 

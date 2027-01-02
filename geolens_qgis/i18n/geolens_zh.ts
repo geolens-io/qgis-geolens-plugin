@@ -1184,6 +1184,10 @@
         <translation>QGIS 无法创建 GeoLens 矢量瓦片图层</translation>
     </message>
     <message>
+        <source>QGIS may have changed a number you entered in these fields, so nothing was sent: {fields}. Your edits are still in this layer. Use Add features to load a fresh copy, then redo them there.</source>
+        <translation>QGIS 可能更改了您在这些字段中输入的某个数字，因此未发送任何内容：{fields}。您的编辑仍保留在此图层中。请使用“添加要素”加载新副本，然后在其中重做这些编辑。</translation>
+    </message>
+    <message>
         <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
         <translation>QGIS 已停止等待，但 GeoLens 可能仍在写入数据。请先查看 GeoLens 作业，再重新发布。</translation>
     </message>
@@ -1492,6 +1496,10 @@
         <translation>同步已停止。{changes} 请先用“添加要素”核对服务器上的数据，再重新应用修改。</translation>
     </message>
     <message>
+        <source>Synchronize is off for this layer. Use Add features to load a fresh copy, then redo there any edits that weren't sent.</source>
+        <translation>此图层的同步已关闭。请使用“添加要素”加载新副本，然后在其中重做未发送的编辑。</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>已将 {count} 项更改同步到 GeoLens。</translation>
     </message>
@@ -1692,10 +1700,6 @@
         <translation>所选认证配置是为 {saved} 保存的，因此 GeoLens 不会将其发送到 {target}。请选择为此服务器保存的配置，或粘贴其 API 密钥。</translation>
     </message>
     <message>
-        <source>The selected layer has no GeoLens edit baseline in this session. Reload it with Add features; datasets without integer feature IDs cannot be synchronized.</source>
-        <translation>所选图层在本次会话中没有 GeoLens 编辑基线。请用“添加要素”重新加载；没有整数要素 ID 的数据集无法同步。</translation>
-    </message>
-    <message>
         <source>The server couldn't complete the request.</source>
         <translation>服务器无法完成该请求。</translation>
     </message>
@@ -1722,6 +1726,10 @@
     <message>
         <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
         <translation>“常规”选项卡中的共享设置可能会让更多人获得访问权限。如果无法获取原件的群组信息，默认情况下只有所有者和管理员可以打开新副本。</translation>
+    </message>
+    <message>
+        <source>These GeoLens fields can't hold a value you entered, so nothing was sent: {fields}. Number fields take only numbers, and some only whole numbers of a limited size. Yes/no fields take only true or false. Correct the value, then synchronize again.</source>
+        <translation>这些 GeoLens 字段无法存储您输入的某个值，因此未发送任何内容：{fields}。数字字段只接受数字，其中一些只接受大小有限的整数。是/否字段只接受 true 或 false。请更正该值，然后重新同步。</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>

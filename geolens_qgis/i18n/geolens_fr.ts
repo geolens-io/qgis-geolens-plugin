@@ -1184,6 +1184,10 @@
         <translation>QGIS n'a pas pu créer la couche de tuiles vectorielles GeoLens</translation>
     </message>
     <message>
+        <source>QGIS may have changed a number you entered in these fields, so nothing was sent: {fields}. Your edits are still in this layer. Use Add features to load a fresh copy, then redo them there.</source>
+        <translation>QGIS a peut-être changé un nombre que vous avez saisi dans ces champs, donc rien n’a été envoyé : {fields}. Vos modifications sont toujours dans cette couche. Utilisez Ajouter des entités pour charger une nouvelle copie, puis refaites-les dans celle-ci.</translation>
+    </message>
+    <message>
         <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
         <translation>QGIS a cessé d’attendre, mais GeoLens est peut-être encore en train d’écrire des données. Consultez les tâches GeoLens avant de publier à nouveau.</translation>
     </message>
@@ -1492,6 +1496,10 @@
         <translation>Synchronisation arrêtée. {changes} Utilisez « Ajouter des entités » pour vérifier les données sur le serveur avant de réappliquer vos modifications.</translation>
     </message>
     <message>
+        <source>Synchronize is off for this layer. Use Add features to load a fresh copy, then redo there any edits that weren't sent.</source>
+        <translation>La synchronisation est désactivée pour cette couche. Utilisez Ajouter des entités pour charger une nouvelle copie, puis refaites-y les modifications qui n’ont pas été envoyées.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>{count} modification synchronisée avec GeoLens.</translation>
     </message>
@@ -1692,10 +1700,6 @@
         <translation>La configuration d'authentification sélectionnée a été enregistrée pour {saved}, GeoLens ne l'enverra donc pas à {target}. Choisissez une configuration enregistrée pour ce serveur ou collez sa clé API.</translation>
     </message>
     <message>
-        <source>The selected layer has no GeoLens edit baseline in this session. Reload it with Add features; datasets without integer feature IDs cannot be synchronized.</source>
-        <translation>La couche sélectionnée n'a pas de base de modification GeoLens dans cette session. Rechargez-la avec Ajouter des entités ; les jeux de données sans ID d'entité entiers ne peuvent pas être synchronisés.</translation>
-    </message>
-    <message>
         <source>The server couldn't complete the request.</source>
         <translation>Le serveur n'a pas pu terminer la requête.</translation>
     </message>
@@ -1722,6 +1726,10 @@
     <message>
         <source>The sharing on the General tab could give more people access. When the original's groups are unavailable, only the owner and administrators can open the new copy by default.</source>
         <translation>Le partage choisi dans l’onglet Général pourrait élargir l’accès. Si les groupes de l’original sont indisponibles, seuls le propriétaire et les administrateurs peuvent ouvrir la nouvelle copie par défaut.</translation>
+    </message>
+    <message>
+        <source>These GeoLens fields can't hold a value you entered, so nothing was sent: {fields}. Number fields take only numbers, and some only whole numbers of a limited size. Yes/no fields take only true or false. Correct the value, then synchronize again.</source>
+        <translation>Ces champs GeoLens ne peuvent pas contenir une valeur que vous avez saisie, donc rien n’a été envoyé : {fields}. Les champs numériques n’acceptent que des nombres, et certains uniquement des nombres entiers d’une taille limitée. Les champs oui/non n’acceptent que true ou false. Corrigez la valeur, puis synchronisez à nouveau.</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>

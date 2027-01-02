@@ -17,6 +17,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from http.client import IncompleteRead
 from itertools import chain, zip_longest
 from threading import Event
@@ -1513,9 +1514,8 @@ class GeoLensDock(QDockWidget):
         if not dataset_id or baseline is None:
             self._message(
                 tr(
-                    "The selected layer has no GeoLens edit baseline in this "
-                    "session. Reload it with Add features; datasets without "
-                    "integer feature IDs cannot be synchronized."
+                    "Synchronize is off for this layer. Use Add features to load "
+                    "a fresh copy, then redo there any edits that weren't sent."
                 ),
                 Qgis.MessageLevel.Warning,
                 duration=0,
@@ -1625,15 +1625,44 @@ class GeoLensDock(QDockWidget):
         types = self._field_types[layer.id()]
         types.check(_file_key(layer))
         sent = [changes.get("properties", {}) for _, changes in updates]
-        inexact = types.inexact(sent + [row["properties"] for _, row in creates])
-        if inexact:
+        sent += [row["properties"] for _, row in creates]
+        inexact = types.inexact(sent)
+        altered = [name for name in inexact if name in types.altered]
+        misread = [name for name in inexact if name not in types.altered]
+        if altered:
+            self._message(
+                tr(
+                    "QGIS may have changed a number you entered in these fields, "
+                    "so nothing was sent: {fields}. Your edits are still in this "
+                    "layer. Use Add features to load a fresh copy, then redo them "
+                    "there."
+                ).format(fields=", ".join(altered)),
+                Qgis.MessageLevel.Warning,
+                duration=0,
+            )
+        if misread:
             self._message(
                 tr(
                     "QGIS can't read the saved values of these fields exactly, so "
                     "nothing was sent: {fields}. Your edits are still in this "
                     "layer. Use Add features to load a fresh copy and redo your "
                     "other edits there. Change these fields in GeoLens."
-                ).format(fields=", ".join(inexact)),
+                ).format(fields=", ".join(misread)),
+                Qgis.MessageLevel.Warning,
+                duration=0,
+            )
+        if inexact:
+            return
+        unstorable = types.unstorable(sent)
+        if unstorable:
+            self._message(
+                tr(
+                    "These GeoLens fields can't hold a value you entered, so "
+                    "nothing was sent: {fields}. Number fields take only numbers, "
+                    "and some only whole numbers of a limited size. Yes/no fields "
+                    "take only true or false. Correct the value, then synchronize "
+                    "again."
+                ).format(fields=", ".join(unstorable)),
                 Qgis.MessageLevel.Warning,
                 duration=0,
             )
@@ -1714,6 +1743,7 @@ class GeoLensDock(QDockWidget):
                 deletes,
                 creates,
                 snapshots,
+                types.for_server,
             ),
             finish,
             failed=lambda error: finish(error=error),
@@ -2006,6 +2036,8 @@ class GeoLensDock(QDockWidget):
                     # Older grouped saves have no pre-commit signal. Catch
                     # unsafe edits while the buffer still holds the old IDs.
                     layer.layerModified.connect(self._check_group_edit)
+                    layer.attributeValueChanged.connect(self._check_group_value)
+                    layer.featureAdded.connect(self._check_group_feature)
                 layer.committedFeaturesRemoved.connect(self._record_empty_file)
                 layer.afterCommitChanges.connect(self._refresh_copies)
         self._hold_copies()
@@ -2213,6 +2245,22 @@ class GeoLensDock(QDockWidget):
         if _buffered_edits() and layer.isEditable():
             self._check_commit_ids(layer, before_save=False)
 
+    def _check_group_value(self, _fid, index, value):
+        self._check_group_rows(self.sender(), [{index: value}])
+
+    def _check_group_feature(self, fid):
+        layer = self.sender()
+        edits = layer.editBuffer()
+        # The signal is also sent for a feature that was just saved.
+        if edits is not None and edits.isFeatureAdded(fid):
+            row = edits.addedFeatures()[fid]
+            self._check_group_rows(layer, [dict(enumerate(row.attributes()))])
+
+    def _check_group_rows(self, layer, rows):
+        original = self._baseline_layers.get(self._managed_file(layer))
+        if _buffered_edits() and layer.isEditable() and original in self.baselines:
+            self._field_types[original].check_entered(layer, rows)
+
     def _before_commit(self):
         self._hold_copies()
         self._check_commit_ids(self.sender(), before_save=True)
@@ -2224,9 +2272,10 @@ class GeoLensDock(QDockWidget):
             self._saves[layer.id()] += 1
         original = self._baseline_layers.get(key)
         self._filtered_deletions.pop(layer.id(), None)
-        if before_save and original in self.baselines:
-            self._field_types[original].check(key)
-            self._field_types[original].check_entered(layer)
+        if original in self.baselines:
+            self._field_types[original].check(key, if_changed=not before_save)
+            if before_save:
+                self._field_types[original].check_entered(layer)
         if original not in self.baselines or layer is self._storing_ids:
             return
         if _edits_change_ids(layer):
@@ -2372,6 +2421,10 @@ class GeoLensDock(QDockWidget):
         self.hide()
 
 
+_DECIMAL_COLUMNS = ("double precision", "real", "numeric")
+_INTEGER_LIMITS = {"smallint": 2**15, "integer": 2**31, "bigint": 2**63}
+
+
 @dataclass
 class _FieldTypes:
     """The types of a layer's fields when it was loaded, to find values that
@@ -2386,30 +2439,95 @@ class _FieldTypes:
     # The server's column types.
     declared: dict[str, str]
     misread: set[str] = field(default_factory=set)
+    # The fields given a value that QGIS may have saved as another, or as null.
+    altered: set[str] = field(default_factory=set)
+    # The file's size and time of change when `check` last read it.
+    checked: tuple[int, int] | None = None
 
-    def check(self, path):
+    def check(self, path, *, if_changed=False):
         """Note the fields that QGIS will now read differently from `path`.
 
         Run it before each save, too. A save writes the values as QGIS read
         them, and the file then no longer shows that they were changed.
+        `if_changed` skips a file that looks the same as at the last check.
         """
+        try:
+            stat = os.stat(path)
+            found = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            found = None
+        if if_changed and found is not None and found == self.checked:
+            return
+        self.checked = found
         self.misread |= _misread_fields(path, self.read)
 
-    def check_entered(self, layer):
-        """Note the integer fields with an unsaved number they can't hold.
+    def check_entered(self, layer, rows=None):
+        """Note the fields with an unsaved value that QGIS would save changed.
 
-        QGIS saves a different number, even when it reports a failed save.
+        A number field gets a different number, even when QGIS reports a failed
+        save. In a field that is too narrow, its form has already rounded or
+        cleared what was typed, so no edit there can be trusted, not even a
+        null. A text field that QGIS reads as JSON gets its text in quotes.
+
+        `rows` maps field indexes to values. By default it is all the edits.
         """
-        edits = layer.editBuffer()
-        rows = [
-            dict(enumerate(row.attributes())) for row in edits.addedFeatures().values()
-        ]
-        rows += edits.changedAttributeValues().values()
+        if rows is None:
+            edits = layer.editBuffer()
+            rows = [
+                dict(enumerate(row.attributes()))
+                for row in edits.addedFeatures().values()
+            ]
+            rows += edits.changedAttributeValues().values()
+        # The layer can list a field as it was before the file was read again.
+        listed = [*layer.fields(), *layer.dataProvider().fields()]
+        narrow = {one.name() for one in listed if self._is_narrow(one)}
+        quoted = {
+            one.name()
+            for one in listed
+            if one.typeName() == "JSON"
+            and self.declared.get(one.name(), "json") not in ("json", "jsonb")
+        }
         for index, one in enumerate(layer.fields()):
-            if one.typeName() in ("Integer", "Integer64") and not all(
-                _holds(one, row.get(index)) for row in rows
+            name = one.name()
+            entered = [row[index] for row in rows if index in row]
+            if (entered and name in narrow) or not all(
+                _holds(one.typeName(), value) for value in entered
             ):
-                self.misread.add(one.name())
+                self.altered.add(name)
+            if name in quoted and any(map(_is_set, entered)):
+                self.misread.add(name)
+
+    def _is_narrow(self, one):
+        name, kind = one.name(), one.typeName()
+        if name == "_geolens_gid" or name not in self.read.keys() | self.declared:
+            return False
+        return kind.startswith("Integer") and (
+            not kind.startswith("Integer64")
+            or self.declared.get(name) in _DECIMAL_COLUMNS
+        )
+
+    def for_server(self, feature):
+        """`feature` with its values as the server's columns take them."""
+        if "properties" not in feature:
+            return feature
+        return {
+            **feature,
+            "properties": {
+                name: _server_value(self.declared.get(name), value)
+                for name, value in feature["properties"].items()
+            },
+        }
+
+    def unstorable(self, sent):
+        """The columns that `sent` gives a value they can't hold."""
+        names = set()
+        for properties in sent:
+            for name, value in properties.items():
+                try:
+                    _server_value(self.declared.get(name), value)
+                except ValueError:
+                    names.add(name)
+        return sorted(names)
 
     def inexact(self, sent):
         """The fields that the property dicts in `sent` give a wrong value."""
@@ -2418,7 +2536,8 @@ class _FieldTypes:
                 name
                 for properties in sent
                 for name, value in properties.items()
-                if value is not None
+                if name in self.altered
+                or value is not None
                 and (
                     name in self.misread
                     or (
@@ -2516,10 +2635,19 @@ def _missing_version(gid):
 
 
 def _send_edits(
-    outcome, client, dataset_id, table_id, updates, deletes, creates, snapshots
+    outcome,
+    client,
+    dataset_id,
+    table_id,
+    updates,
+    deletes,
+    creates,
+    snapshots,
+    for_server,
 ):
     """Send writes against the versions captured when the layer was loaded.
 
+    `for_server` turns a feature as the file holds it into the one to send.
     The worker reads no layer and changes no baseline. Creates carry no
     table id, so they go last, after a guarded write or a fresh table check.
     """
@@ -2564,7 +2692,7 @@ def _send_edits(
                 outcome.deleted.append(gid)
             else:
                 outcome.versions[gid] = client.patch_feature(
-                    dataset_id, gid, changes, table_id, version
+                    dataset_id, gid, for_server(changes), table_id, version
                 )
                 outcome.written.append((gid, changes))
                 if outcome.versions[gid] is None:
@@ -2617,7 +2745,7 @@ def _send_edits(
         outcome.unconfirmed = fid
         try:
             gid, created_in, version = client.create_feature_for_sync(
-                dataset_id, feature
+                dataset_id, for_server(feature)
             )
         except IncompleteRead:
             return outcome
@@ -2724,6 +2852,7 @@ def _download_features(client, dataset_id, limit, bbox, stop=None):
                     gid: (version, fingerprints.get(gid))
                     for gid, version in before.items()
                 }
+    _widen_numbers(collection["features"], _declared_types(detail))
     return collection, unidentified, table_before, table_after, detail, snapshots
 
 
@@ -2737,10 +2866,61 @@ def _clean_feature(feature):
     }
 
 
-def _field_types(layer, baseline, detail):
-    declared = {
+def _declared_types(detail):
+    return {
         column["name"]: column["type"] for column in detail.get("column_info") or []
     }
+
+
+def _widen_numbers(features, declared):
+    """Write whole numbers with a decimal point, such as 1.0, in number fields.
+
+    QGIS reads a field of small whole numbers as 32-bit, whatever the server's
+    column is. Its form then saves a typed 2.5 as 3 and a typed 3000000000 as
+    null. A GeoJSON file can't name a type, but one decimal point makes QGIS
+    read a floating-point field, which keeps whole numbers exact below 2**53.
+    Whole-number columns with larger values stay integers.
+    """
+    skipped = {"_geolens_gid"}
+    widened = []
+    for feature in features:
+        values = {}
+        for name, value in feature["properties"].items():
+            if name not in skipped:
+                try:
+                    values[name] = _widened(
+                        value, declared.get(name) in _DECIMAL_COLUMNS
+                    )
+                except (ValueError, OverflowError):
+                    skipped.add(name)
+        widened.append(values)
+    for feature, values in zip(features, widened):
+        feature["properties"].update(
+            {name: value for name, value in values.items() if name not in skipped}
+        )
+
+
+def _widened(value, decimal):
+    if value is None or isinstance(value, float):
+        return value
+    if isinstance(value, list):
+        return [_widened(item, decimal) for item in value]
+    if type(value) is not int or (abs(value) >= 2**53 and not decimal):
+        raise ValueError(value)
+    return float(value)
+
+
+def _whole(value):
+    """`value` with its whole floats as integers."""
+    if isinstance(value, list):
+        return [_whole(item) for item in value]
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+        return int(value)
+    return value
+
+
+def _field_types(layer, baseline, detail):
+    declared = _declared_types(detail)
     filled = {
         name
         for feature in baseline.values()
@@ -2762,14 +2942,7 @@ def _field_types(layer, baseline, detail):
             if name in filled or not declared.get(name, "").startswith(("date", "time"))
         },
         declared,
-        # QGIS reads text that mixes dates and times as JSON, and would send
-        # new text in quotes.
-        misread
-        | {
-            name
-            for name, kind in kinds.items()
-            if kind == "JSON" and declared.get(name, "json") not in ("json", "jsonb")
-        },
+        misread,
     )
 
 
@@ -2815,13 +2988,55 @@ def _misread_fields(path, expected):
             gdal.Unlink(copy)
 
 
-def _holds(number_field, value):
-    if not isinstance(value, (int, float)):
+def _server_value(kind, value):
+    """`value` as the server takes it in a column of type `kind`.
+
+    Raises ValueError for a value that the column can't hold.
+    """
+    limit = _INTEGER_LIMITS.get(kind)
+    decimal = kind in _DECIMAL_COLUMNS
+    if isinstance(value, (str, list, dict)) and (limit or decimal or kind == "boolean"):
+        # QGIS reads a field that had no values as text, and saves text in it.
+        text = value.strip().lower() if isinstance(value, str) else "[]"
+        if not text:
+            return None
+        value = json.loads(text, parse_float=Decimal)
+        if isinstance(value, bool) != (kind == "boolean") or not isinstance(
+            value, (bool, int, Decimal)
+        ):
+            raise ValueError(text)
+        if decimal and not math.isfinite(float(Decimal(value))):
+            raise ValueError(text)
+    elif limit == 2**63 and value in (-limit, limit - 1):
+        # The field calculator turns a number that is too large into a limit.
+        raise ValueError(value)
+    if limit and isinstance(value, (int, float, Decimal)):
+        if not (-limit <= value < limit and value % 1 == 0):
+            raise ValueError(value)
+    if isinstance(value, Decimal):
+        return int(value) if limit else float(value)
+    return value if decimal else _whole(value)
+
+
+def _is_set(value):
+    from qgis.core import QgsVariantUtils
+
+    return not QgsVariantUtils.isNull(value)
+
+
+def _holds(kind, value):
+    """Whether a QGIS field of type `kind` keeps the number in `value`."""
+    bits = {"Integer": 31, "Integer64": 63, "Real": None}
+    if kind not in bits or not isinstance(value, (int, float, str)):
         return True
     try:
-        return number_field.convertCompatible(value) == value
-    except ValueError:
+        number = Decimal(value)
+    except InvalidOperation:
         return False
+    if not number.is_finite():
+        return False
+    limit = bits[kind] and 2 ** bits[kind]
+    return not limit or (-limit <= number < limit and number % 1 == 0)
 
 
 def _may_be_rounded(value):
