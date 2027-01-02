@@ -23,6 +23,7 @@ def loaded_rows(monkeypatch):
     layer.source.return_value = "sites.geojson"
     layer.subsetString.return_value = ""
     layer.isEditable.return_value = layer.isModified.return_value = False
+    layer.fields.return_value = MagicMock()
     layer.fields().names.return_value = ["_geolens_gid", "score"]
     layer.customProperty.side_effect = {
         "geolens/server": "https://gis.example.org",
@@ -37,6 +38,7 @@ def loaded_rows(monkeypatch):
     dock._syncing = {}
     dock._saves = Counter()
     dock.baselines = {}
+    dock._field_types = {}
     rows = [_row(0, 1, 20)]
 
     # The independent file read can see an edit before the layer refreshes.
@@ -66,7 +68,7 @@ def loaded_rows(monkeypatch):
     monkeypatch.setattr(dock_module, "_reload", lambda _: None)
     monkeypatch.setattr(dock_module.QMessageBox, "question", Mock())
     snapshots = {1: ("v1", None)}
-    assert not GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots)
+    assert not GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots, {})
     return dock, layer, rows
 
 
@@ -108,7 +110,7 @@ def test_duplicate_server_ids_cannot_start_an_editable_layer(loaded_rows):
     dock, layer, rows = loaded_rows
     rows.append(_row(1, 1, 94))
     snapshots = {1: ("v1", None)}
-    assert GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots)
+    assert GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots, {})
     assert layer.id() not in dock.baselines
 
 
@@ -136,7 +138,7 @@ def test_download_must_match_the_versioned_ids_exactly(loaded_rows, gids):
         client, "sites", 10, None
     )
     assert [f["id"] for f in collection["features"]] == gids
-    assert GeoLensDock._start_sync_baseline(dock, layer, before, after, snapshots)
+    assert GeoLensDock._start_sync_baseline(dock, layer, before, after, snapshots, {})
     assert layer.id() not in dock.baselines
 
 
@@ -145,7 +147,7 @@ def test_normalized_ids_must_still_match_the_versions(loaded_rows, gids):
     dock, layer, rows = loaded_rows
     rows[:] = [_row(fid, gid, 94) for fid, gid in enumerate(gids)]
     snapshots = {1: ("v1", None)}
-    assert GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots)
+    assert GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots, {})
     assert layer.id() not in dock.baselines
 
 
@@ -174,7 +176,9 @@ def test_versions_follow_ids_without_becoming_layer_fields(loaded_rows):
         call.features("sites", 10, bbox),
         call.feature_versions("sites", 10, bbox, "15"),
     ]
-    assert not GeoLensDock._start_sync_baseline(dock, layer, before, after, snapshots)
+    assert not GeoLensDock._start_sync_baseline(
+        dock, layer, before, after, snapshots, {}
+    )
     assert collection["features"] == [
         {"id": gid, "properties": {"_geolens_gid": gid}} for gid in (1, 2)
     ]
@@ -194,7 +198,7 @@ def test_an_unverified_update_stops_the_run_and_blocks_a_delete(loaded_rows):
     client = dock.client
     rows.append(_row(1, 2, 10))
     snapshots = {1: ("v1", None), 2: ("v2", None)}
-    assert not GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots)
+    assert not GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots, {})
     rows[:] = [_row(0, 1, 21), _row(1, 2, 11)]
     client.patch_feature.side_effect = [None, "v3"]
     GeoLensDock.sync_active_layer(dock)
@@ -246,7 +250,9 @@ def test_only_a_confirmed_patch_replaces_the_downloaded_snapshot(loaded_rows, de
     _, _, before, after, _, snapshots = dock_module._download_features(
         client, "sites", 10, None
     )
-    assert not GeoLensDock._start_sync_baseline(dock, layer, before, after, snapshots)
+    assert not GeoLensDock._start_sync_baseline(
+        dock, layer, before, after, snapshots, {}
+    )
     client.matches_feature_snapshot.side_effect = [False, True]
     client.patch_feature.side_effect = ["v2", "v3"]
     for score in (21, 21, 22):
@@ -269,7 +275,7 @@ def test_only_a_confirmed_patch_replaces_the_downloaded_snapshot(loaded_rows, de
 def test_stop_during_a_snapshot_check_prevents_the_delete(loaded_rows):
     dock, layer, rows = loaded_rows
     snapshots = {1: ("v1", "original")}
-    assert not GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots)
+    assert not GeoLensDock._start_sync_baseline(dock, layer, "15", "15", snapshots, {})
     rows.clear()
     dock_module.QMessageBox.question.return_value = (
         dock_module.QMessageBox.StandardButton.Yes

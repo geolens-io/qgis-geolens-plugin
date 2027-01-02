@@ -24,6 +24,7 @@ from qgis.core import (  # noqa: E402
     QgsGeometry,
     QgsPointXY,
     QgsProject,
+    QgsRectangle,
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
@@ -236,13 +237,15 @@ def loaded(qgis_iface, profile, tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     docks = []
 
-    def load(server):
+    def load(server, extent=None):
         dock = GeoLensDock(qgis_iface, opener=server)
         docks.append(dock)
         dock.use_server("https://gis.example.org")
         dock.connect_server()
         settle(dock)
-        dock.view_only.setChecked(False)
+        dock.view_only.setChecked(extent is not None)
+        if extent is not None:
+            qgis_iface.mapCanvas().setExtent(extent)
         dock.results.setCurrentItem(dock.results.topLevelItem(0))
         dock.add_features()
         settle(dock)
@@ -1331,7 +1334,13 @@ def test_failed_copy_method_still_protects_both_saves(
     _rename(copy, 2, "D")
     _rename(layer, 1, "B")
     if failed == "memory":
-        monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+        write = gdal.FileFromMemBuffer
+        # Layer copies get a folder. The check of the saved values doesn't.
+        monkeypatch.setattr(
+            gdal,
+            "FileFromMemBuffer",
+            lambda path, data: None if path.count("/") > 2 else write(path, data),
+        )
     else:
         monkeypatch.setattr(shutil, "copyfile", _no_space)
     QgsProject.instance().addMapLayer(copy)
@@ -3179,6 +3188,647 @@ def test_unloading_keeps_only_files_with_unsent_edits(loaded, case):
         assert not file.exists()
     else:
         assert "B" in [props["name"] for _, props in _in_file(layer).values()]
+
+
+def _numbered(*gids):
+    return [
+        {**FEATURES[0], "id": gid, "properties": {"name": f"old {gid}", "score": 1.5}}
+        for gid in gids
+    ]
+
+
+def _names(layer):
+    """The saved name of each feature by its server ID."""
+    return {gid: values["name"] for gid, (_, values) in _in_file(layer).items()}
+
+
+@pytest.mark.parametrize("edit", ["create", "two creates", "create, update, delete"])
+@pytest.mark.parametrize("gids", [(1, 5, 8), (101, 102, 103)], ids=["gaps", "high"])
+def test_a_created_feature_can_sync_again_when_qgis_renumbers_its_row(
+    loaded, monkeypatch, gids, edit
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server(features=_numbered(*gids))
+    server.next_gid = 900
+    dock, layer = loaded(server)
+    names = {gid: f"old {gid}" for gid in gids}
+    _add(layer, "first")
+    names[900] = "first"
+    sent = ["POST"]
+    if edit == "two creates":
+        _add(layer, "second")
+        names[901] = "second"
+        sent = ["POST", "POST"]
+    elif edit == "create, update, delete":
+        _rename(layer, gids[1], "renamed")
+        names[gids[1]] = "renamed"
+        assert layer.deleteFeature(_fid(layer, gids[2]))
+        del names[gids[2]]
+        sent = ["PATCH", "DELETE", "POST"]
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == sent
+    assert _names(layer) == names
+    assert not dock.has_unsynced_edits(layer)
+
+    assert layer.startEditing()
+    _rename(layer, 900, "again")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == [*sent, "PATCH"]
+    assert server.writes[-1][1] == "/api/datasets/roads/features/900"
+    assert not dock.has_unsynced_edits(layer)
+
+
+class _GeoLens138(_Server):
+    """Replies as GeoLens 1.38 does where that changes how QGIS saves the file.
+
+    A member follows `features`, so QGIS rewrites the whole file on the first
+    save and only appends new rows after that. Extents filter the rows, and a
+    created feature comes without a version.
+    """
+
+    def __call__(self, request, timeout=0):
+        query = parse_qs(urlparse(request.full_url).query)
+        corners = None
+        if "bbox" in query:
+            x0, y0, x1, y1 = map(float, query["bbox"][0].split(","))
+            corners = [(x0, y0), (x1, y1)]
+        elif "filter" in query:
+            corners = json.loads(query["filter"][0])["args"][1]["coordinates"][0]
+        everything = self.features, self.versions
+        if corners:
+            xs, ys = zip(*corners)
+            self.features = {
+                gid: feature
+                for gid, feature in self.features.items()
+                if min(xs) <= feature["geometry"]["coordinates"][0] <= max(xs)
+                and min(ys) <= feature["geometry"]["coordinates"][1] <= max(ys)
+            }
+            self.versions = {gid: self.versions[gid] for gid in self.features}
+        try:
+            reply = json.load(super().__call__(request, timeout))
+        finally:
+            if corners:
+                self.features, self.versions = everything
+        if request.get_method() == "POST":
+            del reply["feature_version"]
+        elif reply.get("type") == "FeatureCollection":
+            reply["numberReturned"] = len(reply["features"])
+        return BytesIO(json.dumps(reply).encode())
+
+
+@pytest.mark.parametrize("earlier", ["edit", "add", "unsent edit"])
+@pytest.mark.parametrize(
+    "gids, shown",
+    [
+        ((1, 5, 8), None),
+        ((101, 102, 103), None),
+        (range(1, 9), (5, 6, 7, 8)),
+        (range(1, 9), None),
+    ],
+    ids=["gaps", "high", "part loaded", "no gaps"],
+)
+def test_a_feature_added_after_an_earlier_save_keeps_sync_on(
+    loaded, gids, shown, earlier
+):
+    server = _GeoLens138(
+        features=[
+            {**feature, "geometry": {"type": "Point", "coordinates": [gid, gid]}}
+            for gid, feature in zip(gids, _numbered(*gids))
+        ]
+    )
+    server.next_gid = new = max(gids) + 1
+    extent = QgsRectangle(4.5, 4.5, 8.5, 8.5) if shown else None
+    dock, layer = loaded(server, extent)
+    names = {gid: f"old {gid}" for gid in shown or gids}
+    assert _names(layer) == names
+    sent = []
+
+    def sync(method):
+        sent.append(method)
+        dock.sync_active_layer()
+        settle(dock)
+        assert [method for method, *_ in server.writes] == sent
+        assert _names(layer) == names
+        assert not dock.has_unsynced_edits(layer)
+        assert layer.startEditing()
+
+    if earlier == "add":
+        _add(layer, "earlier")
+        names[new] = "earlier"
+        new += 1
+        sync("POST")
+    else:
+        edited = min(names)
+        _rename(layer, edited, "earlier")
+        names[edited] = "earlier"
+        if earlier == "edit":
+            sync("PATCH")
+        else:
+            assert layer.commitChanges()
+            assert layer.startEditing()
+            sent.append("PATCH")
+    for name in ("added", "added next"):
+        _add(layer, name)
+        names[new] = name
+        new += 1
+        sync("POST")
+
+
+INEXACT = "QGIS can't read the saved values of these fields exactly"
+LARGE = 2**53 + 3
+DELETED = object()
+
+
+def _column(kind, values):
+    """A server whose features 1, 5 and 8 have `values` in a `kind` column."""
+    features = [
+        {**feature, "properties": {"name": f"old {feature['id']}", "value": value}}
+        for feature, value in zip(_numbered(1, 5, 8), values)
+    ]
+    server = _GeoLens138(features=features)
+    server.detail["column_info"] = [
+        {"name": "name", "type": "text"},
+        {"name": "value", "type": kind},
+    ]
+    return server
+
+
+def _sent(server):
+    return [
+        (method, int(path.rsplit("/", 1)[1] or 0), body and body["properties"])
+        for method, path, _, body in server.writes
+    ]
+
+
+def _edit_value(layer, gid, value):
+    fid = _fid(layer, gid)
+    if value is DELETED:
+        assert layer.deleteFeature(fid)
+    else:
+        index = layer.fields().indexOf("value")
+        assert layer.changeAttributeValue(fid, index, value)
+
+
+@pytest.fixture
+def agree_to_delete(monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+
+
+@pytest.mark.parametrize("saves", [0, 1, 2])
+@pytest.mark.parametrize(
+    "kind, values, gid, value",
+    [
+        ("text", ["n/a", "10:11", "10:12"], 1, "10:13"),
+        ("text", ["n/a", "10:11", "10:12"], 1, None),
+        ("text", ["n/a", "2024/01/02", "2024-01-03"], 1, "2024-01-04"),
+        ("text", ["n/a", "2024-01-02T10:11:12", None], 1, "2024-01-04T01:02:03"),
+        ("text", ["n/a", "2024-01-02T10:11:12", None], 1, DELETED),
+        ("text", [None, None, None], 1, "10:11"),
+        ("jsonb", [[1, 2], {"k": 1}, ["a"]], 5, DELETED),
+        ("jsonb", [5, "2024-01-02T10:11:12", None], 1, DELETED),
+        ("jsonb", [5, "x", {"k": 1}], 1, None),
+        (
+            "timestamp with time zone",
+            ["infinity", "2024-01-02T10:11:12.123456+00:00", None],
+            1,
+            DELETED,
+        ),
+    ],
+    ids=[
+        "text to time",
+        "text to time by clearing",
+        "text to date",
+        "text to datetime",
+        "text to datetime by deleting",
+        "empty text to time",
+        "json to text list",
+        "json to datetime",
+        "json to text",
+        "text to timestamp",
+    ],
+)
+def test_values_read_as_another_type_are_not_sent(
+    loaded, agree_to_delete, kind, values, gid, value, saves
+):
+    dock, layer = loaded(server := _column(kind, values))
+    _edit_value(layer, gid, value)
+    for number in range(saves):
+        # QGIS writes the values as it read them after the save before.
+        assert layer.commitChanges()
+        assert layer.startEditing()
+        _rename(layer, 8, f"save {number}")
+    for _ in range(2):
+        before = _shown(dock)
+        dock.sync_active_layer()
+        settle(dock)
+        assert _new(dock, before, INEXACT)
+        assert server.writes == []
+        assert dock.has_unsynced_edits(layer)
+    assert "value" in _shown(dock)[_shown(dock).index(INEXACT) :]
+
+    # Undoing the edit doesn't bring back what a save has already rewritten.
+    if value is not DELETED:
+        assert layer.startEditing()
+        _edit_value(layer, gid, "n/a")
+        dock.sync_active_layer()
+        settle(dock)
+        assert all("value" not in sent for _, gid, sent in _sent(server) if gid != 1)
+
+
+@pytest.mark.parametrize("saves", [0, 1, 2])
+@pytest.mark.parametrize(
+    "kind, values, value, sent",
+    [
+        ("text", ["n/a", "2024-01-02", "2024-01-03"], "2024-01-04", "2024-01-04"),
+        ("text", ["a", "1", "007"], "3", "3"),
+        ("text", ["a", "true", "false"], "true", "true"),
+        ("text", [None, None, None], "2024-01-02", "2024-01-02"),
+        ("date", ["2024-01-02", None, None], None, None),
+        ("date", [None, None, None], "2024-01-02", "2024-01-02"),
+        ("timestamp with time zone", ["2024-01-02T10:11:12Z", None, None], None, None),
+        (
+            "timestamp with time zone",
+            [None, None, None],
+            "2024-01-02T10:00:00Z",
+            "2024-01-02T10:00:00.000Z",
+        ),
+        ("boolean", [True, None, None], None, None),
+        ("boolean", [True, False, None], False, False),
+        ("integer", [1, 2, 3], 4, 4),
+        ("bigint", [1, LARGE, LARGE], LARGE - 2, LARGE - 2),
+        ("double precision", [1.5, 1e17, 2.5], 1.2345e18, 1.2345e18),
+        ("double precision", [1.5, 2.0, 3.0], 4.0, 4.0),
+    ],
+)
+def test_a_changed_type_that_keeps_the_values_does_not_stop_sync(
+    loaded, kind, values, value, sent, saves
+):
+    dock, layer = loaded(server := _column(kind, values))
+    _edit_value(layer, 1, value)
+    for number in range(saves):
+        assert layer.commitChanges()
+        assert layer.startEditing()
+        _rename(layer, 1, f"save {number}")
+    dock.sync_active_layer()
+    settle(dock)
+    renamed = {"name": f"save {saves - 1}"} if saves else {}
+    assert _sent(server) == [("PATCH", 1, {"value": sent, **renamed})]
+    assert type(server.writes[0][3]["properties"]["value"]) is type(sent)
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("new", [False, True], ids=["edited", "added"])
+@pytest.mark.parametrize(
+    "values, value",
+    [([1, 2, 3], LARGE), ([1, 2, 3], 1.5), ([1, 2, LARGE], 1e19)],
+    ids=["too large", "decimal", "too large for 64 bits"],
+)
+def test_a_number_its_field_cannot_hold_is_not_sent_as_another(
+    loaded, values, value, new
+):
+    dock, layer = loaded(server := _column("bigint", values))
+    if new:
+        feature = QgsFeature(layer.fields())
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(7, 7)))
+        feature.setAttribute("value", value)
+        assert layer.addFeature(feature)
+    else:
+        _edit_value(layer, 1, value)
+    if not layer.commitChanges():
+        # The file can have another number even so.
+        assert layer.rollBack()
+    dock.sync_active_layer()
+    settle(dock)
+    assert [body for *_, body in server.writes if body["properties"].get("value")] == []
+    if server.writes == []:
+        assert INEXACT in _shown(dock)
+
+
+@pytest.mark.parametrize(
+    "kind, values, value, sent",
+    [
+        ("text", ["10:11", "10:12"], "10:13", None),
+        ("character varying(20)", ["10:11", "10:12"], "10:13", None),
+        ("text", ["2024/01/02", "2024/01/03"], "2024/01/04", None),
+        ("text", ["2024-01-02 10:11", "2024-01-03 10:11"], "2024-01-04 10:11", None),
+        ("text", ["2024-01-02", "2024-01-03"], "2024-01-04", "2024-01-04"),
+        ("time without time zone", ["10:11:00", None], "10:13:00", "10:13:00.000"),
+    ],
+)
+def test_text_that_loads_as_a_date_or_time_is_sent_as_typed_or_not_at_all(
+    loaded, kind, values, value, sent
+):
+    dock, layer = loaded(server := _column(kind, [*values, None]))
+    assert layer.fields().field("value").typeName() != "String"
+    _edit_value(layer, 1, value)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    if sent:
+        assert _sent(server) == [("PATCH", 1, {"value": sent})]
+    else:
+        assert server.writes == []
+        assert INEXACT in _shown(dock)
+
+
+def test_text_that_loads_as_json_is_not_sent_in_quotes(loaded):
+    dock, layer = loaded(server := _column("text", ["10:11", "2024-01-02", "true"]))
+    assert layer.fields().field("value").typeName() == "JSON"
+    _edit_value(layer, 1, "text")
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert server.writes == []
+    assert dock.has_unsynced_edits(layer)
+
+
+def test_a_field_read_as_another_type_can_still_be_cleared(loaded):
+    dock, layer = loaded(server := _column("text", ["n/a", None, None]))
+    _edit_value(layer, 1, "10:11")
+    assert layer.commitChanges()
+    assert layer.startEditing()
+    _edit_value(layer, 1, None)
+    dock.sync_active_layer()
+    settle(dock)
+    assert _sent(server) == [("PATCH", 1, {"value": None})]
+
+
+@pytest.mark.parametrize("saves", [0, 1, 2])
+@pytest.mark.parametrize("smallest", [-(2**63) + 1, -(2**62)])
+def test_large_integers_are_sent_exactly_or_not_at_all(loaded, smallest, saves):
+    # GDAL 3.12 reads an integer with 20 characters, and so its whole column,
+    # as floating point. GDAL 3.10 doesn't.
+    dock, layer = loaded(server := _column("bigint", [LARGE, LARGE, LARGE]))
+    _edit_value(layer, 5, smallest)
+    for number in range(saves):
+        assert layer.commitChanges()
+        assert layer.startEditing()
+        _rename(layer, 5, f"save {number}")
+    dock.sync_active_layer()
+    settle(dock)
+    kind = layer.dataProvider().fields().field("value").typeName()
+    if kind == "Integer64":
+        ((method, gid, sent),) = _sent(server)
+        assert (method, gid, sent["value"]) == ("PATCH", 5, smallest)
+        assert type(sent["value"]) is int
+    else:
+        assert kind == "Real"
+        assert server.writes == []
+        assert INEXACT in _shown(dock)
+        assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("new", [False, True], ids=["edited", "added"])
+@pytest.mark.parametrize("value", [LARGE - 2, 9])
+def test_integers_that_load_rounded_do_not_round_an_edit(loaded, value, new):
+    dock, layer = loaded(server := _column("bigint", [LARGE, -(2**63) + 1, 7]))
+    exact = layer.fields().field("value").typeName() == "Integer64"
+    _rename(layer, 1, "other field")
+    if new:
+        feature = QgsFeature(layer.fields())
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(7, 7)))
+        feature.setAttribute("value", value)
+        assert layer.addFeature(feature)
+    else:
+        _edit_value(layer, 8, value)
+    dock.sync_active_layer()
+    settle(dock)
+    if exact or value == 9:
+        first, second = _sent(server)
+        assert first == ("PATCH", 1, {"name": "other field"})
+        assert second[2]["value"] == value
+    else:
+        assert server.writes == []
+        assert INEXACT in _shown(dock)
+
+
+def test_values_that_could_not_be_checked_are_not_sent(loaded, monkeypatch):
+    from osgeo import gdal
+
+    dock, layer = loaded(server := _Server())
+    monkeypatch.setattr(gdal, "FileFromMemBuffer", lambda *_: None)
+    _rename(layer, 1, "B")
+    dock.sync_active_layer()
+    settle(dock)
+    assert server.writes == []
+    assert INEXACT in _shown(dock)
+    assert dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["codes", "exceptions"])
+def test_a_file_that_cannot_be_checked_marks_every_field(tmp_path, qgis_app, raises):
+    from osgeo import gdal
+
+    expected = {"name": "String", "value": "Integer"}
+    missing = tmp_path / "missing.geojson"
+    broken = tmp_path / "broken.geojson"
+    broken.write_text("{")
+    before = gdal.GetUseExceptions()
+    (gdal.UseExceptions if raises else gdal.DontUseExceptions)()
+    try:
+        for path in (str(missing), str(broken), "/vsimem/missing.geojson"):
+            assert geolens_dock._misread_fields(path, expected) == set(expected), path
+    finally:
+        (gdal.UseExceptions if before else gdal.DontUseExceptions)()
+
+
+@pytest.mark.parametrize("added", [1, 2])
+def test_features_added_while_deleting_all_others_can_sync_again(
+    loaded, monkeypatch, added
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    for gid in (1, 2):
+        assert layer.deleteFeature(_fid(layer, gid))
+    for i in range(added):
+        _add(layer, f"new {i}")
+    dock.sync_active_layer()
+    settle(dock)
+    sent = ["DELETE", "DELETE", *["POST"] * added]
+    assert [method for method, *_ in server.writes] == sent
+    assert _names(layer) == {99 + i: f"new {i}" for i in range(added)}
+    assert not dock.has_unsynced_edits(layer)
+
+    assert layer.startEditing()
+    _rename(layer, 99, "again")
+    dock.sync_active_layer()
+    settle(dock)
+    assert [method for method, *_ in server.writes] == [*sent, "PATCH"]
+    assert not dock.has_unsynced_edits(layer)
+
+
+@pytest.mark.parametrize(
+    "wrong", ["missing", "repeated", "on an old row", "on two new rows"]
+)
+@pytest.mark.parametrize("gids", [(1, 2), (1, 5, 8)], ids=["no gaps", "gaps"])
+def test_a_wrongly_stored_id_stops_sync_and_keeps_the_file(
+    loaded, monkeypatch, gids, wrong
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server(features=_numbered(*gids))
+    server.next_gid = 900
+    dock, layer = loaded(server)
+    _add(layer)
+    assert layer.commitChanges()
+    store = geolens_dock._store_created_ids
+
+    def store_wrongly(layer, created):
+        assert store(layer, created)
+        index = layer.fields().indexOf("_geolens_gid")
+        new, old = _fid(layer, 900), _fid(layer, 1)
+        assert layer.startEditing()
+        if wrong == "on two new rows":
+            # The same content too, so only the repeated ID is wrong.
+            assert layer.addFeature(QgsFeature(layer.getFeature(new)))
+            return layer.commitChanges()
+        if wrong == "on an old row":
+            assert layer.changeAttributeValue(old, index, 900)
+        value = 1 if wrong == "repeated" else None
+        assert layer.changeAttributeValue(new, index, value)
+        return layer.commitChanges()
+
+    monkeypatch.setattr(geolens_dock, "_store_created_ids", store_wrongly)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    assert layer.id() not in dock.baselines
+    assert dock.has_unsynced_edits(layer)
+    file = Path(layer.source().split("|")[0])
+    dock.cleanup()
+    dock.cleanup = lambda: None
+    assert file.exists()
+
+
+def test_an_id_the_layer_already_has_stops_sync(loaded, monkeypatch):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    dock, layer = loaded(server := _Server())
+    server.next_gid = 1
+    _add(layer)
+    for _ in range(2):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"]
+    assert layer.id() not in dock.baselines
+
+
+@pytest.mark.parametrize(
+    "gids, written, sends",
+    [
+        ((1, 2, 5), {2: "2"}, True),
+        ((1, 2, 5), {1: "1", 2: "2", 5: "5"}, False),
+        ((1, 2, 5), {2: 2.0}, False),
+        ((1, 2, 5), {2: ""}, False),
+        ((1, 2, 3_000_000_000), {2: "2"}, True),
+        ((1, 2, 3_000_000_000), {}, True),
+        ((1, 2, 2**53 + 1), {2: "2"}, True),
+        ((1, 2, 2**53 + 1), {}, True),
+        ((1, 2, 2**53 + 1), {2: 2.0}, False),
+    ],
+    ids=[
+        "one quoted",
+        "all quoted",
+        "decimal",
+        "empty text",
+        "64-bit and quoted",
+        "64-bit",
+        "above 2^53 and quoted",
+        "above 2^53",
+        "above 2^53 and decimal",
+    ],
+)
+def test_how_the_file_writes_an_id_deletes_and_repeats_nothing(
+    loaded, monkeypatch, gids, written, sends
+):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: pytest.fail("Sync asked to delete")
+    )
+    # The first save only appends, so the file keeps the IDs as written here.
+    server = _Server(features=_numbered(*gids))
+    dock, layer = loaded(server)
+    path = Path(layer.source())
+    collection = json.loads(path.read_text())
+    for feature in collection["features"]:
+        gid = feature["properties"]["_geolens_gid"]
+        feature["properties"]["_geolens_gid"] = written.get(gid, gid)
+    path.write_text(json.dumps(collection))
+    _add(layer, "added")
+    for _ in range(3):
+        dock.sync_active_layer()
+        settle(dock)
+    assert [method for method, *_ in server.writes] == ["POST"] * sends
+    kept = [
+        feature["properties"]["_geolens_gid"]
+        for feature in json.loads(path.read_text())["features"]
+    ]
+    assert len(kept) == len(gids) + 1
+    if sends:
+        assert sorted(map(int, kept)) == sorted([*gids, 99])
+        assert not dock.has_unsynced_edits(layer)
+    else:
+        assert kept.count(None) == 1
+        assert dock.has_unsynced_edits(layer)
+
+
+def test_a_row_with_an_id_gets_no_other(loaded):
+    _, layer = loaded(_Server())
+    assert layer.rollBack()
+    saved = _in_file(layer)
+    assert not geolens_dock._store_created_ids(layer, [(_fid(layer, 1), 900)])
+    assert layer.rollBack()
+    assert _in_file(layer) == saved
+
+
+@pytest.mark.parametrize("gids", [(1, 2), (1, 5, 8)], ids=["no gaps", "gaps"])
+def test_a_created_id_on_another_new_row_sends_nothing_twice(loaded, monkeypatch, gids):
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    server = _Server(features=_numbered(*gids))
+    server.next_gid = 900
+    dock, layer = loaded(server)
+    _add(layer, "sent")
+    assert layer.commitChanges()
+    server.gate = threading.Event()
+    try:
+        dock.sync_active_layer()
+        assert server.writing.wait(5)  # test-wait: save twice during the POST
+        # The first save renumbers the new row if there are gaps, and the
+        # second then gives its old number to another new row.
+        assert layer.setReadOnly(False)
+        assert layer.startEditing()
+        assert layer.deleteFeature(_fid(layer, gids[-1]))
+        assert layer.commitChanges()
+        assert layer.startEditing()
+        _add(layer, "other")
+        assert layer.commitChanges()
+    finally:
+        server.gate.set()
+        settle(dock)
+    dock.sync_active_layer()
+    settle(dock)
+    posted = [
+        body["properties"]["name"]
+        for method, *_, body in server.writes
+        if method == "POST"
+    ]
+    assert posted.count("sent") == 1
+    if layer.id() in dock.baselines:
+        assert _names(layer)[900] == "sent"
+    else:
+        assert dock.has_unsynced_edits(layer)
 
 
 @pytest.mark.parametrize("sent", ["PATCH", "POST", "DELETE", "DELETE question"])
