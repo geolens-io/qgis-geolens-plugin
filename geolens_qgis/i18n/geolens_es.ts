@@ -1724,8 +1724,8 @@
         <translation>Las opciones de la pestaña General podrían dar acceso a más personas. Si no se conocen los grupos del original, de forma predeterminada solo el propietario y los administradores pueden abrir la nueva copia.</translation>
     </message>
     <message>
-        <source>These GeoLens fields can't hold a number you entered, so nothing was sent: {fields}. They take only whole numbers of a limited size. Correct the number, then synchronize again.</source>
-        <translation>Estos campos de GeoLens no pueden contener un número que ha introducido, por lo que no se ha enviado nada: {fields}. Solo admiten números enteros de un tamaño limitado. Corrija el número y vuelva a sincronizar.</translation>
+        <source>These GeoLens fields can't hold a value you entered, so nothing was sent: {fields}. Number fields take only numbers, and some only whole numbers of a limited size. Yes/no fields take only true or false. Correct the value, then synchronize again.</source>
+        <translation>Estos campos de GeoLens no pueden contener un valor que ha introducido, por lo que no se ha enviado nada: {fields}. Los campos numéricos solo admiten números, y algunos solo números enteros de tamaño limitado. Los campos de sí/no solo admiten true o false. Corrija el valor y vuelva a sincronizar.</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>

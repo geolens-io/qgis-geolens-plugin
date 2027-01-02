@@ -1724,8 +1724,8 @@
         <translation>“常规”选项卡中的共享设置可能会让更多人获得访问权限。如果无法获取原件的群组信息，默认情况下只有所有者和管理员可以打开新副本。</translation>
     </message>
     <message>
-        <source>These GeoLens fields can't hold a number you entered, so nothing was sent: {fields}. They take only whole numbers of a limited size. Correct the number, then synchronize again.</source>
-        <translation>这些 GeoLens 字段无法存储您输入的某个数字，因此未发送任何内容：{fields}。它们只接受大小有限的整数。请更正该数字，然后重新同步。</translation>
+        <source>These GeoLens fields can't hold a value you entered, so nothing was sent: {fields}. Number fields take only numbers, and some only whole numbers of a limited size. Yes/no fields take only true or false. Correct the value, then synchronize again.</source>
+        <translation>这些 GeoLens 字段无法存储您输入的某个值，因此未发送任何内容：{fields}。数字字段只接受数字，其中一些只接受大小有限的整数。是/否字段只接受 true 或 false。请更正该值，然后重新同步。</translation>
     </message>
     <message>
         <source>These groups won't see it: {groups}.</source>
