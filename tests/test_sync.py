@@ -3665,7 +3665,9 @@ def test_features_added_while_deleting_all_others_can_sync_again(
     assert not dock.has_unsynced_edits(layer)
 
 
-@pytest.mark.parametrize("wrong", ["missing", "repeated", "on an old row"])
+@pytest.mark.parametrize(
+    "wrong", ["missing", "repeated", "on an old row", "on two new rows"]
+)
 @pytest.mark.parametrize("gids", [(1, 2), (1, 5, 8)], ids=["no gaps", "gaps"])
 def test_a_wrongly_stored_id_stops_sync_and_keeps_the_file(
     loaded, monkeypatch, gids, wrong
@@ -3685,6 +3687,10 @@ def test_a_wrongly_stored_id_stops_sync_and_keeps_the_file(
         index = layer.fields().indexOf("_geolens_gid")
         new, old = _fid(layer, 900), _fid(layer, 1)
         assert layer.startEditing()
+        if wrong == "on two new rows":
+            # The same content too, so only the repeated ID is wrong.
+            assert layer.addFeature(QgsFeature(layer.getFeature(new)))
+            return layer.commitChanges()
         if wrong == "on an old row":
             assert layer.changeAttributeValue(old, index, 900)
         value = 1 if wrong == "repeated" else None
