@@ -1514,9 +1514,8 @@ class GeoLensDock(QDockWidget):
         if not dataset_id or baseline is None:
             self._message(
                 tr(
-                    "The selected layer has no GeoLens edit baseline in this "
-                    "session. Reload it with Add features; datasets without "
-                    "integer feature IDs cannot be synchronized."
+                    "Synchronize is off for this layer. Use Add features to load "
+                    "a fresh copy, then redo there any edits that weren't sent."
                 ),
                 Qgis.MessageLevel.Warning,
                 duration=0,
@@ -1628,17 +1627,31 @@ class GeoLensDock(QDockWidget):
         sent = [changes.get("properties", {}) for _, changes in updates]
         sent += [row["properties"] for _, row in creates]
         inexact = types.inexact(sent)
-        if inexact:
+        altered = [name for name in inexact if name in types.altered]
+        misread = [name for name in inexact if name not in types.altered]
+        if altered:
+            self._message(
+                tr(
+                    "QGIS may have changed a number you entered in these fields, "
+                    "so nothing was sent: {fields}. Your edits are still in this "
+                    "layer. Use Add features to load a fresh copy, then redo them "
+                    "there."
+                ).format(fields=", ".join(altered)),
+                Qgis.MessageLevel.Warning,
+                duration=0,
+            )
+        if misread:
             self._message(
                 tr(
                     "QGIS can't read the saved values of these fields exactly, so "
                     "nothing was sent: {fields}. Your edits are still in this "
                     "layer. Use Add features to load a fresh copy and redo your "
                     "other edits there. Change these fields in GeoLens."
-                ).format(fields=", ".join(inexact)),
+                ).format(fields=", ".join(misread)),
                 Qgis.MessageLevel.Warning,
                 duration=0,
             )
+        if inexact:
             return
         unstorable = types.unstorable(sent)
         if unstorable:
@@ -2994,6 +3007,9 @@ def _server_value(kind, value):
             raise ValueError(text)
         if decimal and not math.isfinite(float(Decimal(value))):
             raise ValueError(text)
+    elif limit == 2**63 and value in (-limit, limit - 1):
+        # The field calculator turns a number that is too large into a limit.
+        raise ValueError(value)
     if limit and isinstance(value, (int, float, Decimal)):
         if not (-limit <= value < limit and value % 1 == 0):
             raise ValueError(value)

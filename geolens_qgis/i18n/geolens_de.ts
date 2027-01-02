@@ -1184,6 +1184,10 @@
         <translation>QGIS konnte die GeoLens-Vektorkachelebene nicht erstellen</translation>
     </message>
     <message>
+        <source>QGIS may have changed a number you entered in these fields, so nothing was sent: {fields}. Your edits are still in this layer. Use Add features to load a fresh copy, then redo them there.</source>
+        <translation>QGIS hat möglicherweise eine Zahl geändert, die Sie in diese Felder eingegeben haben, daher wurde nichts gesendet: {fields}. Ihre Änderungen sind weiterhin in dieser Ebene. Laden Sie mit „Objekte hinzufügen“ eine neue Kopie und wiederholen Sie sie dort.</translation>
+    </message>
+    <message>
         <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
         <translation>QGIS wartet nicht mehr. GeoLens schreibt möglicherweise noch Daten. Prüfen Sie die GeoLens-Aufträge, bevor Sie erneut veröffentlichen.</translation>
     </message>
@@ -1492,6 +1496,10 @@
         <translation>Synchronisierung gestoppt. {changes} Prüfen Sie die Daten auf dem Server mit „Objekte hinzufügen“, bevor Sie Änderungen erneut anwenden.</translation>
     </message>
     <message>
+        <source>Synchronize is off for this layer. Use Add features to load a fresh copy, then redo there any edits that weren't sent.</source>
+        <translation>Die Synchronisierung ist für diese Ebene deaktiviert. Laden Sie mit „Objekte hinzufügen“ eine neue Kopie und wiederholen Sie dort die Änderungen, die nicht gesendet wurden.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>{count} Änderung mit GeoLens synchronisiert.</translation>
     </message>
@@ -1690,10 +1698,6 @@
     <message>
         <source>The selected authentication configuration was saved for {saved}, so GeoLens won't send it to {target}. Choose a configuration saved for this server, or paste its API key.</source>
         <translation>Die ausgewählte Authentifizierungskonfiguration wurde für {saved} gespeichert, daher sendet GeoLens sie nicht an {target}. Wählen Sie eine für diesen Server gespeicherte Konfiguration oder fügen Sie seinen API-Schlüssel ein.</translation>
-    </message>
-    <message>
-        <source>The selected layer has no GeoLens edit baseline in this session. Reload it with Add features; datasets without integer feature IDs cannot be synchronized.</source>
-        <translation>Die gewählte Ebene hat in dieser Sitzung keine GeoLens-Bearbeitungsbasis. Laden Sie sie mit „Objekte hinzufügen“ neu; Datensätze ohne ganzzahlige Objekt-IDs können nicht synchronisiert werden.</translation>
     </message>
     <message>
         <source>The server couldn't complete the request.</source>

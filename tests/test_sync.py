@@ -21,6 +21,7 @@ pytest.importorskip("pytest_qgis")
 
 from qgis.core import (  # noqa: E402
     Qgis,
+    QgsExpression,
     QgsFeature,
     QgsField,
     QgsGeometry,
@@ -237,6 +238,8 @@ def loaded(qgis_iface, profile, tmp_path, monkeypatch):
 
     # Unloading keeps files with unsent edits.
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    # The message bar is shared by all tests and keeps what they pushed.
+    qgis_iface.messageBar().clear_messages()
     docks = []
 
     def load(server, extent=None):
@@ -470,7 +473,7 @@ def test_sync_after_discarding_a_group_id_swap(buffered_group, discard):
         # A grouped save could have written the IDs without reporting success.
         assert not server.writes
         assert _new(dock, before, "_geolens_gid")
-        assert _new(dock, shown, "Reload it with Add features")
+        assert _new(dock, shown, "Synchronize is off for this layer")
         assert dock.has_unsynced_edits(layer)
         return
     assert server.writes == [
@@ -3363,6 +3366,7 @@ def test_a_feature_added_after_an_earlier_save_keeps_sync_on(
 
 
 INEXACT = "QGIS can't read the saved values of these fields exactly"
+ALTERED = "QGIS may have changed a number you entered in these fields"
 UNSTORABLE = "These GeoLens fields can't hold a value you entered"
 LARGE = 2**53 + 3
 DELETED = object()
@@ -3510,14 +3514,14 @@ def test_a_changed_type_that_keeps_the_values_does_not_stop_sync(
 
 @pytest.mark.parametrize("new", [False, True], ids=["edited", "added"])
 @pytest.mark.parametrize(
-    "values, value",
+    "values, value, message",
     [
-        ([1, 2, 3], LARGE),
-        ([1, 2, 3], 1.5),
-        ([1, 2, LARGE], 1e19),
-        ([1, 2, LARGE], 0.4),
-        ([1, 2, 3], "abc"),
-        ([1, 2, LARGE], "abc"),
+        ([1, 2, 3], LARGE, INEXACT),
+        ([1, 2, 3], 1.5, UNSTORABLE),
+        ([1, 2, LARGE], 1e19, ALTERED),
+        ([1, 2, LARGE], 0.4, ALTERED),
+        ([1, 2, 3], "abc", ALTERED),
+        ([1, 2, LARGE], "abc", ALTERED),
     ],
     ids=[
         "too large",
@@ -3529,7 +3533,7 @@ def test_a_changed_type_that_keeps_the_values_does_not_stop_sync(
     ],
 )
 def test_a_number_its_field_cannot_hold_is_not_sent_as_another(
-    loaded, values, value, new
+    loaded, values, value, message, new
 ):
     dock, layer = loaded(server := _column("bigint", values))
     if new:
@@ -3550,7 +3554,7 @@ def test_a_number_its_field_cannot_hold_is_not_sent_as_another(
         if body["properties"].get("value") is not None
     ] == []
     if server.writes == []:
-        assert INEXACT in _shown(dock)
+        assert message in _shown(dock)
 
 
 @pytest.mark.parametrize(
@@ -3667,7 +3671,7 @@ def test_a_grouped_edit_of_a_number_its_field_cannot_hold_is_not_sent(
         if body["properties"].get("value") is not None
     ] == []
     if server.writes == []:
-        assert INEXACT in _shown(dock)
+        assert ALTERED in _shown(dock)
 
 
 @pytest.mark.parametrize(
@@ -3723,38 +3727,52 @@ def test_a_sync_sends_either_all_the_edits_or_none(loaded, agree_to_delete, valu
         assert f"{INEXACT}, so nothing was sent: value." in _shown(dock)
 
 
-@pytest.mark.parametrize(
-    "kind, values, value, sent",
-    [
-        (kind, [1, 2, LARGE if bits == 63 else 3], value, sent)
-        for kind, bits in (("smallint", 15), ("integer", 31), ("bigint", 63))
-        for value, sent in (
-            (-(2**bits), -(2**bits)),
-            (2**bits - 1, 2**bits - 1),
-            (-(2**bits) - 1, None),
-            (2**bits, None),
-        )
-    ],
-)
 @pytest.mark.parametrize("empty", [False, True], ids=["filled", "empty"])
-def test_the_limits_of_each_integer_type(loaded, kind, values, value, sent, empty):
-    dock, layer = loaded(server := _column(kind, [None] * 3 if empty else values))
+@pytest.mark.parametrize("past", [-1, 0, 1], ids=["inside", "limit", "past"])
+@pytest.mark.parametrize("sign", [-1, 1], ids=["lowest", "highest"])
+@pytest.mark.parametrize(
+    "kind, bits", [("smallint", 15), ("integer", 31), ("bigint", 63)]
+)
+def test_the_limits_of_each_integer_type(loaded, kind, bits, sign, past, empty):
+    values = [None] * 3 if empty else [1, 2, LARGE if bits == 63 else 3]
+    dock, layer = loaded(server := _column(kind, values))
+    value = (-(2**bits) if sign < 0 else 2**bits - 1) + sign * past
     # A field without values is text in QGIS.
     _edit_value(layer, 1, str(value) if empty else value)
     if not layer.commitChanges():
         assert layer.rollBack()
     dock.sync_active_layer()
     settle(dock)
-    kind = layer.dataProvider().fields().field("value").typeName()
-    if sent == -(2**63) and kind == "Real":
-        # GDAL 3.12 reads this number, and so its whole column, as floating point.
-        sent = None
-    if sent is None:
+    refused = past == 1
+    if bits == 63 and not empty:
+        # QGIS gives a number that is too large a limit, so those are refused.
+        # GDAL 3.12 rounds a column that holds the numbers near the lowest.
+        loaded_as = layer.dataProvider().fields().field("value").typeName()
+        refused = past >= 0 or loaded_as == "Real"
+    if refused:
         assert server.writes == []
         assert "so nothing was sent: value." in _shown(dock)
     else:
-        assert _sent(server) == [("PATCH", 1, {"value": sent})]
+        assert _sent(server) == [("PATCH", 1, {"value": value})]
         assert type(_sent(server)[0][2]["value"]) is int
+
+
+@pytest.mark.parametrize("entered", ["10000000000000000000", "1e300"])
+def test_a_number_the_calculator_cut_to_a_limit_is_not_sent(loaded, entered):
+    dock, layer = loaded(server := _column("bigint", [1, 2, LARGE]))
+    number = QgsExpression(entered).evaluate()
+    stored = layer.fields().field("value").convertCompatible(number)
+    assert stored in (-(2**63), 2**63 - 1)
+    for value in (stored, 7):
+        assert server.writes == []
+        _edit_value(layer, 1, value)
+        dock.sync_active_layer()
+        settle(dock)
+        layer.startEditing()
+    shown = _shown(dock)
+    assert UNSTORABLE in shown or "can't read the saved values" in shown
+    if layer.dataProvider().fields().field("value").typeName() == "Integer64":
+        assert _sent(server) == [("PATCH", 1, {"value": 7})]
 
 
 @pytest.mark.parametrize("value", [-(2**31), 2**31 - 1])
@@ -3914,6 +3932,9 @@ def _type_in_form(layer, gid, text):
         ("real", [1, 2, 3], "Real"),
         ("numeric", [1, 2, 3], "Real"),
         ("numeric", [1, 2, 10**20], "Real"),
+        ("numeric", [1, 2**53 + 1, 4], "Real"),
+        ("real", [1, 2**53 + 1, 4], "Real"),
+        ("double precision", [1, 2**53 + 1, 4], "Real"),
         ("bigint", [1, 2, 3], "Real"),
         ("bigint", [1, 2, 3_000_000_000], "Real"),
         ("bigint", [1, 2, LARGE], "Integer64"),
@@ -3945,6 +3966,9 @@ def test_number_fields_hold_more_than_32_bits(loaded, kind, values, expected):
         ("numeric", [1, 2, 3], "2.5", 2.5),
         ("numeric", [1, 2, 3], "3000000000", 3e9),
         ("real", [1, 2, 3], "2.5", 2.5),
+        ("numeric", [1, 2**53 + 1, 4], "2.5", 2.5),
+        ("real", [1, 2**53 + 1, 4], "2.5", 2.5),
+        ("double precision", [1, 2**53 + 1, 4], "2.5", 2.5),
         ("bigint", [1, 2, 3], "3000000000", 3_000_000_000),
         ("bigint", [1, 2, 3], str(2**53 - 1), 2**53 - 1),
         ("bigint", [1, 2, LARGE], str(2**53 + 1), 2**53 + 1),
@@ -4028,8 +4052,13 @@ def test_edits_in_a_field_the_file_narrowed_are_not_sent(loaded, kind, text, ses
         assert _sent(server) == [("PATCH", 1, {"name": "renamed"})]
     else:
         assert server.writes == []
-        assert f"{INEXACT}, so nothing was sent: value." in _shown(dock)
         assert dock.has_unsynced_edits(layer)
+        if layer.isModified():
+            # QGIS refused to save a number that the file's field can't hold.
+            assert (session, text) == ("open", "3000000000")
+            assert "Commit the QGIS layer edits" in _shown(dock)
+        else:
+            assert f"{ALTERED}, so nothing was sent: value." in _shown(dock)
 
 
 @pytest.mark.parametrize("value", [5, DELETED], ids=["edited", "deleted"])
@@ -4048,7 +4077,7 @@ def test_a_field_narrowed_by_losing_its_only_large_value_sends_no_edit(
     dock.sync_active_layer()
     settle(dock)
     assert len(server.writes) == 1
-    assert f"{INEXACT}, so nothing was sent: value." in _shown(dock)
+    assert f"{ALTERED}, so nothing was sent: value." in _shown(dock)
     assert dock.has_unsynced_edits(layer)
 
 
@@ -4606,7 +4635,7 @@ def test_a_create_cannot_be_repeated_after_its_layer_is_removed(
     assert not questions
     assert [method for method, *_ in server.writes] == ["POST"]
     assert "could not be stored locally" in _shown(dock)
-    assert "Reload it with Add features" in _shown(dock)
+    assert "Synchronize is off for this layer" in _shown(dock)
     assert dock.has_unsynced_edits(layer)
 
 

@@ -1715,7 +1715,7 @@ def test_a_reopened_layer_from_another_server_is_told_to_reload_it(
         del dock.baselines[layer.id()]
         dock.sync_active_layer()
         settle(dock)
-        assert "no GeoLens edit baseline" in messages[-1]
+        assert "Synchronize is off for this layer" in messages[-1]
         assert opener.writes == []
         assert layer.isEditable() and layer.isModified()
     finally:

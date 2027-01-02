@@ -1184,6 +1184,10 @@
         <translation>QGIS no pudo crear la capa de teselas vectoriales de GeoLens</translation>
     </message>
     <message>
+        <source>QGIS may have changed a number you entered in these fields, so nothing was sent: {fields}. Your edits are still in this layer. Use Add features to load a fresh copy, then redo them there.</source>
+        <translation>Es posible que QGIS haya cambiado un número que ha introducido en estos campos, así que no se envió nada: {fields}. Sus ediciones siguen en esta capa. Use Añadir objetos espaciales para cargar una copia nueva y rehágalas allí.</translation>
+    </message>
+    <message>
         <source>QGIS stopped waiting, but GeoLens may still be writing data. Check GeoLens Jobs before publishing again.</source>
         <translation>QGIS ha dejado de esperar, pero es posible que GeoLens siga escribiendo datos. Consulte los Trabajos de GeoLens antes de volver a publicar.</translation>
     </message>
@@ -1492,6 +1496,10 @@
         <translation>Se detuvo la sincronización. {changes} Use «Añadir objetos espaciales» para comprobar los datos del servidor antes de volver a aplicar cualquier cambio.</translation>
     </message>
     <message>
+        <source>Synchronize is off for this layer. Use Add features to load a fresh copy, then redo there any edits that weren't sent.</source>
+        <translation>La sincronización está desactivada para esta capa. Use Añadir objetos espaciales para cargar una copia nueva y rehaga allí las ediciones que no se enviaron.</translation>
+    </message>
+    <message>
         <source>Synchronized {count} change to GeoLens.</source>
         <translation>Se sincronizó {count} cambio con GeoLens.</translation>
     </message>
@@ -1690,10 +1698,6 @@
     <message>
         <source>The selected authentication configuration was saved for {saved}, so GeoLens won't send it to {target}. Choose a configuration saved for this server, or paste its API key.</source>
         <translation>La configuración de autenticación seleccionada se guardó para {saved}, por lo que GeoLens no la enviará a {target}. Elija una configuración guardada para este servidor o pegue su clave de API.</translation>
-    </message>
-    <message>
-        <source>The selected layer has no GeoLens edit baseline in this session. Reload it with Add features; datasets without integer feature IDs cannot be synchronized.</source>
-        <translation>La capa seleccionada no tiene una base de edición de GeoLens en esta sesión. Vuelva a cargarla con Añadir objetos espaciales; los conjuntos de datos sin ID de objeto enteros no se pueden sincronizar.</translation>
     </message>
     <message>
         <source>The server couldn't complete the request.</source>

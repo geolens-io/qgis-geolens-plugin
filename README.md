@@ -65,7 +65,18 @@ In a layer from **Add features**, QGIS lists number fields as decimal, even thos
 
 A number or yes/no field that has no values yet appears as text in QGIS. Type a plain number with a decimal point, such as 2.5, or type true or false. Sync sends it as a number or a yes/no value, and the field appears with its own type the next time you use **Add features**.
 
-If Sync reports that QGIS can't read the saved values of a field exactly, nothing was sent. QGIS works out a field's type from its values each time it opens the file, and some values change on the way. In a text field whose values all look like times, `10:11` becomes `10:11:00.000`. If some look like times and the rest like dates, QGIS puts quotation marks around any text you enter. In QGIS 4.4.0, one integer of -1,000,000,000,000,000,000 or lower makes QGIS round all the large integers in that field. The same message appears when QGIS can keep only small whole numbers in a field, because it may have rounded or cleared what you typed. Use **Add features** to load a fresh copy, redo your other edits there, and change that field in GeoLens. Moving or deleting a feature or clearing a value doesn't depend on how QGIS reads a field, so Sync still sends such edits when no new value in the field is waiting to be sent.
+If Sync reports that QGIS can't read the saved values of a field exactly, nothing was sent. QGIS works out a field's type from its values each time it opens the file, and some values change on the way. In a text field whose values all look like times, `10:11` becomes `10:11:00.000`. If some look like times and the rest like dates, QGIS puts quotation marks around any text you enter. In QGIS 4.4.0, one integer of -1,000,000,000,000,000,000 or lower makes QGIS round all the large integers in that field. Use **Add features** to load a fresh copy, redo your other edits there, and change that field in GeoLens. Moving or deleting a feature or clearing a value doesn't depend on how QGIS reads a field, so Sync still sends such edits when no new value in the field is waiting to be sent.
+
+If Sync reports that QGIS may have changed a number you entered, nothing was sent either. QGIS could keep only whole numbers of a limited size in that field and may have rounded or cleared what you typed. Use **Add features** to load a fresh copy, then redo your edits there.
+
+Sync can't detect these changes, which QGIS makes to a number before it is saved. Check the number in the form or table before you synchronize:
+
+- In a whole-number field that stays an integer in QGIS because of a very large value, the form and the table ignore a decimal point and any digit that doesn't fit, so 2.5 becomes 25. The field calculator rounds 2.5 to 3. In QGIS 3.44 it can also turn a number below -9,223,372,036,854,775,808 into an unrelated one.
+- A number too large for a decimal field, such as 1e400, clears the value.
+- If QGIS uses an English locale, `1,5` is read as 15. Type `1.5`.
+- Decimal numbers keep about 17 digits. Further digits are rounded.
+
+In a whole-number field that stays an integer in QGIS, Sync refuses 9,223,372,036,854,775,807 and -9,223,372,036,854,775,808, because QGIS stores one of them when a number is too large.
 
 Messages about edits that weren't sent stay until you close them. If several features conflict, or to read a message again, open the **GeoLens** tab in the QGIS **Log Messages** panel. It lists all affected server feature IDs.
 
